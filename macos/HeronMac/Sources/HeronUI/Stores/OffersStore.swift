@@ -37,7 +37,7 @@ public final class OffersStore {
             needsReload = false
             error = nil
         } catch {
-            guard request == revision else { return }
+            guard request == revision, !calledOff(error) else { return }
             needsReload = true
             self.error = "Could not load suggestion settings. \(describe(error))"
         }

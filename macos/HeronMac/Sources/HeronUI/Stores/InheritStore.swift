@@ -177,6 +177,10 @@ public final class InheritStore {
             error = problem
         } catch {
             guard request == revision else { return }
+            if calledOff(error) {
+                if found == nil { loadState = .idle }
+                return
+            }
             complete = false
             found?.sessions = []
             let reason = problem ?? describe(error)

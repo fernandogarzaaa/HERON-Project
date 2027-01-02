@@ -97,7 +97,7 @@ public final class AgentsStore {
             onRosterChange?(rows)
         } catch {
             guard request == rosterRequest else { return }
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 
@@ -120,7 +120,7 @@ public final class AgentsStore {
             starters = catalog
             starterState = .loaded
         } catch {
-            starterState = .failed(describe(error))
+            starterState = .after(error)
         }
     }
 

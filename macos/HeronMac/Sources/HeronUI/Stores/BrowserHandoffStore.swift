@@ -83,7 +83,7 @@ public final class SavedLoginsStore {
             logins = try await client.savedLogins()
             loadState = .loaded
         } catch {
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 

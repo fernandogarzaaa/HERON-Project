@@ -63,7 +63,7 @@ public final class WorkStore {
             guard self.target == target else { return }
             show(read)
         } catch {
-            if self.target == target { self.error = describe(error) }
+            if self.target == target, !calledOff(error) { self.error = describe(error) }
         }
     }
 

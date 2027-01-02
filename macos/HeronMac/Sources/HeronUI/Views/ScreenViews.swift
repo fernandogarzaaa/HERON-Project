@@ -1167,23 +1167,39 @@ struct ActivityView: View {
 
     private var activity: ActivityStore { model.activity }
 
+    private var filterPicker: some View {
+        Picker("Filter", selection: Bindable(activity).filter) {
+            ForEach(ActivityStore.Filter.allCases, id: \.self) { filter in
+                Text(filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue).tag(filter)
+            }
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+
+    /// Words that are never broken: with larger text they take a row of their own.
+    private var rules: some View {
+        HStack {
+            Button("Executions…") { showsExecutions = true }
+            Button("Always ask…") { showsAskRules = true }
+                .buttonStyle(HButtonStyle(.secondary))
+                .help("Rules that make one action ask every time, in every mode.")
+            if activity.logIntact == true { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
+            else if activity.logIntact == false { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
+        }
+        .fixedSize()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Picker("Filter", selection: Bindable(activity).filter) {
-                    ForEach(ActivityStore.Filter.allCases, id: \.self) { filter in
-                        Text(filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue).tag(filter)
-                    }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 440)
-                Spacer()
-                Button("Executions…") { showsExecutions = true }
-                    .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
-                Button("Always ask…") { showsAskRules = true }
-                    .buttonStyle(HButtonStyle(.secondary))
-                    .fixedSize()
-                    .help("Rules that make one action ask every time, in every mode.")
-                if activity.logIntact == true { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
-                else if activity.logIntact == false { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    filterPicker.frame(minWidth: HeronText.room(380), maxWidth: HeronText.room(440))
+                    Spacer()
+                    rules
+                }
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    filterPicker.frame(maxWidth: HeronText.room(440))
+                    HStack { rules; Spacer(minLength: 0) }
+                }
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
@@ -1195,6 +1211,7 @@ struct ActivityView: View {
             }
         }
         .task(id: activity.generation) { await activity.load() }
+        .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
         .sheet(isPresented: $showsAskRules) {
             AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
         }

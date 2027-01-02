@@ -29,7 +29,7 @@ public final class TelegramStore {
     public var canContinue: Bool { !working && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     public func load() async {
-        do { link = try await client.telegram() } catch { self.error = describe(error) }
+        do { link = try await client.telegram() } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     public func begin() { (error, token, isConnecting) = (nil, "", true) }
@@ -147,7 +147,7 @@ public final class HeadsUpsStore {
     public init(client: any CoreClientProtocol) { self.client = client }
 
     public func load() async {
-        do { choices = try await client.headsUpChoices() } catch { self.error = describe(error) }
+        do { choices = try await client.headsUpChoices() } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     /// Shown as chosen at once. If the core refuses it, what the core has comes back.

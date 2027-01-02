@@ -24,7 +24,7 @@ public final class CrashReportsStore {
 
     public func load() async {
         error = nil
-        do { found = try await client.crashReportList() } catch { self.error = describe(error) }
+        do { found = try await client.crashReportList() } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     public func setOn(_ on: Bool) async {

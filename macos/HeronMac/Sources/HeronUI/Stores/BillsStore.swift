@@ -62,7 +62,7 @@ public final class BillsStore {
             loadError = nil
         } catch {
             guard request == generation else { return false }
-            loadError = describe(error)
+            if !calledOff(error) { loadError = describe(error) }
         }
         hasLoaded = true
         return loadError == nil
@@ -130,7 +130,7 @@ public final class BillsStore {
         do {
             statementRows[key] = try await client.statementRows(account.id, month: month.month)
         } catch {
-            statementError = describe(error)
+            if !calledOff(error) { statementError = describe(error) }
         }
     }
 

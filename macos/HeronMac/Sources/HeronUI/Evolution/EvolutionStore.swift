@@ -140,7 +140,7 @@ public final class EvolutionStore {
         func read<T>(_ section: Section, _ request: EvolutionRequest, _ decode: (Data) throws -> T) async -> T? {
             guard loadID == id, !Task.isCancelled else { return nil }
             do { return try decode(await fetch(request)) }
-            catch { errors[section] = describe(error); return nil }
+            catch { if !calledOff(error) { errors[section] = describe(error) }; return nil }
         }
 
         let signals = await read(.signals, .signals, EvolutionWire.signals)

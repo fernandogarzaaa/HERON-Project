@@ -91,7 +91,7 @@ public final class TeamsStore {
             teams = try await client.teamList()
             loadError = nil
         } catch {
-            loadError = describe(error)
+            if !calledOff(error) { loadError = describe(error) }
         }
         if draftKind.isEmpty, let first = accounts.clis.first { draftKind = "cli:" + first.id }
         if keyProvider.isEmpty, let first = keyPresets.first { keyProvider = first.id }

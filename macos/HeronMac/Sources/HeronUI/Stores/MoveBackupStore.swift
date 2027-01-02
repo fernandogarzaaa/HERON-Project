@@ -38,7 +38,7 @@ public final class MoveBackupStore {
     }
 
     public func load() async {
-        do { status = try await client.moveBackupStatus() } catch { self.error = describe(error) }
+        do { status = try await client.moveBackupStatus() } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     public func clearError() { error = nil }

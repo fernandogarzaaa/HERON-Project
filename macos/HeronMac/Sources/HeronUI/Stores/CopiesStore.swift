@@ -41,7 +41,7 @@ public final class CopiesStore {
         do {
             copies = try await client.projectCopies()
             listError = nil
-        } catch { listError = describe(error) }
+        } catch { if !calledOff(error) { listError = describe(error) } }
     }
 
     // MARK: A new one
@@ -76,7 +76,7 @@ public final class CopiesStore {
         guard work == nil else { return }
         work = .looking
         defer { work = nil }
-        do { try await read(shown.sessionId) } catch { self.error = describe(error) }
+        do { try await read(shown.sessionId) } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     /// After a reply: the list says who works and who waits, and the open copy has new changes.

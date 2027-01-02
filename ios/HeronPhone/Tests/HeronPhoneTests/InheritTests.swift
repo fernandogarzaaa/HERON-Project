@@ -124,6 +124,15 @@ final class InheritTests: XCTestCase {
         XCTAssertNil(store.summary)
     }
 
+    /// The page was closed while it was read: that is no trouble to show when it opens again.
+    func testACalledOffReadingIsNoError() async {
+        let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
+        let model = PhoneModel(vault: MemoryVault([one]), connect: { _ in FailDiscoverLink(with: CancellationError()) })
+        let store = PhoneInheritStore(model: model)
+        await store.load()
+        XCTAssertNil(store.error)
+    }
+
     func testStartersSurfaceTheComputerError() async {
         let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: String(repeating: "AB", count: 32), key: "k")
         let model = PhoneModel(vault: MemoryVault([one]), connect: { _ in OldLink() })
@@ -251,6 +260,8 @@ private actor FailImportLink: HeronLink {
 
 /// A computer that cannot list sessions.
 private actor FailDiscoverLink: HeronLink {
+    private let why: any Error
+    init(with why: any Error = LinkError.unreachable) { self.why = why }
     func hello() -> Hello { Hello(computer: "one", hosts: [], ready: true) }
     func today() -> Today { Today() }
     func workers() -> [Worker] { [] }
@@ -261,7 +272,7 @@ private actor FailDiscoverLink: HeronLink {
     func notify(at address: PushAddress?) {}
     func rest() {}
     nonisolated func events(since: Int?) -> AsyncThrowingStream<HeronEvent, Error> { AsyncThrowingStream { $0.finish() } }
-    func inheritedSessions(all: Bool) async throws -> InheritedSessions { throw LinkError.unreachable }
+    func inheritedSessions(all: Bool) async throws -> InheritedSessions { throw why }
     func send(_ message: Outgoing) throws -> String { throw LinkError.unreachable }
     func stop(_ session: String) {}
 }

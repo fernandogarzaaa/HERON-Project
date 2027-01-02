@@ -71,7 +71,7 @@ public final class JobsStore {
             jobs = try await client.sharedJobs()
             loadState = .loaded
         } catch {
-            if jobs == nil { loadState = .failed(describe(error)) } else { self.error = describe(error) }
+            if jobs == nil { loadState = .after(error) } else if !calledOff(error) { self.error = describe(error) }
         }
     }
 

@@ -40,7 +40,7 @@ public final class OpinionStore {
             list = try await client.opinions()
             listError = nil
         } catch {
-            listError = describe(error)
+            if !calledOff(error) { listError = describe(error) }
         }
     }
 

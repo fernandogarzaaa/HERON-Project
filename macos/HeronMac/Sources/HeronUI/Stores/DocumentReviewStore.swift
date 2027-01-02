@@ -44,7 +44,7 @@ final class DocumentReviewStore {
         defer { busy = false }
         problem = nil
         do { saved = try await client.savedReviews() }
-        catch { problem = describe(error) }
+        catch { if !calledOff(error) { problem = describe(error) } }
     }
 
     func compare() async {

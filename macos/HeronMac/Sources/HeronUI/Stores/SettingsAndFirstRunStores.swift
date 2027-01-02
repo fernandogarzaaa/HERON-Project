@@ -51,7 +51,7 @@ public final class PersonaStore {
             var value = try await client.persona()
             if let newer = persona?.name, newer != previousName { value.name = newer }
             receive(value)
-        } catch { loadState = .failed(describe(error)) }
+        } catch { loadState = .after(error) }
     }
 
     @discardableResult
@@ -536,7 +536,7 @@ public final class SettingsStore {
         loadState = problem.map { .failed($0) } ?? .loaded
         await readOAuthAccounts(at: accountRead)
         // Its own request: a core that can't list "never" rules still lets the rest of Settings load.
-        do { nevers = try await client.nevers(); neverError = nil } catch { neverError = describe(error) }
+        do { nevers = try await client.nevers(); neverError = nil } catch { if !calledOff(error) { neverError = describe(error) } }
         await loadToolchain()
     }
 
@@ -573,7 +573,7 @@ public final class SettingsStore {
             // An older core doesn't keep this list.
             unconfirmedCosts = []
         } catch {
-            unconfirmedCostError = describe(error)
+            if !calledOff(error) { unconfirmedCostError = describe(error) }
         }
     }
 
@@ -592,7 +592,7 @@ public final class SettingsStore {
 
     /// Its own request, like the "never" list: a core without the route still lets the rest of Settings load.
     public func loadToolchain() async {
-        do { toolchain = try await client.toolchain(); toolchainError = nil } catch { toolchainError = describe(error) }
+        do { toolchain = try await client.toolchain(); toolchainError = nil } catch { if !calledOff(error) { toolchainError = describe(error) } }
     }
 
     /// "Trust the Rust toolchain as it is now". Sends the `since` the screen showed. If the core refuses because the toolchain
@@ -1666,7 +1666,7 @@ public final class FirstRunStore {
             self.notice = notice
             sandboxOn = state.sandboxOn
             loadState = .loaded
-        } catch { loadState = .failed(describe(error)) }
+        } catch { loadState = .after(error) }
     }
 
     /// Accepting sends the version. A 409 means the register changed: reload, untick, and say so.
@@ -1691,7 +1691,7 @@ public final class FirstRunStore {
             if !usesModelOnThisMac, selectedProviderID == nil || providers.first(where: { $0.id == selectedProviderID })?.isSelectable != true {
                 selectedProviderID = recommendedID
             }
-        } catch { self.error = describe(error) }
+        } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     /// "Check again" re-reads `/api/providers`.

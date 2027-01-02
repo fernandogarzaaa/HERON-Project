@@ -26,7 +26,7 @@ public final class PhonesStore {
                 code = nil
             }
             listing = new
-        } catch { self.error = describe(error) }
+        } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     /// Keep the list up to date while Settings › Phone is open: a phone's new key waits only minutes.

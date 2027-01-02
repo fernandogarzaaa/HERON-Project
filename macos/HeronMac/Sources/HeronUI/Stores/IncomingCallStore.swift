@@ -156,7 +156,7 @@ public final class IncomingCallStore {
     // MARK: Settings
 
     public func load() async {
-        do { choices = try await client.incomingCallChoices() } catch { self.error = describe(error) }
+        do { choices = try await client.incomingCallChoices() } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     /// Shown as chosen at once. If the core refuses it, what the core has comes back.

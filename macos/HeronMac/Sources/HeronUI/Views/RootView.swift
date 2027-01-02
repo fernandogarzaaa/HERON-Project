@@ -583,13 +583,12 @@ struct SidebarView: View {
     /// One page: its icon, name and count.
     private func destinationRow(_ d: Destination) -> some View {
         HStack(spacing: Spacing.s2) {
-            Image(systemName: d.symbol).foregroundStyle(theme.accent).frame(width: 20)
-            Text(d.title).foregroundStyle(theme.ink)
+            // A sidebar's list sets a size on its rows, so the words themselves name theirs.
+            Image(systemName: d.symbol).font(HeronFont.body).foregroundStyle(theme.accent).frame(width: HeronText.room(20))
+            Text(d.title).font(HeronFont.body).foregroundStyle(theme.ink)
             Spacer()
             count(for: d)
         }
-        // A sidebar's list sets a size of its own, so the rows name theirs.
-        .font(HeronFont.body)
         .tag(d)
         .listRowBackground(model.selection == d
             ? RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.accentSoft).padding(.horizontal, 6) : nil)

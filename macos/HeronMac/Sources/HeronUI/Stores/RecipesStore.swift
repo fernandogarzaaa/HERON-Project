@@ -23,7 +23,7 @@ public final class RecipesStore {
     public init(client: any CoreClientProtocol) { self.client = client }
 
     public func load() async {
-        do { bundled = try await client.recipes() } catch { self.error = describe(error) }
+        do { bundled = try await client.recipes() } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
     public func choose(_ source: RecipeSource) async {

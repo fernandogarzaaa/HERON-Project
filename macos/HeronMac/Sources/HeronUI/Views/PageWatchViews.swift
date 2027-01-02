@@ -97,7 +97,7 @@ struct PageWatchSheet: View {
                 draft.condition = seen.prices.isEmpty ? .changes : .priceDrops
                 draft.once = draft.condition.onceByDefault
                 preview = seen
-            } catch { self.error = describe(error) }
+            } catch { if !calledOff(error) { self.error = describe(error) } }
         }
     }
 

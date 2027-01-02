@@ -68,7 +68,7 @@ public final class ArtifactsStore {
             loadState = .loaded
         } catch {
             // What is on screen stays: a missed refresh is not an empty list.
-            if artifacts.isEmpty { loadState = .failed(describe(error)) }
+            if artifacts.isEmpty { loadState = .after(error) }
         }
     }
 
@@ -186,7 +186,7 @@ public final class ArtifactsStore {
             table = savedTable
         } catch {
             guard mine == asked else { return }
-            problem = describe(error)
+            if !calledOff(error) { problem = describe(error) }
             if case CoreError.notFound = error { forget(); listError = "That artifact no longer exists."; await load() }
         }
         if mine == asked { isOpening = false }
