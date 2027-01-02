@@ -25,6 +25,7 @@
 - Heron can read its own code. Ask how it works inside, what is new, or how it is built, published and updated, and it answers from the version you are running. See [Heron knows itself](docs/features/self-knowledge.md).
 - Heron can change its own code when you ask for something it can't do. The Evolution page on the Mac has a place to choose the folder with its code. Each change starts from the newest published code, in a separate copy, and has to pass Heron's security tests. You see every line before it goes anywhere. See [Heron changes its own code](docs/features/own-code.md).
 - Heron refuses a change to itself that touches its permissions, its sandbox, its security tests or how it is released.
+- A change Heron makes to itself also leaves the memory rules, the property tests, and the crate files as they are.
 - The Evolution page is shorter: what Heron is changing, what it couldn't do, and what waits for you. Everything else is under Details.
 - Connect Telegram in the Mac app: paste your bot's token in Settings › Phone, scan one code and press Start. See [Telegram, models on your Mac, and heads-ups](docs/features/easy-setup.md).
 - Use a model that runs on your Mac. Heron finds Ollama and LM Studio by itself, in Settings › Model and when you first set it up, and gives the model enough room for its instructions.
