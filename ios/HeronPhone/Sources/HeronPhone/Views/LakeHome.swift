@@ -1063,7 +1063,7 @@ struct LakeHome: View {
         func want(_ id: String, _ head: VisitMarks.Head, _ pill: CGSize) {
             // The top bar and the notice would hide it.
             let lift: CGFloat = head.away == nil ? 16 : 0, wide = head.away == nil ? pill : CGSize(width: pill.width + Self.arrowWidth, height: pill.height)
-            wants.append(.init(id: id, at: CGPoint(x: head.crown.x, y: max(head.crown.y - lift, hudEnd + pill.height / 2 + 4)), size: wide, atEdge: head.away != nil))
+            wants.append(.init(id: id, at: CGPoint(x: head.crown.x, y: max(head.crown.y - lift, hudEnd + pill.height / 2 + 4)), size: wide, atEdge: head.away != nil || (showsTeam && head.crown.y > foothold.top - 44)))
             guard head.away == nil else { return }
             let tall = max(0, head.chin.y - head.crown.y)
             faces[id] = CGRect(x: head.crown.x - tall / 2, y: head.crown.y, width: tall, height: tall)

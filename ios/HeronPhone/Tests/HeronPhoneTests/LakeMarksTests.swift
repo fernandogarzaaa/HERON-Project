@@ -83,4 +83,13 @@ final class LakeMarksTests: XCTestCase {
             for other in all[(i + 1)...] { XCTAssertFalse(box.intersects(other)) }
         }
     }
+
+    func testAPillTheEdgePushedAsideComesBackToItsCharacter() {
+        let want = LakeMarks.Want(id: "reed", at: CGPoint(x: 385, y: 300), size: CGSize(width: 177, height: 31))
+        let first = LakeMarks.settle([want], faces: [:], width: 393)
+        XCTAssertLessThan(first["reed"]!.width, -70)
+        let slid = LakeMarks.Want(id: "reed", at: CGPoint(x: 220, y: 300), size: want.size)
+        let mango = ["mango": CGRect(x: 145, y: 290, width: 20, height: 20)]
+        XCTAssertLessThanOrEqual(abs(LakeMarks.settle([slid], faces: mango, width: 393, last: first)["reed"]!.width), 40)
+    }
 }

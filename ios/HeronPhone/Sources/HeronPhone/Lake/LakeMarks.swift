@@ -73,7 +73,8 @@ public enum LakeMarks {
                 return (taken.map { area(wide.intersection($0)) } + others.map { area(rect.intersection($0)) }).reduce(0, +)
             }
             var tries: [CGSize] = [.zero]
-            if let before = last[want.id], before != .zero { tries.append(before) }
+            // The screen's edge may have pushed it further than it may go by itself. That doesn't hold once there is room again.
+            if let before = last[want.id], before != .zero, want.atEdge || hypot(before.width, before.height) <= reach + 0.5 { tries.append(before) }
             var best = CGSize.zero, least = CGFloat.infinity
             for move in tries + (want.atEdge ? edgeMoves : moves) {
                 let over = covered(box(move))
