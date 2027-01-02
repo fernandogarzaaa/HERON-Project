@@ -71,6 +71,9 @@
 - On iPhone, the [Mobile Office](docs/features/phone.md) is your team's office, as on the Mac: every agent has a desk of its own, works there when it has a job, comes to the gold mat when it waits for you, and takes a break when it is free. It has the furniture you arranged on the Mac. Move the room with a finger and pinch to come closer. A name with an arrow at the edge leads to whoever is out of sight.
 - On Mac, choosing a Mobile Office room keeps the whole team in the [office](docs/features/office.md), at their desks, in that room's style. Before, only the main agent was there.
 - On iPhone and Mac, up to four of your other agents stand beside your main one on the outdoor floors. Their names stay clear of the "Unrestricted mode" notice, and a tap on one opens what you can do with it. The clock and the battery stay readable in front of dark walls.
+## Unreleased
+
+- When you feed Heron, you see it eat: the treat comes to its mouth, loses a bite three times, and is gone. This now also works on the lake on iPhone and in the team's office on Mac, where no food was shown before. All eleven characters eat this way. The feeding panel says which treat was the last one, not the "favourite". See [Feed treat](docs/features/phone.md#feed-treat).
 
 ## 0.4.2 — 2027-01-01
 

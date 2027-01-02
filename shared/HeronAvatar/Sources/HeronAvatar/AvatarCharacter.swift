@@ -66,6 +66,7 @@ public final class AvatarCharacter {
     private var materials: [SCNMaterial] = [], bending: [SCNMaterial] = []
     private var motion: CharacterMotion?
     private var companion: SceneCompanion?
+    private var meal: SceneMeal?
     private var time: Float = 0
     private var grey = false
 
@@ -119,6 +120,7 @@ public final class AvatarCharacter {
         self.model = model
         self.motion = motion
         self.companion = companion
+        if let companion { meal?.serve(companion) } else { meal = nil }
         materials = companion?.materials ?? []
         bending = []
         var named: [String: SCNNode] = [:]
@@ -162,6 +164,19 @@ public final class AvatarCharacter {
 
     public func react(_ reaction: Reaction) { motion?.react(reaction.rawValue, at: time) }
 
+    /// Gives it something to eat: the food comes to its mouth and is gone in three bites, and then its state goes on as before.
+    /// False when it can't be shown.
+    @discardableResult
+    public func feed(_ treat: AvatarTreat) -> Bool {
+        guard let companion, let next = SceneMeal(treat, after: meal, lamps: lamps) else { return false }
+        meal?.clear()
+        next.serve(companion)
+        meal = next
+        return true
+    }
+
+    public var isEating: Bool { meal != nil }
+
     /// Moves on by a moment. `still` puts the character in its pose at once, for Reduce Motion. `clock` is when the picture
     /// will be seen, for the voice.
     public func step(_ dt: Float, still: Bool = false, at clock: CFTimeInterval = CACurrentMediaTime()) {
@@ -182,7 +197,13 @@ public final class AvatarCharacter {
             node.simdScale = joint.size
             if node.isHidden == joint.seen { node.isHidden = !joint.seen }
         }
-        companion?.step()
+        let swallowed = meal?.step(dt, still: still) ?? false
+        // With Reduce Motion only the food changes.
+        companion?.step(meal: still ? nil : meal?.act)
+        if meal?.act.isOver == true {
+            meal?.clear()
+            meal = nil
+        }
         let b = motion.bend, bend = NSValue(scnVector4: SCNVector4(b.x, b.y, b.z, b.w))
         for material in bending { material.setValue(bend, forKey: "heronBend") }
         if grey != (pose == .away) {
@@ -190,6 +211,7 @@ public final class AvatarCharacter {
             for material in materials { material.setValue(NSNumber(value: grey ? 0.85 : 0), forKey: "heronGrey") }
         }
         SCNTransaction.commit()
+        if swallowed, !still, !seated { react(.tap) }
         if let onMoment { for name in motion.events() { if let moment = Moment(rawValue: name) { onMoment(moment) } } }
     }
 }

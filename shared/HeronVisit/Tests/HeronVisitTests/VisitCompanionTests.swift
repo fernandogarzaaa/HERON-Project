@@ -157,7 +157,7 @@ final class VisitCompanionTests: XCTestCase {
             let head = try joint("head", in: source)
             let eye = try joint("eyeL", in: source)
             a.lookToward([1, 0.5])
-            a.eatTreat()
+            a.celebrate()
             a.lookCurious()
             for _ in 0..<9 {
                 a.tick(dt: 1 / 60, voice: 0.92)

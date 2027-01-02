@@ -71,6 +71,7 @@ final class TeamRoomHandle {
     }
 
     func cheer(_ id: String) { canvas?.stage.cheer(id) }
+    func feed(_ id: String, _ treat: AvatarTreat) { canvas?.stage.feed(id, treat) }
 }
 
 /// Moves the office on for each picture while it can be seen, and has it drawn away from the main thread, as the lake is.

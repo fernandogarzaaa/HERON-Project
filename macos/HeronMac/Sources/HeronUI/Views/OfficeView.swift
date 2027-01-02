@@ -47,7 +47,7 @@ struct OfficeView: View {
                               onProp: { model.runOfficeProp($0) })
             } else {
                 OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: store.plan, hands: hands,
-                                weather: model.lake.day?.weather, feedTick: store.visit.feedTick, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
+                                weather: model.lake.day?.weather, feedTick: store.visit.feedTick, treat: store.visit.lastTreat?.model, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
             }
             if !room.isEditing {
                 MacVisitControls(store: store.visit)

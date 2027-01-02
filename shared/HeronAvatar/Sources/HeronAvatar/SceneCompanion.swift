@@ -58,7 +58,10 @@ final class SceneCompanion {
         nodes["root"]?.addChildNode(root)
     }
 
-    func step() {
+    var body: CompanionBody { style.body }
+
+    /// `meal` leads the head and the mouth of someone who eats.
+    func step(meal: FeedingAct? = nil) {
         guard let head = sources["head"], let jaw = sources["jaw"],
               let lid = sources["lidL"], let eye = sources["eyeL"] else { return }
         var pose = CompanionPose()
@@ -77,6 +80,7 @@ final class SceneCompanion {
         pose.brow = pose.mouth - pose.blink - ears
         pose.left = limb("L", sign: -1)
         pose.right = limb("R", sign: 1)
+        meal?.lead(&pose, body: style.body)
         for (name, node) in skin.joints where name != "body" {
             guard let bind = rest[name] else { continue }
             let delta = pose.delta(for: name, body: style.body)

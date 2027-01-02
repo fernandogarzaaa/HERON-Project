@@ -280,11 +280,10 @@ struct LakeHome: View {
             .onChange(of: model.visitRecord.visit) { travel = TravelTrial() }
             .onChange(of: model.visitWardrobe) { triedWardrobe = nil }
             .onChange(of: model.visitFeedTick) {
-                // A treat given on the Mac is no reason to leave the others. Everyone sees the joy of it.
-                if showsTeam { return teamRoom.cheer("heron") }
-                if shownVisit.usesReality, let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) {
-                    snack = (model.visitFeedTick, treat)
-                }
+                guard let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) else { return }
+                // A treat given on the Mac is no reason to leave the others. Heron eats among them.
+                if showsTeam { return teamRoom.feed("heron", treat.model) }
+                if shownVisit.usesReality { snack = (model.visitFeedTick, treat) } else { world?.feed(treat.model) }
             }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }

@@ -155,10 +155,7 @@ final class MacVisitCanvas: NSView {
     func serve(treat: VisitTreat?, tick: Int) {
         guard tick > fedTick, let treat else { return }
         fedTick = tick
-        props.serve(treat, at: figure.position, in: root, still: still)
-        guard !still else { return }
-        acting.eatTreat()
-        acting.lookCurious()
+        acting.eat(treat, in: root)
     }
 
     /// The camera steps back once there is someone to make room for.
@@ -171,7 +168,7 @@ final class MacVisitCanvas: NSView {
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
         mates.tick(dt)
-        acting.tick(dt: dt, voice: speechLevel())
+        if acting.tick(dt: dt, voice: speechLevel()) { props.relish(at: figure.position, in: root) }
         if !still { driftMotes(dt) }
     }
 

@@ -59,10 +59,11 @@ stays. The iPhone shows the same office: both apps draw it with `shared/HeronVis
 room after a trip, the trip's style becomes the office's own. On an outdoor floor up to four other agents stand around the main one.
 
 The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a treat
-on either device updates both. A new treat animates once in the same room. Opening
+on either device updates both. Heron eats a new treat once, in three bites, in the room or in the
+team's office, where it turns to you and the view comes closer for a moment. Opening
 the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.
-With Reduce Motion, a treat appears briefly
-and disappears without moving. On the Mac, an outdoor floor stands Heron in a real 3D place (a city roof, dunes, snowy
+With Reduce Motion, a treat is shown beside
+Heron's mouth and gets smaller with each bite, without moving. On the Mac, an outdoor floor stands Heron in a real 3D place (a city roof, dunes, snowy
 mountains, a lake or a garden), at the hour it is. The paper plane and steam also stay still.
 The Mac and iPhone share one window frame, without the planner’s overlapping panels.
 

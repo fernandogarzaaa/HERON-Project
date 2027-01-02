@@ -18,8 +18,8 @@ struct OfficeSceneView: NSViewRepresentable {
     /// Set while the owner changes the room: then a click chooses a piece of furniture, and a drag moves it.
     var hands: OfficeHands?
     var weather: String? = nil
-    /// Rises with every treat for the main agent.
     var feedTick = 0
+    var treat: AvatarTreat?
     let onPick: (String?) -> Void
     var onProp: (OfficePropAction) -> Void = { _ in }
     @Environment(\.heronTheme) private var theme
@@ -33,7 +33,10 @@ struct OfficeSceneView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: OfficeCanvas, context: Context) { apply(to: view) }
+    func updateNSView(_ view: OfficeCanvas, context: Context) {
+        apply(to: view)
+        view.serve(treat, tick: feedTick)
+    }
 
     static func dismantleNSView(_ view: OfficeCanvas, coordinator: ()) { view.stop() }
 
@@ -43,7 +46,6 @@ struct OfficeSceneView: NSViewRepresentable {
         view.weather = weather
         view.arrange(plan, hands: hands)
         view.show(now, picked: picked, cardWidth: cardWidth, theme: theme, still: reduceMotion)
-        view.feed(feedTick)
     }
 }
 
@@ -67,6 +69,7 @@ final class OfficeCanvas: NSView {
     var onPick: (String?) -> Void = { _ in }
     var onProp: (OfficePropAction) -> Void = { _ in }
     var weather: String?
+    /// The last treat that was given before or since this office was shown.
     var fedTick = 0
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
@@ -128,10 +131,11 @@ final class OfficeCanvas: NSView {
         }
     }
 
-    func feed(_ tick: Int) {
-        guard tick > fedTick else { return }
+    /// A treat is for Heron, who takes care of the visits.
+    func serve(_ treat: AvatarTreat?, tick: Int) {
+        guard tick > fedTick, let treat else { return }
         fedTick = tick
-        stage.cheer("heron")
+        stage.feed("heron", treat)
     }
 
     func arrange(_ plan: OfficePlan?, hands: OfficeHands?) {

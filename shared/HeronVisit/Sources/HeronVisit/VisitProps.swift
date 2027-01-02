@@ -9,7 +9,6 @@ public struct VisitProps {
     private let plane: (entity: Entity, height: Float)?
     private let steam: [(entity: Entity, height: Float)]
     private var elapsed = 0.0
-    private var snack: (entity: Entity, expires: Double)?
     private var sparkles: [(entity: ModelEntity, age: Float)] = []
 
     public init(in root: Entity? = nil) {
@@ -19,22 +18,8 @@ public struct VisitProps {
         } ?? []
     }
 
-    public mutating func serve(_ treat: VisitTreat, at position: SIMD3<Float>, in root: Entity, still: Bool) {
-        snack?.entity.removeFromParent()
-        let color: VisitTint = switch treat {
-        case .goldenFish: VisitPaint.rgb(0.94, 0.76, 0.28)
-        case .espressoBean: VisitPaint.rgb(0.32, 0.20, 0.12)
-        case .berryTart: VisitPaint.rgb(0.72, 0.22, 0.34)
-        case .warmCroissant: VisitPaint.rgb(0.86, 0.64, 0.32)
-        }
-        let mesh: MeshResource = treat == .espressoBean
-            ? .generateSphere(radius: 0.035) : .generateBox(size: SIMD3(0.10, 0.04, 0.06))
-        let prop = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: color)])
-        prop.name = "treat:" + treat.rawValue
-        prop.position = position + SIMD3(0.02, 0.42, 0.38)
-        root.addChild(prop)
-        snack = (prop, elapsed + 1.4)
-        guard !still else { return }
+    /// It tasted good.
+    public mutating func relish(at position: SIMD3<Float>, in root: Entity) {
         for i in 0..<10 {
             let offset = SIMD3<Float>(Float(i) * 0.035 - 0.16, 0.55 + Float(i % 3) * 0.04, 0.22)
             sparkle(VisitParticles.sparkle, at: position + offset, in: root)
@@ -66,14 +51,6 @@ public struct VisitProps {
         let dt = min(max(0, deltaTime), 0.05)
         guard dt > 0 else { return 0 }
         elapsed += Double(dt)
-        if let snack {
-            if elapsed >= snack.expires {
-                snack.entity.removeFromParent()
-                self.snack = nil
-            } else if !still {
-                snack.entity.position.y += dt * 0.01
-            }
-        }
         guard !still else { return dt }
         if let plane {
             plane.entity.position.y = plane.height + Float(sin(elapsed * 1.6)) * 0.035
