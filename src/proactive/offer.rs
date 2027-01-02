@@ -53,6 +53,16 @@ pub fn save(store: &Store, cfg: &Config, by: (&str, &str), title: &str, why: &st
     add(store, by, title, why, brief, now, false)
 }
 
+/// The open offers of an agent that was removed: nobody is left to do them.
+pub fn take_down(store: &Store, agent: &str) -> Result<()> {
+    for card in store.list_cards(true, 200)? {
+        if card.kind == Kind::BotOffer.as_str() && card.evidence[0]["key"] == agent {
+            store.answer_card(card.id, "dismissed", Some("ruled_out"), None)?;
+        }
+    }
+    Ok(())
+}
+
 fn add(store: &Store, (session_id, agent): (&str, &str), title: &str, why: &str, brief: &str, now: i64, own_code: bool) -> Result<i64> {
     let (title, why, brief) = (title.trim(), why.trim(), brief.trim());
     if !parse::text_ok(title, why) {

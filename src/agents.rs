@@ -979,6 +979,8 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
     }
     forget(store, id)?;
     crate::done_check::set_agent(store, id, None)?;
+    // The agent is already gone. An offer left here starts nothing when it is accepted.
+    let _ = crate::proactive::offer::take_down(store, id);
     Ok(true)
 }
 

@@ -5166,16 +5166,26 @@ use super::voice::MAX_SPEAK_CHARS;
         let bot = crate::agents::create(&h.app.store, "Mango", "Keep the notes tidy.", "ask", vec![]).unwrap();
         let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), (session, &crate::agents::session_agent(&h.app.store, session)), title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
         h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
-        h.app.store.kv_set("session_agent:s2", "long-gone").unwrap();
-        let (mine, orphan) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
+        let (mine, own) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
         let listed = h.json("GET", "/suggestions?catalog=1", Value::Null).await;
         assert_eq!((listed[1]["kind"].as_str(), listed[1]["params"]["brief"].as_str()), (Some("bot_offer"), Some("Sort the notes by date.")));
-        for (card, agent) in [(mine, bot.id.as_str()), (orphan, "heron")] {
+        for (card, agent) in [(mine, bot.id.as_str()), (own, "heron")] {
             let approved = h.json("POST", &format!("/suggestions/{card}"), json!({"action": "approve"})).await;
             let sid = approved["session_id"].as_str().unwrap();
             assert_eq!(crate::agents::session_agent(&h.app.store, sid), agent);
             assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
         }
+        // Its open offers go with it, and one made by an agent that is gone starts nothing.
+        let (open, herons) = (offer("s1", "Rename the notes"), offer("s2", "Count the notes"));
+        h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
+        h.json("DELETE", &format!("/agents/{}", bot.id), Value::Null).await;
+        let status = |id: i64| h.app.store.get_card(id).unwrap().status;
+        assert_eq!((status(open).as_str(), status(herons).as_str()), ("dismissed", "new"));
+        let late = crate::proactive::offer::save(&h.app.store, &h.app.cfg(), ("s1", &bot.id), "Print the notes", "The notes are out of order.", "Print the notes by date.", crate::util::now_ts()).unwrap();
+        let before = h.app.store.list_sessions(100, true).unwrap().len();
+        let refused = h.send("POST", &format!("/suggestions/{late}"), json!({"action": "approve"})).await;
+        assert_eq!((refused.status, status(late).as_str()), (409, "dismissed"));
+        assert_eq!(h.app.store.list_sessions(100, true).unwrap().len(), before, "no conversation was started");
         let sources = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "tasks", "code"]})).await;
         assert_eq!(sources["sources"], json!(["mail", "calendar", "tasks", "code"]));
         assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
