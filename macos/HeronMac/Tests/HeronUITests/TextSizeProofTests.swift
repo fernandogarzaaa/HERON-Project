@@ -36,18 +36,23 @@ final class TextSizeProofTests: XCTestCase {
                         DestinationView(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                try write(view, to: dir.appendingPathComponent("\(choice.rawValue)-\(page).png"), size: window)
+                try await write(view, to: dir.appendingPathComponent("\(choice.rawValue)-\(page).png"), size: window)
             }
             for tab in SettingsTab.allCases {
                 let view = HeronThemed(preferences: preferences) { SettingsTabContent(model: model, tab: tab) }
-                try write(view, to: dir.appendingPathComponent("\(choice.rawValue)-settings-\(tab).png"), size: CGSize(width: 780, height: 560))
+                try await write(view, to: dir.appendingPathComponent("\(choice.rawValue)-settings-\(tab).png"), size: CGSize(width: 780, height: 560))
             }
         }
     }
 
-    private func write<V: View>(_ view: V, to file: URL, size: CGSize) throws {
+    private func write<V: View>(_ view: V, to file: URL, size: CGSize) async throws {
         let content = view.environment(\.colorScheme, .light).environment(\.heronSnapshotMode, true)
             .frame(width: size.width, height: size.height, alignment: .topLeading).background(HeronTheme.default.window)
+        // Shown once first: a page loads what it shows when it appears, and only while this test waits.
+        let shown = Snapshot.makeHosted(content, size: size)
+        Snapshot.settle(shown.view)
+        try await Task.sleep(for: .milliseconds(500))
+        withExtendedLifetime(shown) {}
         try Snapshot.pngData(try Snapshot.renderHosted(content, size: size, dark: false)).write(to: file)
     }
 }

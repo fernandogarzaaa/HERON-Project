@@ -368,7 +368,7 @@ private struct AppearanceTab: View {
                 Picker("Text size", selection: Bindable(model.preferences).textSize) {
                     ForEach(TextSizeChoice.allCases) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
-                Text("Changes the words everywhere in Heron. ⌘+ and ⌘− do it too.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                Text("Changes the words on every page. Menus and some buttons keep the size macOS gives them. ⌘+ and ⌘− do it too.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
     }

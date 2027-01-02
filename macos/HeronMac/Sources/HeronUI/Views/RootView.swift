@@ -588,6 +588,8 @@ struct SidebarView: View {
             Spacer()
             count(for: d)
         }
+        // A sidebar's list sets a size of its own, so the rows name theirs.
+        .font(HeronFont.body)
         .tag(d)
         .listRowBackground(model.selection == d
             ? RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.accentSoft).padding(.horizontal, 6) : nil)
@@ -608,7 +610,7 @@ struct SidebarView: View {
                 }
                 if s.isScheduledRun { Image(systemName: "clock").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityLabel("Scheduled run") }
                 if s.pinned { Image(systemName: "pin.fill").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityLabel("Pinned") }
-                Text(Self.title(s)).lineLimit(1).foregroundStyle(s.archived ? theme.ink3 : theme.ink2)
+                Text(Self.title(s)).font(HeronFont.body).lineLimit(1).foregroundStyle(s.archived ? theme.ink3 : theme.ink2)
             }
         }
         .buttonStyle(.plain)
