@@ -18,7 +18,7 @@ struct CryptoSection: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             SectionLabel("Crypto")
             Text("See what you have at exchanges and in wallets, hear about prices, and trade with your yes to each trade. Practice money comes first. Prices can fall fast and trades can't be undone.")
-                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: BillsView.words, alignment: .leading)
             HStack(spacing: Spacing.s2) {
                 Button(list.stopped ? "Allow trading again" : "Stop all trading") { Task { await store.stop(!list.stopped) } }
                     .buttonStyle(HButtonStyle(list.stopped ? .secondary : .danger))

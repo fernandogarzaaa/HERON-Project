@@ -223,7 +223,7 @@ struct InboxView: View {
             case .delivered(let i):
                 row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
             case .followUp(let f):
-                row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.waitingMark : nil, tainted: true)
+                row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.accent : nil, tainted: true)
             }
             if inbox.byDecision {
                 Text(entry.choice.reason).font(HeronFont.sub).foregroundStyle(theme.ink2)
@@ -236,7 +236,7 @@ struct InboxView: View {
         HStack(alignment: .top, spacing: Spacing.s2) {
             Circle().fill(dot ?? .clear).frame(width: 8, height: 8).padding(.top, 6).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(2)
                 Text(summary).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
                 if tainted { OutsideContentChip() }
             }
@@ -1050,7 +1050,7 @@ struct ActivityView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
             Text(Fmt.time(e.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(ActivityStore.egressDetail(e)).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle)
+                Text(ActivityStore.egressDetail(e)).font(HeronFont.callout.monospaced()).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle)
                 Text(ActivityStore.egressSource(e)).font(HeronFont.sub).foregroundStyle(theme.ink2)
             }
             Spacer(minLength: Spacing.s2)

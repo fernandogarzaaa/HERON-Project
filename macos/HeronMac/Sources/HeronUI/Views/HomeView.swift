@@ -74,7 +74,7 @@ struct HomeView: View {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: Spacing.s6) {
                             work.frame(minWidth: HeronText.room(330), idealWidth: HeronText.room(330), maxWidth: .infinity, alignment: .topLeading)
-                            day.frame(width: HeronText.room(270), alignment: .topLeading)
+                            day.frame(width: HeronText.room(296), alignment: .topLeading)
                         }
                         VStack(alignment: .leading, spacing: Spacing.s5) { work; day }
                     }
@@ -326,7 +326,7 @@ struct HomeView: View {
                     .contentTransition(.symbolEffect(.replace)).contentShape(Circle())
             }
             .buttonStyle(.plain).disabled(isDone).accessibilityLabel("Done: \(t.title)").help("Mark as done")
-            Text(t.title).strikethrough(isDone).foregroundStyle(isDone ? theme.ink3 : theme.ink).lineLimit(2)
+            Text(t.title).strikethrough(isDone).foregroundStyle(isDone ? theme.ink3 : theme.ink).lineLimit(1).layoutPriority(1).help(t.title)
             Spacer(minLength: Spacing.s1)
             if t.overdue { HTag("Overdue", tone: .danger) }
         }
@@ -370,7 +370,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: Spacing.s1) {
                         if let account, let month = account.months.first {
                             Text("\(account.name), \(month.title)").font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
-                            Text(hides ? "••••••" : "\(account.text(month.moneyOut)) out").font(HeronFont.title2).monospacedDigit().foregroundStyle(theme.ink).lineLimit(1).minimumScaleFactor(0.7)
+                            Text(hides ? "••••••" : "\(account.text(month.moneyOut)) out").font(HeronFont.title3).monospacedDigit().foregroundStyle(theme.ink).lineLimit(1).minimumScaleFactor(0.7)
                                 .contentTransition(.numericText())
                             if !hides { Text("\(account.text(month.moneyIn)) in").font(HeronFont.callout).monospacedDigit().foregroundStyle(theme.ink2) }
                         }
@@ -382,7 +382,7 @@ struct HomeView: View {
                             }
                             .font(HeronFont.callout)
                         }
-                        if let next { Text(next).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading) }
+                        if let next { Text(next).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1).help(next) }
                         if account == nil && next == nil && coins == nil { Text("Bills, subscriptions, statements and crypto").foregroundStyle(theme.ink) }
                     }
                     Spacer(minLength: Spacing.s2)
@@ -472,6 +472,7 @@ private struct Breathing: ViewModifier {
 struct HomeAskBar: View {
     @Bindable var model: AppModel
     @State private var words = ""
+    @FocusState private var typing: Bool
     @Environment(\.heronTheme) private var theme
 
     private var canAsk: Bool { !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -481,6 +482,7 @@ struct HomeAskBar: View {
         HStack(spacing: Spacing.s3) {
             TextField("What do you want done?", text: $words, prompt: Text("What do you want done?").foregroundStyle(theme.ink2))
                 .textFieldStyle(.plain).font(HeronFont.title3.weight(.regular)).foregroundStyle(theme.ink)
+                .focused($typing)
                 .onSubmit(ask)
                 .accessibilityLabel("What do you want done?")
             Button {
@@ -491,7 +493,7 @@ struct HomeAskBar: View {
                     .frame(width: HeronText.room(24), height: HeronText.room(24)).contentShape(Rectangle())
             }
             .buttonStyle(.plain).help(isListening ? "End Talk" : "Talk (\(TalkHotKey.label))").accessibilityLabel(isListening ? "End Talk" : "Talk")
-            Button("Start", action: ask).buttonStyle(HButtonStyle(.primary)).disabled(!canAsk)
+            Button("Start") { if canAsk { ask() } else { typing = true } }.buttonStyle(HButtonStyle(.primary))
         }
         .padding(.leading, Spacing.s4).padding(.trailing, Spacing.s2).padding(.vertical, Spacing.s2)
         .background(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).fill(theme.surface))

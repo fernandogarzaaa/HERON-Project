@@ -42,7 +42,7 @@ struct StatementsConnectorSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Philippine banks and e-wallets").font(HeronFont.large).accessibilityAddTraits(.isHeader)
+                Text("Philippine banks and e-wallets").font(HeronFont.title2).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Done") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction)
             }

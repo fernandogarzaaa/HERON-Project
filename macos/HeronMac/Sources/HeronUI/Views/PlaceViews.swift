@@ -21,7 +21,7 @@ struct DestinationView: View {
             VStack(spacing: 0) {
                 if let parent = page.parent, page != .practice || !model.practice.isActive {
                     BackBar(title: page.title, back: parent.title) { model.goBack() }
-                } else if !page.place.segments.isEmpty, !coversItsPlace {
+                } else if !page.place.segments.isEmpty || page == .office, !coversItsPlace {
                     PlaceHeader(model: model, title: page.place.title, segments: page.place.segments) { PlaceActions(model: model, page: page) }
                 }
                 PageView(model: model, page: page)
@@ -112,7 +112,11 @@ struct PlaceHeader<Actions: View>: View {
 
     private var name: some View { Text(title).font(HeronFont.title2).foregroundStyle(theme.ink).lineLimit(1).accessibilityAddTraits(.isHeader) }
 
-    private var pages: some View {
+    @ViewBuilder private var pages: some View {
+        if !segments.isEmpty { bar }
+    }
+
+    private var bar: some View {
         HSegmentBar(options: segments, title: \.segmentTitle, isOn: { $0 == model.selection }, pick: { model.go($0) })
     }
 }
@@ -227,8 +231,30 @@ private struct PlaceActions: View {
         case .artifacts: Button { model.newConversation() } label: { Label("Ask for something", systemImage: "plus") }.buttonStyle(HButtonStyle(.primary))
         case .agents: Button { model.desk.sheet = .add } label: { Label("New agent", systemImage: "plus") }.buttonStyle(HButtonStyle(.primary))
         case .jobs: NewJobMenu(model: model)
+        // The two rooms next door, calls with other people and rehearsals, and the way to change this one.
+        case .office:
+            ViewThatFits(in: .horizontal) {
+                rooms.labelStyle(.titleAndIcon)
+                rooms.labelStyle(.iconOnly)
+            }
         default: EmptyView()
         }
+    }
+}
+
+private extension PlaceActions {
+    var rooms: some View {
+        HStack(spacing: Spacing.s2) {
+            Button { model.go(.calls) } label: { Label("Meeting room", systemImage: Destination.calls.symbol).lineLimit(1) }
+                .help("Meeting room: send an agent to a Meet, Teams or Zoom call")
+            Button { model.go(.practice) } label: { Label("Practice room", systemImage: Destination.practice.symbol).lineLimit(1) }
+                .help("Practice room: rehearse an interview, a pitch or a hard talk")
+            if model.office.room.plan != nil {
+                Button { model.office.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil").lineLimit(1) }
+                    .help("Edit team room").disabled(model.office.room.isEditing)
+            }
+        }
+        .buttonStyle(HButtonStyle(.secondary)).fixedSize()
     }
 }
 

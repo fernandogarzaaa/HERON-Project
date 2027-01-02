@@ -142,7 +142,7 @@ struct ChatView: View {
             if !model.copies.copies.isEmpty { Button("Copies (\(model.copies.copies.count))") { showsCopies = true } }
             Divider()
             Button("New chat") { model.newConversation() }
-        } label: { Image(systemName: "ellipsis") }
+        } label: { Image(systemName: "ellipsis").frame(width: HeronText.room(18), height: HeronText.room(18)) }
             .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize()
             .help("Who leads the work, project context and copies").accessibilityLabel("More about this chat")
     }
@@ -153,14 +153,13 @@ struct ChatView: View {
         VStack(spacing: Spacing.s5) {
             EmptyStateView(title: "What should we get done?",
                            text: "\(chat.selectedAgentName) works in \(model.state?.workspace ?? "~/Work"). It can read and write files there, run commands, search the web and remember what matters to you.")
-            if chat.currentSessionID == nil { NewCopyChoice(store: model.copies, workspace: model.state?.workspace ?? "~/Work") }
             HStack(spacing: Spacing.s2) {
                 starter("Plan my day") { Task { await model.prepMyDay() } }
                 starter("Tidy my Downloads folder") { Task { await chat.send("Tidy my Downloads folder.") } }
                 starter("Draft a reply to my latest email") { Task { await chat.send("Draft a reply to my latest email.") } }
             }
             .opacity(startsInCopy ? 0 : 1).disabled(startsInCopy).accessibilityHidden(startsInCopy)
-            .padding(.bottom, Spacing.s8)
+            if chat.currentSessionID == nil { NewCopyChoice(store: model.copies, workspace: model.state?.workspace ?? "~/Work") }
         }
     }
 

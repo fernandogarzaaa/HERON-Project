@@ -42,6 +42,8 @@ struct SettingsPage: View {
             Spacer(minLength: Spacing.s3)
             HSegmentBar(options: [false, true], title: { $0 ? "Advanced" : "Simple" }, isOn: { $0 == advanced }, pick: choose)
         }
+        .frame(maxWidth: model.showsSimpleSettings ? SimpleSettings.width : .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Spacing.s6).padding(.top, Spacing.s4).padding(.bottom, Spacing.s2)
     }
 
@@ -110,6 +112,9 @@ struct SimpleSettings: View {
     @Environment(\.heronTheme) private var theme
     @State private var showsChanged = false
 
+    /// The cards end where the switch above them does.
+    static let width: CGFloat = 900
+
     private var settings: SettingsStore { model.settings }
 
     var body: some View {
@@ -155,7 +160,7 @@ struct SimpleSettings: View {
                 }
                 changed
             }
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: Self.width, alignment: .leading)
             .padding(.horizontal, Spacing.s6).padding(.top, Spacing.s2).padding(.bottom, Spacing.s6)
             .frame(maxWidth: .infinity, alignment: .leading)
         }

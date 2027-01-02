@@ -74,8 +74,11 @@ struct SearchPalette: View {
                             .id(items.count)
                     }
                 }
-                .padding(Spacing.s2)
+                .padding(Spacing.s2).padding(.bottom, Spacing.s2)
             }
+            // No bar at the side, so both edges match. A row that goes on below fades out instead of being cut.
+            .scrollIndicators(.never)
+            .mask { VStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: Spacing.s4) } }
             .onChange(of: search.marked) { _, now in scroll.scrollTo(now) }
         }
     }

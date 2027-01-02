@@ -259,8 +259,7 @@ struct QuickSettings: View {
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Quick Heron")
+        SettingsCard("Quick Heron") {
             Toggle("Open Quick Ask from any app", isOn: Binding(get: { quick.hotKeyEnabled }, set: { quick.setHotKeyEnabled($0) }))
             HPicker("Open from any app with", selection: Binding(get: { quick.shortcut }, set: { quick.choose($0) })) {
                 ForEach(QuickShortcut.allCases) { Text($0.label).tag($0) }

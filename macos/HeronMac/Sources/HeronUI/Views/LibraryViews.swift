@@ -134,12 +134,10 @@ struct LibraryPanel: View {
             VStack(alignment: .leading, spacing: Spacing.s3) {
                 HStack(spacing: Spacing.s3) {
                     Image(systemName: "text.magnifyingglass")
-                        .font(HeronFont.title3).foregroundStyle(theme.accent)
-                        .frame(width: 34, height: 34)
-                        .background(theme.accentSoft, in: RoundedRectangle(cornerRadius: Radius.control))
+                        .foregroundStyle(theme.accent)
                         .accessibilityHidden(true)
                     Text("Search across this Mac and connected accounts")
-                        .font(HeronFont.title3).foregroundStyle(theme.ink)
+                        .font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: Spacing.s1)
                     if let status = store.status {

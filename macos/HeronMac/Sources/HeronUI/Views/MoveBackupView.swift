@@ -17,8 +17,7 @@ struct MoveBackupView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Move to another Mac")
+        SettingsCard("Move to another Mac") {
             Text(MoveBackupStore.about).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Spacing.s2) {
                 Button("Save a backup…") { store.clearError(); isSaving = true }.buttonStyle(HButtonStyle(.secondary))

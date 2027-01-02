@@ -77,6 +77,25 @@ private struct CappedHeightLayout: Layout {
     }
 }
 
+/// One subject of a settings page: its name, and what belongs to it on a card.
+struct SettingsCard<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            SectionLabel(title)
+            VStack(alignment: .leading, spacing: Spacing.s2) { content }
+                .frame(maxWidth: .infinity, alignment: .leading).heronCard()
+        }
+    }
+}
+
 // MARK: Buttons
 
 public enum HButtonKind: Sendable { case primary, secondary, danger, link }

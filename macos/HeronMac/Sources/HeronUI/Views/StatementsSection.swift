@@ -14,7 +14,7 @@ struct StatementsSection: View {
     var body: some View {
         SectionLabel("Statements")
         Text("See what came in and went out of your Philippine bank and e-wallet accounts, such as GCash, Maya, BDO or BPI. Add the PDF or CSV they send you.")
-            .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: BillsView.words, alignment: .leading)
         if let problem = list.problem { Text(problem).foregroundStyle(theme.danger) }
         ForEach(list.accounts) { account in
             StatementCard(store: store, account: account) { removing = account }
@@ -44,7 +44,7 @@ struct StatementsSection: View {
             note("The mail with your statement says how its password is made. For GCash it’s your last name in small letters and the last 4 digits of your number. Never type your MPIN, a one-time code or your bank sign-in here.")
             field("Account name, if Heron can’t tell") { TextField("BDO savings", text: $store.statementAccount).accessibilityLabel("Account name, if Heron can’t tell") }
             Button(store.addingStatement ? "Reading the statement…" : "Choose a statement…") { picksFile = true }
-                .buttonStyle(HButtonStyle(.primary)).disabled(store.addingStatement)
+                .buttonStyle(HButtonStyle(.secondary)).disabled(store.addingStatement)
                 .fileImporter(isPresented: $picksFile, allowedContentTypes: [.pdf, .commaSeparatedText, .tabSeparatedText]) { result in
                     if case .success(let file) = result { Task { await store.addStatement(file) } }
                 }
@@ -66,7 +66,7 @@ struct StatementsSection: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true).frame(maxWidth: BillsView.words, alignment: .leading)
     }
 }
 
