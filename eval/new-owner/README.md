@@ -8,7 +8,8 @@ in 0.4.2.
 ## How to run it
 
 On GitHub: Actions, **New owner**, Run workflow. `tag` may be a draft release, so the signed file can be tried before it is
-public. With `before` set to an older release, that one is installed and used first, then replaced. With `button` Heron's own update button does that, which works only once the release is public. One run takes one Mac
+public. With `before` set to an older release, that one is installed and used first, then replaced. With `button` Heron's own update button does that, which works only once the release is public. An update needs the signed file, so it is not tried with a commit
+(`ref`): macOS keeps a signed Heron's Keychain items from an unsigned build. One run takes one Mac
 for about 10 minutes, and an hour more with `ref`, which builds that commit first.
 
 The run's page shows the report. Its download holds `report.md`, a picture of every screen (`pictures/`) and the words on
@@ -23,7 +24,7 @@ devices and the address of `api.openai.com`. The scripts refuse without `CI=true
 
 | File | What it does |
 |---|---|
-| `owner.py` | The walk and its checks. Each look ends as ok, FAULT, or "not tried" with the reason. |
+| `owner.py` | The walk and its checks. Each look ends as ok, FAULT, or "not tried" with the reason. A step that stops halfway fails the run. |
 | `ax.swift` | Reads and presses the screen through macOS accessibility, as VoiceOver does. |
 | `ai.py`, `cert.sh`, `setup.sh` | A stand-in for OpenAI's server on that Mac, so the key page works without an account or money. |
 | `known-v0.4.2.txt` | The nine faults 0.4.2 is known to have. |
