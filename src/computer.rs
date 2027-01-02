@@ -12,6 +12,7 @@
 use crate::permissions::Effect;
 
 pub mod bridge;
+pub mod eve;
 pub mod routes;
 pub mod tools;
 

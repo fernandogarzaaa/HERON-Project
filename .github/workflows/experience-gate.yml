@@ -1,0 +1,53 @@
+name: Experience Gate (EVE)
+
+on:
+  pull_request:
+    paths:
+      - "macos/**"
+      - "ios/**"
+      - "src/computer/**"
+      - ".github/workflows/experience-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eve-ui-audit:
+    name: EVE SwiftUI Audit & Native Fixture Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Heron
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install EVE CLI
+        run: npm install --no-save @fernandogarzadev/experience-validation-engine@latest || true
+
+      - name: Run Heron Experience Audit (advisory until baseline findings are cleared)
+        continue-on-error: true
+        run: |
+          node -e '
+            import("@fernandogarzadev/experience-validation-engine").then(async (eve) => {
+              if (typeof eve.auditUi !== "function") {
+                console.log("EVE auditUi not yet in published npm release; run from grok/eve-computer-use-2027-01-02.");
+                return;
+              }
+              const mac = await eve.auditUi({ targetPath: "macos", platform: "swiftui" });
+              const ios = await eve.auditUi({ targetPath: "ios", platform: "swiftui" });
+              console.log("Heron macOS SwiftUI score:", mac.overallScore, "findings:", mac.findings.length);
+              console.log("Heron iOS SwiftUI score:", ios.overallScore, "findings:", ios.findings.length);
+              const critical = [...mac.findings, ...ios.findings].filter((f) => f.severity === "critical");
+              if (critical.length > 0) {
+                console.error("Critical UI safety/accessibility findings:", critical);
+                process.exit(1);
+              }
+            }).catch((err) => {
+              console.log("EVE advisory check skipped:", err.message);
+            });
+          '

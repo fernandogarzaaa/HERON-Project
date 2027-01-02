@@ -72,11 +72,17 @@ pub struct ComputerConfig {
     pub enabled: bool,
     pub default_max_steps: u32,
     pub default_minutes: u32,
+    /// Optional EVE computer-use backend (AX-only, off by default).
+    pub eve_enabled: bool,
+    /// Local command to spawn the EVE MCP server (e.g. "eve-mcp").
+    pub eve_command: String,
+    /// Arguments passed to eve_command.
+    pub eve_args: Vec<String>,
 }
 
 impl Default for ComputerConfig {
     fn default() -> Self {
-        ComputerConfig { enabled: false, default_max_steps: crate::computer::bridge::DEFAULT_STEPS, default_minutes: crate::computer::bridge::DEFAULT_MINUTES }
+        ComputerConfig { enabled: false, default_max_steps: crate::computer::bridge::DEFAULT_STEPS, default_minutes: crate::computer::bridge::DEFAULT_MINUTES, eve_enabled: false, eve_command: String::new(), eve_args: Vec::new() }
     }
 }
 
