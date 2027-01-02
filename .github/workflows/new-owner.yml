@@ -34,7 +34,7 @@ env:
   BEFORE: ${{ inputs.before }}
   ONLY: ${{ inputs.only }}
   REF: ${{ inputs.ref }}
-  BUILT: ${{ inputs.built }}
+  BUILT: ${{ inputs.built || '53239584169' }}
 jobs:
   download:
     runs-on: ubuntu-latest
