@@ -24,8 +24,8 @@ on:
       only:
         description: "Only these steps, with commas between (optional)"
         default: ""
-  push:
-    # The try-out itself changed: it must still find what is known to be wrong with 0.4.2.
+  pull_request:
+    # Only a pull request that changes the try-out itself. A push would also count each branch that takes main in.
     paths: [eval/new-owner/**, .github/workflows/new-owner.yml]
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
       - id: what
         name: What is tried
         run: |
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" = pull_request ]; then
             # A change of the try-out must still find every fault of 0.4.2, and none in the release after it.
             tries='[{"tag":"v0.4.2"},{"tag":"v0.4.3"}]'
           else
