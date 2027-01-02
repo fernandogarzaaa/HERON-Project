@@ -45,6 +45,15 @@ conversation that split the job. When all of them have ended you get a notificat
 conversation says where the whole job stands: what is ready, what failed, and in which order to bring
 the pieces in. You look at each piece and bring it in under "Copies", as with any copy.
 
+For hard work you can ask for several tries, for example "split this up, and give the parser three
+tries". This needs a [check](harnesses.md#done-when-a-check-passes) on the conversation, a command only
+you can set. When a piece says it is finished and the check fails, the same words go to a new
+conversation with a fresh copy that knows nothing of the failed one, until one passes or the number you
+approved (at most four) is used up. Each try uses your model account. Once one passes, the copies of
+the failed tries are thrown away, unless something in them changed since. Their conversations stay.
+When none passes, all copies stay and Heron says that the work is not done. Work that was stopped,
+broke off, changed nothing or waits for your yes is not tried again.
+
 Ask that conversation how the pieces are doing, to stop one, or to send one back with a correction
 (you approve that message too). A piece asks you before risky steps like any conversation, can't split
 its own work, and works only while the Heron app is running. After a restart, a piece that was working

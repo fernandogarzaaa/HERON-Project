@@ -223,3 +223,150 @@ async fn what_waits_from_a_report_is_allowed_once_only() {
     assert_eq!(of("touch a"), Value::Null);
     assert!(of("touch b").is_string());
 }
+
+/// `check` is the owner's, for the conversation that splits the work. One failure of it ends a reply.
+fn owners_check(h: &Harness, sid: &str, command: &str) {
+    crate::done_check::set_session(&h.app.store, sid, Some(&crate::done_check::Check::new(command, Some(1)).unwrap())).unwrap();
+}
+
+fn split_with_tries(tries: u32) -> Message {
+    ScriptedLlm::tool_call("work_split", json!({"pieces": [{"title": "Fix it", "brief": "Make the fix and say so.", "tries": tries}]}))
+}
+
+fn writes(path: &str) -> Message {
+    ScriptedLlm::tool_call("write_file", json!({"path": path, "content": "x\n"}))
+}
+
+fn the_piece(h: &Harness, sid: &str) -> crate::pieces::Piece {
+    let mut all = crate::pieces::split_by(&h.app.store, sid).unwrap();
+    assert_eq!(all.len(), 1, "a try takes the place of the one before it");
+    all.remove(0)
+}
+
+async fn looks(h: &Harness, st: &Arc<ServerState>, times: usize) {
+    for _ in 0..times {
+        crate::server::pieces::look(st).await;
+        settle(h).await;
+    }
+}
+
+fn copy_state(h: &Harness, sid: &str) -> crate::project_copy::State {
+    crate::project_copy::of(&h.app.store, sid).unwrap().unwrap().state
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_piece_that_fails_the_check_starts_over_in_a_fresh_copy_until_one_passes() {
+    let (h, st, llm, sid) = bench(
+        vec![split_with_tries(3), Message::assistant("Started."), writes("wrong.txt"), Message::assistant("Fixed, I am sure."), writes("fixed.txt"), Message::assistant("Fixed."), Message::assistant("It is ready.")],
+        "yolo",
+    )
+    .await;
+    owners_check(&h, &sid, "test -f fixed.txt");
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    let first = the_piece(&h, &sid);
+    let secret = |sid: &str| format!("egress-gate:secret-read:{sid}");
+    h.app.store.kv_set(&secret(&first.session_id), "1").unwrap();
+    looks(&h, &st, 1).await;
+    let failed = the_piece(&h, &sid);
+    assert_eq!((failed.stage, &failed.session_id), (crate::pieces::Stage::Waiting, &first.session_id));
+    looks(&h, &st, 2).await;
+    let second = the_piece(&h, &sid);
+    assert_ne!(second.session_id, first.session_id);
+    assert!(h.app.store.kv_get(&secret(&second.session_id)).is_some(), "the marks go along");
+    let brief = last_request(&llm);
+    assert!(brief.contains("Make the fix and say so.") && !brief.contains("wrong.txt"), "{brief}");
+    let folder = crate::project_copy::folder(&h.app.store, &second.session_id).unwrap().unwrap();
+    assert!(!folder.join("wrong.txt").exists() && folder.join("fixed.txt").exists(), "nothing of the failed try is in the fresh copy");
+    assert_eq!(copy_state(&h, &first.session_id), crate::project_copy::State::Open, "kept until one has passed");
+
+    looks(&h, &st, 1).await;
+    let told = last_request(&llm);
+    assert!(told.contains("Checked: `test -f fixed.txt` passed. This was try 2 of at most 3."), "{told}");
+    assert_eq!(copy_state(&h, &first.session_id), crate::project_copy::State::Discarded);
+    assert_eq!(copy_state(&h, &second.session_id), crate::project_copy::State::Open);
+    assert!(h.app.store.session_exists(&first.session_id), "what was said in it stays");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tries_end_at_the_number_the_owner_allowed_and_say_that_it_is_not_done() {
+    let (h, st, llm, sid) = bench(
+        vec![split_with_tries(2), Message::assistant("Started."), writes("a.txt"), Message::assistant("Done."), writes("b.txt"), Message::assistant("Done."), Message::assistant("It did not work.")],
+        "yolo",
+    )
+    .await;
+    owners_check(&h, &sid, "test -f fixed.txt");
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    let first = the_piece(&h, &sid);
+    looks(&h, &st, 5).await;
+    let last = the_piece(&h, &sid);
+    assert_eq!((last.stage, last.reported), (crate::pieces::Stage::Done, true));
+    assert!(last_request(&llm).contains("Not done yet: `test -f fixed.txt` failed. This was try 2 of at most 2."));
+    assert_eq!(llm.requests.lock().unwrap().len(), 7, "no third try");
+    let told = h.app.store.inbox(false, 5).unwrap();
+    assert!(told.iter().any(|n| n.body.contains("1 did not pass your check.")), "the owner hears it too");
+    assert_eq!(copy_state(&h, &first.session_id), crate::project_copy::State::Open, "none passed, so all are kept");
+}
+
+/// An answer that changed nothing was never checked, and the next one would say the same.
+#[tokio::test]
+async fn work_the_check_says_nothing_about_is_not_tried_again() {
+    let (h, st, llm, sid) = bench(vec![split_with_tries(3), Message::assistant("Started."), Message::assistant("Nothing needs fixing."), Message::assistant("It says so.")], "yolo").await;
+    owners_check(&h, &sid, "false");
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    let first = the_piece(&h, &sid);
+    looks(&h, &st, 3).await;
+    assert_eq!(the_piece(&h, &sid).session_id, first.session_id);
+    assert!(last_request(&llm).contains("Not checked: it changed nothing"));
+}
+
+#[tokio::test]
+async fn tries_need_a_check_that_the_owner_set() {
+    let (h, _, llm, sid) = bench(vec![split_with_tries(3), Message::assistant("You have to set a check.")], "yolo").await;
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    assert!(crate::pieces::all(&h.app.store).unwrap().is_empty());
+    let requests = llm.requests.lock().unwrap();
+    assert!(requests.last().unwrap().messages.last().unwrap().text().contains("Only the user can set it"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_try_someone_went_on_with_is_kept_and_a_stopped_one_is_not_tried_again() {
+    let (h, st, _, sid) = bench(
+        vec![split_with_tries(3), Message::assistant("Started."), writes("wrong.txt"), Message::assistant("Done."), writes("fixed.txt"), Message::assistant("Done."), Message::assistant("Ready."), split_with_tries(3), Message::assistant("Started."), writes("wrong.txt"), Message::assistant("Done."), Message::assistant("Stopped.")],
+        "yolo",
+    )
+    .await;
+    owners_check(&h, &sid, "test -f fixed.txt");
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    let first = the_piece(&h, &sid);
+    looks(&h, &st, 3).await;
+    let folder = crate::project_copy::folder(&h.app.store, &first.session_id).unwrap().unwrap();
+    std::fs::write(folder.join("mine.txt"), "the owner's\n").unwrap();
+    looks(&h, &st, 1).await;
+    assert!(the_piece(&h, &sid).reported);
+    assert_eq!(copy_state(&h, &first.session_id), crate::project_copy::State::Open);
+
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    looks(&h, &st, 1).await;
+    let of_two = |n: i64| crate::pieces::split_by(&h.app.store, &sid).unwrap().into_iter().find(|p| p.n == n).unwrap();
+    let waiting = of_two(2);
+    assert!(waiting.tries.as_ref().unwrap().again);
+    crate::pieces::change(&h.app.store, &waiting.session_id, |p| p.stage = crate::pieces::Stage::Stopped).unwrap();
+    looks(&h, &st, 2).await;
+    assert_eq!((of_two(2).session_id, of_two(2).stage), (waiting.session_id.clone(), crate::pieces::Stage::Stopped));
+
+    // Had it gone on, the next one would be held to the same rules for outside content.
+    h.app.store.kv_set(&format!("tainted:{}", waiting.session_id), "1").unwrap();
+    crate::pieces::change(&h.app.store, &waiting.session_id, |p| p.stage = crate::pieces::Stage::Waiting).unwrap();
+    crate::server::pieces::look(&st).await;
+    assert_ne!(of_two(2).session_id, waiting.session_id);
+    assert!(crate::pieces::is_outside(&h.app.store, &of_two(2).session_id));
+}

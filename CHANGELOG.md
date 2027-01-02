@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Hard work can have several tries. When you split up a job, a piece can start again in a fresh copy of the project while the check you set fails, up to four times. Once one passes, the copies of the failed tries are thrown away. See [Copies of a project](docs/features/project-copies.md).
+
 ## 0.4.3 — 2027-01-02
 
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.

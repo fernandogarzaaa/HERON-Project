@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
+pub(crate) mod tries;
+
 const KEY: &str = "piece:";
 /// The most pieces of one conversation that are not finished.
 const MOST: usize = 6;
@@ -61,6 +63,9 @@ pub struct Piece {
     /// The conversation that split the work was told how it ended.
     #[serde(default)]
     pub reported: bool,
+    /// It may be tried again from the start while the owner's check fails.
+    #[serde(default)]
+    pub tries: Option<tries::Tries>,
 }
 
 impl Piece {
@@ -153,6 +158,7 @@ pub(crate) fn report(store: &Store, pieces: &[Piece]) -> Result<(String, bool)> 
             _ => lines.push("Its copy was thrown away.".into()),
         }
         if p.ended() {
+            lines.extend(tries::said(store, p));
             let messages = store.load_messages(&p.session_id)?;
             if let Some(answer) = messages.iter().rev().take_while(|m| m.role != "user").find(|m| m.role == "assistant" && !m.text().trim().is_empty()) {
                 its_own.push(format!("Its answer:\n{}", crate::util::truncate_middle(answer.text().trim(), MAX_ANSWER_CHARS)));
@@ -176,6 +182,7 @@ struct Asked {
     title: String,
     brief: String,
     branch: Option<String>,
+    tries: Option<u32>,
 }
 
 fn asked(args: &Value) -> Result<Vec<Asked>> {
@@ -189,7 +196,7 @@ fn asked(args: &Value) -> Result<Vec<Asked>> {
             if brief.chars().count() < 10 || brief.chars().count() > MAX_BRIEF_CHARS {
                 bail!("each brief must say what to do, in 10 to {MAX_BRIEF_CHARS} characters");
             }
-            Ok(Asked { title: title.into(), brief: brief.into(), branch: opt_str(p, "branch").map(str::trim).filter(|b| !b.is_empty()).map(str::to_string) })
+            Ok(Asked { title: title.into(), brief: brief.into(), branch: opt_str(p, "branch").map(str::trim).filter(|b| !b.is_empty()).map(str::to_string), tries: tries::asked(p)? })
         })
         .collect()
 }
@@ -207,6 +214,7 @@ fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
     if ctx.from_phone || store.session_origin(parent).as_deref() != Some("user") || crate::team::is_team(store, parent) || crate::team::is_member(store, parent) {
         bail!("work can only be split in an ordinary conversation at the user's computer");
     }
+    let check = wanted.iter().any(|a| a.tries.is_some()).then(|| tries::check_for(store, parent)).transpose()?;
     let before = split_by(store, parent)?;
     let open = before.iter().filter(|p| !p.ended()).count();
     if open + wanted.len() > MOST {
@@ -238,7 +246,11 @@ fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
                     let _ = store.bind_session_project(&id, Some(project));
                 }
                 let next = format!("{}\n\n[system notice] This is one piece of a larger job, split up by another conversation. Do only this piece. Your last message is what that conversation gets to read: say what you did, what you checked, and what is left.", a.brief);
-                Ok(Piece { session_id: id.clone(), parent: parent.into(), n, title: a.title.clone(), stage: Stage::Waiting, next, note: String::new(), rounds: 0, reported: false })
+                let tries = a.tries.map(|most| tries::Tries { most, brief: next.clone(), failed: vec![], again: false });
+                if tries.is_some() {
+                    crate::done_check::set_session(store, &id, check.as_ref())?;
+                }
+                Ok(Piece { session_id: id.clone(), parent: parent.into(), n, title: a.title.clone(), stage: Stage::Waiting, next, note: String::new(), rounds: 0, reported: false, tries })
             });
             if done.is_err() {
                 take_back(store, &id);
@@ -345,10 +357,12 @@ async fn work_stop(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 /// Every word that will be sent, because the yes covers all of it.
-fn split_card(args: &Value, _: &ToolCtx) -> String {
+fn split_card(args: &Value, ctx: &ToolCtx) -> String {
     let list = args.get("pieces").and_then(|p| p.as_array()).cloned().unwrap_or_default();
     let pieces: Vec<String> = list.iter().enumerate().map(|(i, p)| format!("Piece {}\n{}", i + 1, card::fields(p))).collect();
-    format!("Starts {} conversation(s), each in its own copy of the project. They use your model accounts and ask you before risky steps.\n\n{}", list.len(), pieces.join("\n\n"))
+    let most = list.iter().filter_map(|p| tries::asked(p).ok().flatten()).max();
+    let note = most.map(|most| tries::card_note(&ctx.store, &ctx.session_id, most)).unwrap_or_default();
+    format!("Starts {} conversation(s), each in its own copy of the project. They use your model accounts and ask you before risky steps.\n\n{}{note}", list.len(), pieces.join("\n\n"))
 }
 
 fn message_card(args: &Value, ctx: &ToolCtx) -> String {
@@ -375,7 +389,8 @@ pub fn tools() -> Vec<FnTool> {
                 json!({"pieces": {"type": "array", "minItems": 1, "maxItems": MOST, "items": {"type": "object", "properties": {
                     "title": {"type": "string", "description": "Short imperative, one line"},
                     "brief": {"type": "string", "description": "Complete instructions. The piece sees nothing of this conversation: give the goal, the files, the constraints and how to check the result."},
-                    "branch": {"type": "string", "description": "The branch to start from. Leave out for the one this conversation works on."}}, "required": ["title", "brief"]}}}),
+                    "branch": {"type": "string", "description": "The branch to start from. Leave out for the one this conversation works on."},
+                    "tries": {"type": "integer", "minimum": 1, "maximum": tries::MOST, "description": "For hard work that may go wrong: how often it may be done over from the start, in a fresh copy, while the check the user set for this conversation fails. Leave out for once."}}, "required": ["title", "brief"]}}}),
                 &["pieces"],
             ),
             summary: |a| a.get("pieces").and_then(|p| p.as_array()).map(|p| p.iter().filter_map(|x| x["title"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
