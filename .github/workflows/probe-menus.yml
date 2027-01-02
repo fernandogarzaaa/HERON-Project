@@ -1,0 +1,17 @@
+name: Probe menus
+on:
+  push:
+    branches: [claude/project-thread-gee603]
+    paths: ["probe/**"]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: ls -d /Applications/Xcode_26*; if [ -d /Applications/Xcode_26.3.app ]; then sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer; fi
+      # These name virtual machine types that only Apple silicon has.
+      - run: rm macos/HeronMac/Tests/HeronCoreTests/VMTests.swift
+      - run: swift test --package-path macos/HeronMac --filter 'testNativeControlsGrow|testScreensUseThePickers|testNoScreenUses|testNothingToRead|testAnOpenPageFollows'
