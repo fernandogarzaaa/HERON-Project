@@ -82,20 +82,87 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Restore CI verdict cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-verdict-cache
+          key: ci-verdict-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.github/workflows/ci.yml', 'tools/ci-verdict-cache/**') }}-${{ github.sha }}
+          restore-keys: |
+            ci-verdict-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.github/workflows/ci.yml', 'tools/ci-verdict-cache/**') }}-
+            ci-verdict-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: CI verdict cache plan (Layer 1)
+        id: verdicts
+        shell: bash
+        run: |
+          set -u
+          OS_NAME="linux"
+          if [ "${{ runner.os }}" = "macOS" ]; then OS_NAME="macos"; fi
+          if [ "${{ runner.os }}" = "Windows" ]; then OS_NAME="windows"; fi
+          PY="python3"
+          command -v python3 >/dev/null 2>&1 || PY="python"
+          if ! "$PY" tools/ci-verdict-cache/ci_verdict_cache.py plan \
+              --repo . \
+              --cache-dir .ci-verdict-cache \
+              --os "$OS_NAME" \
+              --github-output "$GITHUB_OUTPUT"; then
+            echo "Verdict planner failed; failing closed to full CI." >&2
+            echo "fallback_full_ci=true" >> "$GITHUB_OUTPUT"
+            echo "run_rust_all=true" >> "$GITHUB_OUTPUT"
+            echo "run_rust_clippy=true" >> "$GITHUB_OUTPUT"
+            echo "run_swift=true" >> "$GITHUB_OUTPUT"
+            echo "run_swift_dto_parity=true" >> "$GITHUB_OUTPUT"
+            echo "run_eval_replay=true" >> "$GITHUB_OUTPUT"
+            echo "run_pkg_macos_unsigned=true" >> "$GITHUB_OUTPUT"
+            echo "run_pkg_macos_upgrade=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: CI verdict cache self-tests
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s tools/ci-verdict-cache -p 'test_*.py' -v
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "ci-test"
       - name: Tests
-        if: runner.os != 'Windows'
-        run: cargo test --locked
+        if: runner.os != 'Windows' && steps.verdicts.outputs.run_rust_all != 'false'
+        run: |
+          if [ "${{ steps.verdicts.outputs.run_rust_lib }}" != "false" ]; then
+            cargo test --locked
+            python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit rust:lib --all-matching-prefix rust:test:
+          else
+            ARGS=()
+            UNITS=()
+            for t in ${{ steps.verdicts.outputs.rust_tests_to_run }}; do
+              ARGS+=(--test "$t")
+              UNITS+=(--unit "rust:test:$t")
+            done
+            if [ "${#ARGS[@]}" -gt 0 ]; then
+              cargo test --locked "${ARGS[@]}"
+              python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass "${UNITS[@]}"
+            fi
+          fi
         env:
           # Also drive the machine's real browser (Chrome or Edge) against a local test site.
           HERON_TEST_BROWSER: "1"
           # On macOS a Seatbelt test that cannot run fails instead of skipping.
           HERON_REQUIRE_SEATBELT: ${{ runner.os == 'macOS' && '1' || '' }}
       - name: Tests
-        if: runner.os == 'Windows'
-        run: cargo test --locked
+        if: runner.os == 'Windows' && steps.verdicts.outputs.run_rust_all != 'false'
+        shell: bash
+        run: |
+          if [ "${{ steps.verdicts.outputs.run_rust_lib }}" != "false" ]; then
+            cargo test --locked
+            python tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os windows --verdict Pass --unit rust:lib --all-matching-prefix rust:test:
+          else
+            ARGS=()
+            UNITS=()
+            for t in ${{ steps.verdicts.outputs.rust_tests_to_run }}; do
+              ARGS+=(--test "$t")
+              UNITS+=(--unit "rust:test:$t")
+            done
+            if [ "${#ARGS[@]}" -gt 0 ]; then
+              cargo test --locked "${ARGS[@]}"
+              python tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os windows --verdict Pass "${UNITS[@]}"
+            fi
+          fi
         env:
           # Leave HERON_TEST_BROWSER unset. An empty value is still "set", and some tests
           # then treat it as a browser path and fail with "program path has no file name".
@@ -111,13 +178,23 @@ jobs:
           HERON_TEST_CLAUDE: /private/tmp/harnesses/node_modules/.bin/claude
           HERON_TEST_CODEX: /private/tmp/harnesses/node_modules/.bin/codex
       - name: Swift DTO parity
-        run: cargo test --locked --test swift_dto_parity
-      - name: Security invariants
-        run: cargo test --locked --test security_invariants
+        if: steps.verdicts.outputs.run_swift_dto_parity != 'false'
+        shell: bash
+        run: |
+          cargo test --locked --test swift_dto_parity
+          PY="python3"; command -v python3 >/dev/null 2>&1 || PY="python"
+          "$PY" tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit rust:test:swift_dto_parity
+      - name: Security invariants and bug properties (always run)
+        run: cargo test --locked --test security_invariants --test bug_properties
       - name: Deterministic agent eval replay
+        if: steps.verdicts.outputs.run_eval_replay != 'false'
         # Offline replay of the real agent loop. No model key and no network.
         # cargo test --locked already runs this file; the named step keeps it visible on every PR.
-        run: cargo test --locked --test eval_replay
+        shell: bash
+        run: |
+          cargo test --locked --test eval_replay
+          PY="python3"; command -v python3 >/dev/null 2>&1 || PY="python"
+          "$PY" tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --verdict Pass --unit rust:test:eval_replay
       - name: Qualify native connector credential vault
         if: runner.os == 'macOS' || runner.os == 'Windows'
         # Exercise the real OS backend with disposable, profile-isolated keys.
@@ -171,20 +248,27 @@ jobs:
         if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
         run: git fetch --unshallow
       - name: Clippy
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
-        run: cargo clippy --locked --all-targets -- -D warnings
+        if: runner.os == 'macOS' && github.event_name == 'pull_request' && steps.verdicts.outputs.run_rust_clippy != 'false'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --unit rust:clippy
       - name: Build and test Swift on Mac and iPhone Simulator
-        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true')
+        if: runner.os == 'macOS' && steps.verdicts.outputs.run_swift != 'false' && (github.event_name != 'pull_request' || needs.changes.outputs.swift == 'true')
         timeout-minutes: 60
         run: |
           bash tests/check-swift.sh
           bash scripts/check-swift.sh
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --all-matching-prefix swift:
       - name: Build the unsigned app
-        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
-        run: bash packaging/macos/build-app.sh --unsigned
+        if: runner.os == 'macOS' && steps.verdicts.outputs.run_pkg_macos_unsigned != 'false' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
+        run: |
+          bash packaging/macos/build-app.sh --unsigned
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --unit pkg:macos_unsigned_app
       - name: Upgrade test
-        if: runner.os == 'macOS' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
-        run: bash packaging/macos/upgrade-test.sh
+        if: runner.os == 'macOS' && steps.verdicts.outputs.run_pkg_macos_upgrade != 'false' && (github.event_name != 'pull_request' || needs.changes.outputs.mac_packaging == 'true')
+        run: |
+          bash packaging/macos/upgrade-test.sh
+          python3 tools/ci-verdict-cache/ci_verdict_cache.py record --repo . --cache-dir .ci-verdict-cache --os macos --verdict Pass --unit pkg:macos_upgrade_test
       - name: Usability, verifier and spike tool tests
         if: runner.os == 'Linux'
         working-directory: eval
