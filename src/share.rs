@@ -107,7 +107,7 @@ fn private(call: &Call, workspace: &std::path::Path) -> Option<(String, String)>
     let real = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     // Also a place that asks nobody elsewhere, such as the temporary folder.
     let away = call.effect == Effect::LocalRead && call.read_target.is_some_and(|t| !t.starts_with(&real) && !t.starts_with(workspace));
-    if call.effect == Effect::OutsideRead || away {
+    if (call.effect == Effect::OutsideRead && !crate::permissions::runs_commands(call.tool)) || away {
         let place = crate::permissions::always_rule(call.tool, call.summary, call.read_target).filter(|r| r.starts_with("read:"));
         // A folder too broad to open as a whole asks each time.
         return Some(match place {

@@ -249,6 +249,12 @@ pub struct Hub {
     change: tokio::sync::Mutex<()>,
 }
 
+/// Google's servers take no sign-in that Heron can make this way, so these two point to the one that works.
+fn cannot_sign_in(app: &Connection) -> Option<String> {
+    let google = app.listed().is_some_and(|entry| matches!(entry.id, "gmail" | "google-calendar"));
+    google.then(|| format!("{} can't be connected here. Use Settings › Connections › Google instead.", app.name))
+}
+
 fn token_name(id: &str) -> String {
     format!("app_{id}")
 }
@@ -404,6 +410,13 @@ impl Hub {
         if self.is_open(id) {
             return Ok(app);
         }
+        if self.lacks_sign_in(&app)? {
+            self.note_signed_out(id);
+            if let Some(why) = cannot_sign_in(&app) {
+                bail!("{why}");
+            }
+            bail!("{} needs the user to sign in again, under Plugins.", app.name);
+        }
         let client = crate::mcp::app_client(&token_name(id), &app.endpoint, &app.client_id, &self.home)?;
         match self.fetch(&app, client, true).await {
             Ok(live) => {
@@ -501,6 +514,15 @@ impl Hub {
 
     // ---- connecting ----
 
+    /// A listed app that signs in through the browser, with no sign-in or key saved for it. Some
+    /// services list their tools to anyone, so such a list does not mean the account is connected.
+    fn lacks_sign_in(&self, app: &Connection) -> Result<bool> {
+        if !app.listed().is_some_and(|entry| entry.sign_in == catalog::SignIn::Browser) {
+            return Ok(false);
+        }
+        Ok(crate::mcp::saved_app(&self.cfg(), &token_name(&app.id), &app.endpoint)?.is_empty())
+    }
+
     /// The record a request describes, before anything is contacted.
     fn plan(&self, request: &Request) -> Result<Connection> {
         let apps = self.list()?;
@@ -581,6 +603,9 @@ impl Hub {
         let app = self.plan(request)?;
         let key = request.key.trim();
         let sign_in = app.listed().map(|e| e.sign_in);
+        if let Some(why) = cannot_sign_in(&app).filter(|_| key.is_empty()) {
+            bail!("{why}");
+        }
         if sign_in == Some(catalog::SignIn::Open) && (!key.is_empty() || !app.client_id.is_empty()) {
             bail!("{} is public. Leave credentials out.", app.name);
         }
@@ -611,15 +636,23 @@ impl Hub {
             crate::mcp::forget_app(&self.cfg(), &token_name(&app.id))?;
         }
         let answer = match self.fetch(&app, client.clone(), true).await {
+            // Tools listed to someone who has not signed in: go on to the sign-in.
+            Ok(_) if key.is_empty() && self.lacks_sign_in(&app)? => None,
             Ok(live) => return Ok(Started::Connected(Box::new(self.keep(app, live)?))),
-            Err(err) => err,
+            Err(err) => Some(err),
         };
         // A key that did not work does not cost the owner the sign-in that did.
         if let Some(before) = before {
             crate::mcp::put_back(&self.cfg(), &token_name(&app.id), &app.endpoint, before)?;
         }
         match answer {
-            err if crate::mcp::needs_sign_in(&err) => {
+            Some(err) if !crate::mcp::needs_sign_in(&err) => {
+                if !known && !key.is_empty() {
+                    let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
+                }
+                Err(err)
+            }
+            _ => {
                 if sign_in == Some(catalog::SignIn::Open) {
                     bail!("{} asked for sign-in unexpectedly. No account was connected.", app.name);
                 }
@@ -657,12 +690,6 @@ impl Hub {
                     phase: Phase::Waiting(Box::new((pending, client, app))),
                 });
                 Ok(Started::SignIn { url, attempt })
-            }
-            err => {
-                if !known && !key.is_empty() {
-                    let _ = crate::mcp::forget_app(&self.cfg(), &token_name(&app.id));
-                }
-                Err(err)
             }
         }
     }

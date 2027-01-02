@@ -849,6 +849,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if busy { throw CoreError.sessionBusy }
         with { d in
             var s = d.sessions[sid] ?? PreviewSession(id: sid, title: title ?? Self.title(from: message), now: now)
+            // As the core does: a named agent, or one the message calls with "@Name", takes the conversation.
+            if let chosen, !chosen.isEmpty {
+                s.detail.agent = chosen
+            } else if let called = d.namedAgents.first(where: { message.hasPrefix("@\($0.name)") }) {
+                s.detail.agent = called.id
+            }
             s.append(role: "user", content: message, now: now)
             d.sessions[sid] = s
         }
@@ -1754,6 +1760,15 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     public func oauthProviders() async throws -> [OAuthProviderStatus] { with { $0.oauth } }
+
+    public func saveSignInApp(_ provider: OAuthProviderID, clientID: String, clientSecret: String) async throws {
+        guard provider == .google ? clientID.hasSuffix(".apps.googleusercontent.com") : UUID(uuidString: clientID) != nil else {
+            throw CoreError.failed("That isn't a \(provider.displayName) app ID.")
+        }
+        updateOAuth(provider) { $0.clientConfigured = true; $0.ownClientID = clientID }
+    }
+
+    public func removeSignInApp(_ provider: OAuthProviderID) async throws { updateOAuth(provider) { $0.clientConfigured = false; $0.ownClientID = nil } }
 
     public func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart {
         try with { d in

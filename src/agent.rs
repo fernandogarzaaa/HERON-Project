@@ -458,6 +458,13 @@ pub struct Agent {
     pub takes_messages: bool,
     /// The harness leading this turn, when it is not Heron's own agent. Set for the length of a turn.
     pub seat: Option<crate::harness::Seat>,
+    /// The named agents this work was handed to, the one doing it last. Empty: whoever the conversation
+    /// runs as does it.
+    pub handed_to: Vec<crate::agents::NamedAgent>,
+    /// See [`ToolCtx::handed`].
+    pub handed: Option<crate::tools::Handed>,
+    /// The owner's own settings and model, from before this turn moved to an agent's account.
+    pub settings: Option<(Arc<Config>, Arc<dyn Llm>)>,
 }
 
 pub(crate) const DELEGATE: &str = "delegate";
@@ -515,6 +522,9 @@ fn note_no_run_frame(agent: &Agent, session_id: &str) {
 
 /// Kinds of action the user allowed for one conversation, kept with the conversation so they end with it.
 fn session_grants(ctx: &ToolCtx) -> Vec<String> {
+    if let Some(own) = &ctx.handed {
+        return own.grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    }
     ctx.store.kv_get(&format!("grants:{}", ctx.session_id)).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
@@ -522,6 +532,10 @@ fn session_grant(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>
     // The same shape as a standing rule: the tool, or for commands the programs being run.
     let grants = session_grants(ctx);
     if crate::permissions::runs_commands(tool) {
+        // A command that asks for a folder is covered by a grant for that folder, never by its program.
+        if let Some(folder) = target {
+            return grants.iter().any(|g| read_rule_covers(g, folder));
+        }
         return crate::always::command_covered(&grants.iter().map(String::as_str).collect::<Vec<_>>(), tool, summary);
     }
     // A file read is covered by a folder grant that holds the file, or by a single-file grant
@@ -569,6 +583,18 @@ pub fn may_grant_for_conversation(tool: &str, effect: Effect, tainted: bool) -> 
     !effect.high() && (!tainted || tool == "web_search")
 }
 
+/// A command that asked for folders: those, and no more than the card named.
+fn grant_folders_for_session(ctx: &ToolCtx, args: &Value) {
+    let mut all = session_grants(ctx);
+    for folder in crate::tools::shell::asked_folders(args, ctx).unwrap_or_default() {
+        let rule = format!("read:{}/**", folder.display());
+        if !all.contains(&rule) {
+            all.push(rule);
+        }
+    }
+    let _ = ctx.store.kv_set(&format!("grants:{}", ctx.session_id), &serde_json::to_string(&all).unwrap_or_default());
+}
+
 fn grant_for_session(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&Path>) {
     let mut all = session_grants(ctx);
     // Where a folder is too broad to grant, the conversation grant covers the one file only.
@@ -579,6 +605,10 @@ fn grant_for_session(ctx: &ToolCtx, tool: &str, summary: &str, target: Option<&P
     };
     if !all.contains(&rule) {
         all.push(rule);
+        if let Some(own) = &ctx.handed {
+            *own.grants.lock().unwrap_or_else(|e| e.into_inner()) = all;
+            return;
+        }
         let _ = ctx.store.kv_set(&format!("grants:{}", ctx.session_id), &serde_json::to_string(&all).unwrap_or_default());
     }
 }
@@ -692,12 +722,17 @@ pub fn render_prompt(blocks: &[PromptBlock]) -> String {
     blocks.iter().filter(|b| b.source.trust() != PromptTrust::Outside).map(|b| b.text.as_str()).collect()
 }
 
-fn delegate_schema() -> Value {
-    json!({"type": "function", "function": {
+/// `named`: the owner has saved agents, so the task can go to one of them.
+fn delegate_schema(named: bool) -> Value {
+    let mut schema = json!({"type": "function", "function": {
         "name": DELEGATE,
         "description": "Hand a self-contained sub-task to a sub-agent with a fresh context and the same tools. Use for research or multi-step side work whose intermediate details you do not need; you get back only its final report. The sub-agent knows nothing about this conversation, so put everything it needs in `task`.",
         "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"], "additionalProperties": false}
-    }})
+    }});
+    if named {
+        schema["function"]["parameters"]["properties"]["agent"] = json!({"type": "string", "description": "The name of one of the user's agents, to have that agent do the task as itself, on its own model and within its own limits. It also gets the pictures, recordings and documents shared with the current message. Leave out for a nameless sub-agent."});
+    }
+    schema
 }
 
 /// The result `repair_transcript` gives a call that has none. It can't see the journal, so it holds
@@ -735,6 +770,36 @@ pub fn repair_transcript(messages: &mut Vec<Message>) -> bool {
         }
     }
     changed
+}
+
+/// Whether what a tool call returned holds words from outside, which the conversation then counts.
+pub(crate) fn outside_output(tool: &dyn crate::tools::Tool, ok: bool, raw: &str, args: &Value, ctx: &ToolCtx) -> bool {
+    let name = tool.name();
+    // `upcoming_events` is trusted for an event the owner organized. A listing that
+    // includes an invite taints the turn, the same as any other outside text.
+    // A stored result is tainted when the tool that produced it was. Reading it back
+    // does not clear the session mark.
+    let fetched = crate::tools::shell::take_outside_output(&ctx.session_id, args);
+    let (outside_artifact, secret_artifact) = crate::artifacts::marks_of_call(&ctx.store, name, args);
+    if ok && secret_artifact {
+        crate::egress::gate::note_secret(ctx);
+    }
+    if ok {
+        tool.untrusted_output()
+            || fetched
+            || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(args))
+            || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
+            || (name == "request_evolution" && crate::evolution::tool::shows_research(raw))
+            || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(raw))
+            || (name == "task_list" && crate::tools::personal::lists_outside_tasks(raw))
+            || (name == "work_status" && crate::pieces::shows_outside_content(raw))
+            || (name == "use_skill" && crate::plugins::is_outside_method(raw))
+            || outside_artifact
+            || (name == "session_search" && crate::session_search::result_is_tainted(raw))
+            || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
+    } else {
+        tool.untrusted_errors() || fetched || name == crate::computers::TOOL
+    }
 }
 
 /// A compacted preview of outside content keeps the wrapper the original tool result had.
@@ -779,7 +844,7 @@ impl Agent {
         if !cfg.agent.work_folders.is_empty() && crate::show::borrowed(&self.store, session_id) {
             Arc::make_mut(&mut cfg).agent.work_folders.clear();
         }
-        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone() }
+        ToolCtx { workspace: self.workspace.clone(), store: self.store.clone(), memory: self.memory.clone(), session_id: session_id.to_string(), cfg, tainted: Default::default(), seen_urls: Default::default(), from_phone: self.policy.is_for_phone(), handed: self.handed.clone() }
     }
 
     pub fn tool_ctx(&self, session_id: &str) -> ToolCtx {
@@ -825,7 +890,7 @@ impl Agent {
             true
         });
         if self.depth < self.cfg.agent.max_delegate_depth {
-            t.push(delegate_schema());
+            t.push(delegate_schema(crate::agents::list(&self.store).is_ok_and(|all| !all.is_empty())));
         }
         // Code mode is offered with the tools it would call, never to an agent that has none.
         if self.cfg.agent.code_mode && !self.tools.names().is_empty() {
@@ -873,7 +938,7 @@ impl Agent {
             ),
             _ => String::new(),
         };
-        let narrowing = crate::agents::narrowing_for_session(&self.store, &session.id);
+        let narrowing = self.narrowing(&session.id);
         let mode_line = if shared_room {
             String::new()
         } else if self.policy.unbound(&self.tool_ctx(&session.id), narrowing.as_ref()) {
@@ -939,9 +1004,13 @@ impl Agent {
                     source: PromptSource::Persona,
                     text: crate::agents::prompt_block(&agent),
                 });
+            } else if crate::agents::agent_was_removed(&self.store, &session.id) {
+                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: crate::agents::GONE_BLOCK.into() });
             }
             if let Some(text) = crate::team::prompt_block(&self.store, &session.id) {
                 blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
+            } else if !shared_room {
+                blocks.extend(self.roster(&session.id));
             }
             // Written by whoever wrote the project, so they are quoted: no line of theirs is a heading here.
             let notes = if shared_room { None } else { crate::project_copy::working_in(&self.store, &session.id).ok().flatten().and_then(|c| c.notes()) };
@@ -1066,6 +1135,10 @@ impl Agent {
                 blocks.push(PromptBlock { source: PromptSource::Skills, text: format!("\n# Plugin skills\nFrom plugins the user added. Load one with `use_skill`, by the name shown, before doing a task it covers.\n{plugins}") });
             }
         }
+        if let Some(me) = self.handed_to.last() {
+            blocks.push(PromptBlock { source: PromptSource::Persona, text: crate::agents::prompt_block(me) });
+            blocks.extend(self.roster(&session.id));
+        }
         if let Some(text) = turn_context {
             blocks.push(PromptBlock { source: PromptSource::TurnContext, text });
         }
@@ -1152,11 +1225,9 @@ impl Agent {
     /// pictures the conversation was shown a moment ago. Sharing anything taints the conversation.
     fn with_shared(&self, session: &mut Session, input: &str, sink: &EventSink) -> Message {
         let shared = std::mem::take(&mut session.shared);
-        if self.depth > 0 {
-            return Message::user(input);
-        }
         let now = crate::util::now_ts();
-        let mut earlier = crate::senses::recent(&self.cfg, &session.id, now);
+        // Work handed on comes with all it may see.
+        let mut earlier = if self.depth > 0 { vec![] } else { crate::senses::recent(&self.cfg, &session.id, now) };
         earlier.retain(|s| !shared.contains(s));
         if shared.is_empty() && earlier.is_empty() {
             return Message::user(input);
@@ -1164,7 +1235,9 @@ impl Agent {
         if !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
         }
-        crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        if self.depth == 0 {
+            crate::senses::keep(&self.cfg, &session.id, &shared, now);
+        }
         crate::llm::standby::shared(&shared, &earlier);
         let given = crate::senses::give(&self.cfg, &shared);
         if let Some(notice) = given.notice {
@@ -1218,6 +1291,9 @@ impl Agent {
         if let Some(workspace) = crate::project_copy::folder(&self.store, &session.id)? {
             agent.get_or_insert_with(|| self.clone()).workspace = workspace;
         }
+        if let Some(agent) = agent.as_mut().filter(|a| a.settings.is_none()) {
+            agent.settings = Some((self.cfg.clone(), self.llm.clone()));
+        }
         Ok(agent)
     }
 
@@ -1234,7 +1310,7 @@ impl Agent {
             m.images.clear();
         }
         let _ = crate::link::look::broker(&agent.cfg.home).take_attached(&session.id);
-        if let (0, Err(e)) = (self.depth, &result) {
+        if let (true, Err(e)) = (self.depth == 0 || !self.handed_to.is_empty(), &result) {
             // Remembered, so the next piece of work can go to an account that still has room.
             if let Some(until) = crate::accounts::limit_from_error(&format!("{e:#}"), chrono::Local::now()) {
                 let id = &agent.cfg.llm.account;
@@ -1342,16 +1418,21 @@ impl Agent {
         }
         // An agent list that cannot be read holds the run to read-only elsewhere; it names no account.
         let named = crate::agents::bound_agent(&self.store, session_id).ok().flatten();
-        let who = named.as_ref().map_or(self.cfg.agent.name.as_str(), |n| n.name.as_str());
-        let own = named.as_ref().and_then(|n| n.account.clone());
         let bound = crate::accounts::session_account(&self.store, session_id)?;
+        self.with_account(named.as_ref(), bound)
+    }
+
+    /// This agent on the account `bound`, or else on `named`'s own. None: neither names one.
+    fn with_account(&self, named: Option<&crate::agents::NamedAgent>, bound: Option<String>) -> Result<Option<Agent>> {
+        let who = named.map_or(self.cfg.agent.name.as_str(), |n| n.name.as_str());
+        let own = named.and_then(|n| n.account.clone());
         let Some(id) = bound.clone().or(own.clone()) else { return Ok(None) };
         if id == crate::accounts::SETTINGS {
             return Ok(None);
         }
         let account = crate::accounts::get(&self.store, &id).map_err(|_| anyhow::anyhow!("{who}'s model account is gone. Choose another one for it."))?;
         // The agent's model is a name on its own account's provider.
-        let model = named.as_ref().and_then(|n| n.model.as_deref()).filter(|_| own.as_deref() == Some(id.as_str()));
+        let model = named.and_then(|n| n.model.as_deref()).filter(|_| own.as_deref() == Some(id.as_str()));
         let cfg = crate::accounts::config_for(&self.cfg, &account, model);
         if let Some(why) = crate::accounts::blocker(&account).filter(|_| !crate::llm::standby::covers(&self.cfg, &self.store, &id, &cfg)) {
             anyhow::bail!("{who} cannot answer: {why}");
@@ -1385,6 +1466,11 @@ impl Agent {
         } else {
             crate::harness::chosen(&self.store, session_id, named.as_ref())
         };
+        self.led_by(harness, agent, sink)
+    }
+
+    /// `agent` with `harness` leading. None: Heron's own agent leads.
+    fn led_by(&self, harness: crate::harness::Harness, agent: &Agent, sink: &EventSink) -> Result<Option<Agent>> {
         if harness == crate::harness::Harness::Heron {
             return Ok(None);
         }
@@ -1475,7 +1561,7 @@ impl Agent {
                 model => (Some(model.to_string()), Some(format!("on {name}"))),
             };
         }
-        match crate::agents::bound_agent(&self.store, session_id) {
+        match self.doing(session_id) {
             // An agent with its own account names a model there. Here Settings' model stands in for it.
             Ok(Some(agent)) if agent.account.is_some() => (None, None),
             Ok(Some(agent)) => match agent.model.filter(|m| crate::job_opts::check_model_pin(m).is_ok()) {
@@ -1504,6 +1590,12 @@ impl Agent {
         }
         if repair_transcript(&mut session.messages) && session.persist {
             let _ = self.store.replace_messages(&session.id, &session.messages);
+        }
+        // Notes that arrived while a reply was under way, such as the result of a step approved later.
+        if self.depth == 0 && session.persist {
+            for note in self.store.take_queued_messages(&session.id) {
+                self.push(session, note, sink);
+            }
         }
         if session.persist && session.messages.is_empty() && self.store.session_title(&session.id).is_empty() {
             let _ = self.store.set_session_title(&session.id, &preview(input, 60));
@@ -1558,8 +1650,8 @@ impl Agent {
             unattended: !session.owner_typed,
             level: budget.level,
             pin: None,
-            harness: crate::harness::chosen(&self.store, &session.id, crate::agents::bound_agent(&self.store, &session.id).ok().flatten().as_ref()),
-            harness_auto: crate::harness::auto_for(&self.store, &session.id, crate::agents::bound_agent(&self.store, &session.id).ok().flatten().as_ref()),
+            harness: crate::harness::chosen(&self.store, &session.id, self.doing(&session.id).ok().flatten().as_ref()),
+            harness_auto: crate::harness::auto_for(&self.store, &session.id, self.doing(&session.id).ok().flatten().as_ref()),
         });
         let route = crate::router::as_route(&decision);
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
@@ -2017,7 +2109,13 @@ impl Agent {
             }
             // So is a change of Heron's own settings the owner did not ask for here.
             if name == crate::own_settings::TOOL {
-                if let Some(refusal) = crate::own_settings::refusal(&args, ctx).await {
+                // The conversation is Heron's, but the one doing this work is a bot.
+                let by_bot = (!self.handed_to.is_empty() && crate::own_settings::changes(&args)).then(|| crate::own_settings::BY_A_BOT.to_string());
+                let refusal = match by_bot {
+                    Some(why) => Some(why),
+                    None => crate::own_settings::refusal(&args, ctx).await,
+                };
+                if let Some(refusal) = refusal {
                     self.audit(&ctx.session_id, name, &crate::util::clean_preview(&call.function.arguments, 600), "refused", &refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
                     return Done::clean(refusal, Settled::Refused);
                 }
@@ -2027,7 +2125,7 @@ impl Agent {
             let target = tool.read_target(&args, ctx);
             // Read per call, so a delegate (which shares the session id) and a ceiling the owner
             // lowers mid-run both hold.
-            let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
+            let narrowing = self.narrowing(&ctx.session_id);
             let site = crate::always::site_of(name, &args);
             // A click's number says nothing later, so the log names the site money was spent on.
             let audit_args = match site.as_deref().filter(|_| name == "browser_click" && risk == Effect::SensitiveWrite) {
@@ -2233,7 +2331,11 @@ impl Agent {
                 }
             };
             if grant_after_call {
-                grant_for_session(ctx, name, &summary, target.as_deref());
+                if crate::permissions::runs_commands(name) && target.is_some() {
+                    grant_folders_for_session(ctx, &args);
+                } else {
+                    grant_for_session(ctx, name, &summary, target.as_deref());
+                }
             }
             let (ok, raw) = match outcome {
                 Ok(t) => (true, t),
@@ -2249,31 +2351,7 @@ impl Agent {
                     (false, text)
                 }
             };
-            // `upcoming_events` is trusted for an event the owner organized. A listing that
-            // includes an invite taints the turn, the same as any other outside text.
-            // A stored result is tainted when the tool that produced it was. Reading it back
-            // does not clear the session mark.
-            let fetched = crate::tools::shell::take_outside_output(&ctx.session_id, &args);
-            let (outside_artifact, secret_artifact) = crate::artifacts::marks_of_call(&ctx.store, name, &args);
-            if ok && secret_artifact {
-                crate::egress::gate::note_secret(ctx);
-            }
-            let outside = if ok {
-                tool.untrusted_output()
-                    || fetched
-                    || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(&args))
-                    || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
-                    || (name == "request_evolution" && crate::evolution::tool::shows_research(&raw))
-                    || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
-                    || (name == "task_list" && crate::tools::personal::lists_outside_tasks(&raw))
-                    || (name == "work_status" && crate::pieces::shows_outside_content(&raw))
-                    || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
-                    || outside_artifact
-                    || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
-                    || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
-            } else {
-                tool.untrusted_errors() || fetched || name == crate::computers::TOOL
-            };
+            let outside = outside_output(tool.as_ref(), ok, &raw, &args, ctx);
             if outside && !ctx.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 let _ = ctx.store.kv_set(&format!("tainted:{}", ctx.session_id), "1");
             }
@@ -2334,6 +2412,81 @@ impl Agent {
         answer
     }
 
+    /// What holds this work on top of the owner's policy: the limits of whoever the conversation runs as,
+    /// and those of every named agent the work was handed to. Handing work on can therefore only tighten
+    /// what may be done. Read anew each time, so a limit the owner changes holds at once.
+    pub(crate) fn narrowing(&self, session_id: &str) -> Option<crate::permissions::Narrowing> {
+        let own = crate::agents::narrowing_for_session(&self.store, session_id);
+        self.handed_to.iter().fold(own, |so_far, agent| {
+            let theirs = crate::agents::narrowing_of(&self.store, &agent.id);
+            Some(match so_far {
+                Some(n) => n.and(theirs),
+                None => theirs,
+            })
+        })
+    }
+
+    /// Who does this work: a named agent it was handed to, or the one the conversation runs as. None for Heron.
+    fn doing(&self, session_id: &str) -> Result<Option<crate::agents::NamedAgent>> {
+        match self.handed_to.last() {
+            Some(agent) => Ok(Some(agent.clone())),
+            None => crate::agents::bound_agent(&self.store, session_id),
+        }
+    }
+
+    /// Who else works for the owner. Nothing for an agent that someone else wrote: the others are not its business.
+    fn roster(&self, session_id: &str) -> Option<PromptBlock> {
+        let me = self.doing(session_id).ok()?;
+        if me.as_ref().is_some_and(|a| a.borrowed) || crate::agents::agent_is_gone(&self.store, session_id) {
+            return None;
+        }
+        let can_ask = self.depth < self.cfg.agent.max_delegate_depth;
+        let text = crate::agents::roster_block(&self.store, me.as_ref(), &self.cfg.agent.name, can_ask)?;
+        Some(PromptBlock { source: PromptSource::BaseInstructions, text })
+    }
+
+    /// The saved agent called `name`, when this work may be handed to it. The error is for the model.
+    fn colleague(&self, name: &str, session_id: &str) -> Result<crate::agents::NamedAgent> {
+        let me = self.doing(session_id)?;
+        if self.store.session_origin(session_id).as_deref() == Some(Origin::Channel.as_str()) || me.as_ref().is_some_and(|a| a.borrowed) || crate::agents::agent_is_gone(&self.store, session_id) {
+            anyhow::bail!("the user's agents can't be given work from here. Do it yourself, or say that it can't be done.");
+        }
+        let agent = crate::agents::find_named(&self.store, name)?.ok_or_else(|| anyhow::anyhow!("the user has no agent called that which can be given work. Use a name from the list of the user's agents."))?;
+        if me.as_ref().is_some_and(|a| a.id == agent.id) {
+            anyhow::bail!("that is you. Do it yourself.");
+        }
+        if agent.borrowed {
+            // Its words are outside content, and would make every later step here ask.
+            anyhow::bail!("{} was made by someone else, so it works only in a chat of its own. Tell the user to choose it in a new chat.", agent.name);
+        }
+        Ok(agent)
+    }
+
+    /// This agent as `named`: its identity, limits, account, model and harness, and its name on every request for
+    /// approval. The conversation stays the same, so its outside content and the phone's limits hold as before. What the
+    /// owner allowed "for this conversation" doesn't: each agent asks for itself.
+    fn as_colleague(&self, named: &crate::agents::NamedAgent, sink: &EventSink) -> Result<Agent> {
+        let (cfg, llm) = self.settings.clone().unwrap_or_else(|| (self.cfg.clone(), self.llm.clone()));
+        let mut next = Agent { cfg: cfg.clone(), llm: llm.clone(), seat: None, ..self.clone() };
+        next.handed_to.push(named.clone());
+        next.handed = Some(crate::tools::Handed { agent: named.id.clone(), ..Default::default() });
+        if named.account.is_some() || named.model.is_some() {
+            next.model_pin = None;
+        }
+        if let Some(approver) = self.approver.for_bot(&named.name) {
+            next.approver = approver;
+        }
+        let settings = next.clone();
+        if let Some(on) = settings.with_account(Some(named), None)? {
+            next = on;
+        }
+        if let Some(led) = settings.led_by(named.harness(), &next, sink)? {
+            next = led;
+        }
+        next.settings = Some((cfg, llm));
+        Ok(next)
+    }
+
     async fn delegate(&self, args: &Value, ctx: &ToolCtx, call_id: &str, sink: &EventSink) -> (String, Settled) {
         if self.depth >= self.cfg.agent.max_delegate_depth {
             return ("Error: maximum delegation depth reached; do this task yourself.".into(), Settled::Failed);
@@ -2341,29 +2494,68 @@ impl Agent {
         let Some(task) = args.get("task").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty()) else {
             return ("Error: 'task' is required".into(), Settled::Failed);
         };
-        sink(Event::ToolStart { id: call_id.into(), name: DELEGATE.into(), summary: preview(task, 160), risk: Effect::LocalRead });
-        let mut child = self.clone();
+        let named = match args.get("agent") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) if name.trim().is_empty() => None,
+            Some(name) => match self.colleague(name.as_str().unwrap_or_default(), &ctx.session_id) {
+                Ok(agent) => Some(agent),
+                Err(e) => return (format!("Error: {e}"), Settled::Failed),
+            },
+        };
+        let who = named.as_ref().map_or("sub-agent".to_string(), |a| a.name.clone());
+        let summary = if named.is_some() { format!("{who}: {task}") } else { task.to_string() };
+        sink(Event::ToolStart { id: call_id.into(), name: DELEGATE.into(), summary: preview(&summary, 160), risk: Effect::LocalRead });
+        let failed = |e: anyhow::Error| {
+            let text = format!("Error: {who} failed: {e:#}");
+            sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok: false, preview: preview(&text, 200) });
+            (text, Settled::Failed)
+        };
+        let mut child = match &named {
+            Some(agent) => match self.as_colleague(agent, sink) {
+                Ok(child) => child,
+                Err(e) => return failed(e),
+            },
+            None => self.clone(),
+        };
         child.depth += 1;
-        if let Some(seat) = &self.seat {
+        if let (None, Some(seat)) = (&named, &self.seat) {
             match seat.open() {
                 Ok(llm) => child.llm = llm,
-                Err(e) => return (format!("Error: sub-agent failed: {e:#}"), Settled::Failed),
+                Err(e) => return failed(e),
             }
+        }
+        if named.is_some() {
+            if let Err(e) = self.store.kv_set(&crate::agents::handed_out_key(&ctx.session_id), "1") {
+                return failed(e);
+            }
+            self.audit(&ctx.session_id, DELEGATE, &crate::util::clean_preview(&summary, 600), "allowed", "", ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
         }
         // A sub-agent gets a smaller allowance than its parent, so delegation cannot multiply the work without bound.
         let mut limits = (*child.cfg).clone();
         limits.agent.max_steps = (limits.agent.max_steps / 2).max(6);
         child.cfg = Arc::new(limits);
         let mut session = Session::ephemeral(&ctx.session_id, ctx.tainted.clone(), ctx.seen_urls.clone());
+        // The owner's pictures, recordings and documents go along to an agent they know by name.
+        let at_work = named.as_ref().map(|agent| {
+            session.shared = crate::llm::standby::handed_on();
+            crate::agents::AtWork::start(&ctx.session_id, &agent.id)
+        });
         // Surface the sub-agent's tool activity, but not its text stream.
-        let parent_sink = sink.clone();
+        let (parent_sink, label) = (sink.clone(), who.clone());
         let child_sink: EventSink = Arc::new(move |e| match e {
-            Event::ToolStart { name, summary, .. } => parent_sink(Event::Notice(format!("  ↳ sub-agent: {name} {summary}"))),
+            Event::ToolStart { name, summary, .. } => parent_sink(Event::Notice(format!("  ↳ {label}: {name} {summary}"))),
             Event::Usage(u) => parent_sink(Event::Usage(u)),
             Event::Model { .. } => {}
             _ => {}
         });
-        let result = child.run_turn(&mut session, task, &child_sink).await;
+        // Boxed, because a turn is a large future and this one is inside another.
+        let work = child.run_turn(&mut session, task, &child_sink);
+        let result = match &named {
+            // Its calls count against its own spending limit.
+            Some(agent) => Box::pin(crate::spending::as_bot(agent.id.clone(), work)).await,
+            None => work.await,
+        };
+        drop(at_work);
         let (ok, text) = match result {
             Ok(t) => {
                 let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
@@ -2371,7 +2563,7 @@ impl Agent {
                 // A sub-agent that read outside content may relay what it said.
                 (true, if tainted { wrap_untrusted(DELEGATE, &t) } else { t })
             }
-            Err(e) => (false, format!("Error: sub-agent failed: {e:#}")),
+            Err(e) => (false, format!("Error: {who} failed: {e:#}")),
         };
         sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok, preview: preview(&text, 200) });
         (text, if ok { Settled::Ran } else { Settled::Failed })
@@ -2614,6 +2806,9 @@ pub(crate) mod tests {
             model_pin: None,
             takes_messages: false,
             seat: None,
+            handed_to: vec![],
+            handed: None,
+            settings: None,
         };
         (agent, llm)
     }
@@ -2755,6 +2950,9 @@ pub(crate) mod tests {
             assert_eq!(*asked.lock().unwrap(), 0, "{origin:?}: no frame asked for");
             let result = s.messages.iter().find(|m| m.role == "tool").unwrap().text().to_string();
             assert!(result.contains(&crate::link::look::only_owner_text()), "{origin:?}: {result}");
+            // What to do: type it when it was spoken, and enroll while nobody is.
+            assert_eq!(result.contains("type it"), origin != Origin::User, "{origin:?}: {result}");
+            assert!(result.contains("Settings › Agent Link"), "{origin:?}: {result}");
             assert!(llm.requests.lock().unwrap().iter().all(|r| r.messages.iter().all(|m| m.images.is_empty())));
         }
         // Agent Link off: no camera at all.
@@ -3084,6 +3282,7 @@ pub(crate) mod tests {
             tainted: session.tainted.clone(),
             seen_urls: Default::default(),
             from_phone: false,
+            handed: None,
         };
         let verdict = Policy::new(Mode::Auto, &["*".into()], &[]).decide(&Call { tool: "remember", summary: "save a fact", effect: Effect::LocalStateWrite, read_target: None }, &ctx);
         assert!(matches!(verdict, Verdict::Ask), "{verdict:?}");
@@ -5173,6 +5372,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_removed_agents_conversation_changes_nothing_and_hands_out_nothing() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, write) = write_call("own.txt");
+        let llm = ScriptedLlm::new(vec![write, ScriptedLlm::tool_call("delegate", json!({"task": "write it", "agent": "Basil"})), Message::assistant("I can only read here.")]);
+        let (agent, llm) = agent_with(llm, Mode::Yolo, Arc::new(crate::permissions::AllowAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "readonly", vec![]);
+        crate::agents::create(&agent.store, "Basil", "", "auto", vec!["Basil".into()]).unwrap();
+        crate::agents::remove(&agent.store, "mango").unwrap();
+        agent.run_turn(&mut s, "write it", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("own.txt").exists());
+        let said: Vec<String> = s.messages.iter().filter(|m| m.role == "tool").map(|m| m.text().to_string()).collect();
+        assert!(said.iter().any(|t| t.contains("read-only mode")) && said.iter().any(|t| t.contains("can't be given work from here")), "{said:?}");
+        let first = &llm.requests.lock().unwrap()[0];
+        assert!(first.messages.iter().any(|m| m.text().contains("The agent the user talked to here was removed")));
+    }
+
+    #[tokio::test]
     async fn a_named_agents_ceiling_holds_in_its_runs_and_its_delegates() {
         let ws = tempfile::tempdir().unwrap();
         let (_, write) = write_call("own.txt");
@@ -5225,6 +5442,160 @@ pub(crate) mod tests {
         agent.store.kv_set("model_accounts", "[]").unwrap();
         assert!(agent.run_turn(&mut s, "go", &null_sink()).await.unwrap_err().to_string().contains("gone"));
         assert!(main.requests.lock().unwrap().is_empty());
+    }
+
+    fn save_agent(store: &Store, name: &str, ceiling: &str, change: impl FnOnce(&mut crate::agents::NamedAgent)) {
+        let mut agent = crate::agents::create(store, name, &format!("You are careful, says {name}."), ceiling, vec![]).unwrap();
+        change(&mut agent);
+        crate::agents::save(store, &agent).unwrap();
+    }
+
+    fn ask_agent(name: &str, task: &str) -> Message {
+        ScriptedLlm::tool_call("delegate", json!({"agent": name, "task": task}))
+    }
+
+    #[tokio::test]
+    async fn the_main_agent_hands_work_to_named_agents_in_one_chat() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, main) = agent_with(ScriptedLlm::new(vec![ask_agent("@mango", "say hi"), ask_agent("Lux", "say hi"), Message::assistant("lux says hi"), Message::assistant("Mango: hi. Lux: hi.")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        let account = crate::accounts::create(&agent.cfg, &agent.store, &crate::accounts::Draft { name: "Gemini".into(), provider: "http".into(), model: "gemini-4-carbon".into(), base_url: "http://localhost:9/v1".into(), ..Default::default() }).unwrap();
+        save_agent(&agent.store, "Mango", "auto", |a| {
+            a.account = Some(account.id.clone());
+            a.identity.title = "Gardener".into();
+        });
+        save_agent(&agent.store, "Lux", "auto", |_| {});
+        let own = Arc::new(ScriptedLlm::new(vec![Message::assistant("mango says hi")]));
+        crate::accounts::test_clients::set(&account.id, own.clone());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let sink: EventSink = { let seen = seen.clone(); Arc::new(move |e| if let Event::ToolStart { summary, .. } = e { seen.lock().unwrap().push(summary) }) };
+        assert_eq!(agent.run_turn(&mut s, "ask everyone to say hi", &sink).await.unwrap(), "Mango: hi. Lux: hi.");
+        assert_eq!(*seen.lock().unwrap(), ["Mango: say hi", "Lux: say hi"]);
+        let asked = main.requests.lock().unwrap();
+        let first = asked[0].messages[0].text();
+        assert!(first.contains("- Mango (Gardener)") && first.contains("- Lux"), "{first}");
+        let lux = asked.iter().find(|r| r.messages[0].text().contains("says Lux.")).expect("Lux works as itself");
+        assert!(lux.messages[0].text().contains("- Mango (Gardener)") && lux.messages[0].text().contains("the main agent"));
+        let mango = &own.requests.lock().unwrap()[0];
+        assert_eq!(mango.model.as_deref(), Some("gemini-4-carbon"), "on its own account");
+        assert!(mango.messages[0].text().contains("says Mango.") && mango.messages[0].text().contains("- Lux"));
+        let told = format!("{:?}", asked.last().unwrap().messages);
+        assert!(told.contains("mango says hi") && told.contains("lux says hi"));
+    }
+
+    #[tokio::test]
+    async fn work_handed_on_is_held_to_the_limits_of_everyone_it_passed() {
+        // (whose chat it is, who is asked, may the file be written)
+        for (chat, asked, writes) in [(None, "Free", true), (None, "Careful", false), (None, "Never", false), (Some("careful"), "Free", false)] {
+            let ws = tempfile::tempdir().unwrap();
+            let (_, write) = write_call("out.txt");
+            let (agent, _) = agent_with(ScriptedLlm::new(vec![ask_agent(asked, "write out.txt"), write, Message::assistant("tried"), Message::assistant("done")]), Mode::Auto, Arc::new(DenyAll), ws.path());
+            save_agent(&agent.store, "Free", "yolo", |_| {});
+            save_agent(&agent.store, "Careful", "readonly", |_| {});
+            save_agent(&agent.store, "Never", "yolo", |a| a.rules.push(crate::agents::AgentRule { pattern: "write_file:*".into(), verdict: "never".into() }));
+            let mut s = Session::create(&agent.store, "").unwrap();
+            if let Some(id) = chat {
+                agent.store.kv_set(&format!("session_agent:{}", s.id), id).unwrap();
+            }
+            agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+            assert_eq!(ws.path().join("out.txt").exists(), writes, "{chat:?} asks {asked}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_yes_for_the_conversation_counts_for_the_one_who_asked_only() {
+        struct Asked(Mutex<Vec<String>>, String);
+        #[async_trait::async_trait]
+        impl Approver for Arc<Asked> {
+            fn live(&self) -> bool {
+                true
+            }
+            fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+                Some(Arc::new(Named(self.clone(), name.into())))
+            }
+            async fn approve(&self, _: &ApprovalRequest) -> Approval {
+                self.0.lock().unwrap().push(self.1.clone());
+                Approval::Session
+            }
+        }
+        struct Named(Arc<Asked>, String);
+        #[async_trait::async_trait]
+        impl Approver for Named {
+            fn live(&self) -> bool {
+                true
+            }
+            fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+                self.0.for_bot(name)
+            }
+            async fn approve(&self, _: &ApprovalRequest) -> Approval {
+                self.0 .0.lock().unwrap().push(self.1.clone());
+                Approval::Session
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let write = |n: u8| ScriptedLlm::tool_call("write_file", json!({"path": format!("{n}.txt"), "content": "x"}));
+        let script = vec![
+            write(1), write(2),
+            ask_agent("Mango", "write"), write(3), write(4), Message::assistant("done"),
+            ask_agent("Lux", "write"), write(5), Message::assistant("done"),
+            write(6), Message::assistant("all done"),
+        ];
+        let asked = Arc::new(Asked(Default::default(), "Heron".into()));
+        let (agent, _) = agent_with(ScriptedLlm::new(script), Mode::Ask, Arc::new(asked.clone()), ws.path());
+        save_agent(&agent.store, "Mango", "ask", |_| {});
+        save_agent(&agent.store, "Lux", "ask", |_| {});
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        assert_eq!(*asked.0.lock().unwrap(), ["Heron", "Mango", "Lux"], "each is asked about once, and nobody uses another's yes");
+        assert!((1..=6).all(|n| ws.path().join(format!("{n}.txt")).exists()));
+    }
+
+    #[tokio::test]
+    async fn an_agent_removed_while_it_works_may_only_read() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Yolo, Arc::new(DenyAll), ws.path());
+        save_agent(&agent.store, "Mango", "yolo", |_| {});
+        let s = Session::create(&agent.store, "").unwrap();
+        let named = agent.colleague("Mango", &s.id).unwrap();
+        let child = agent.as_colleague(&named, &null_sink()).unwrap();
+        assert_eq!(child.policy.mode_narrowed(child.narrowing(&s.id).as_ref()), Mode::Yolo);
+        assert_eq!((agent.tool_ctx(&s.id).doer(), child.tool_ctx(&s.id).doer()), ("heron".to_string(), "mango".to_string()));
+        // Work split off runs as Heron, so Mango can't start any here.
+        let split = crate::pieces::tools().into_iter().find(|t| t.name == "work_split").unwrap();
+        let pieces = json!({"pieces": [{"title": "Tests", "brief": "Write the missing tests."}]});
+        assert!((split.run)(&pieces, &child.tool_ctx(&s.id)).await.unwrap_err().to_string().contains("belongs to"));
+        agent.store.kv_set("named_agents", "[]").unwrap();
+        assert_eq!(child.policy.mode_narrowed(child.narrowing(&s.id).as_ref()), Mode::ReadOnly);
+    }
+
+    #[tokio::test]
+    async fn work_is_not_handed_to_or_by_someone_elses_bot_nor_from_a_shared_room() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Auto, Arc::new(DenyAll), ws.path());
+        save_agent(&agent.store, "Mango", "auto", |_| {});
+        save_agent(&agent.store, "Odd", "auto", |a| a.borrowed = true);
+        let s = Session::create(&agent.store, "").unwrap();
+        assert!(agent.colleague("Mango", &s.id).is_ok());
+        for name in ["Odd", "Heron", "nobody", ""] {
+            assert!(agent.colleague(name, &s.id).is_err(), "{name}");
+        }
+        agent.store.kv_set(&format!("session_agent:{}", s.id), "odd").unwrap();
+        assert!(agent.colleague("Mango", &s.id).is_err() && agent.roster(&s.id).is_none());
+        let room = Session::create_with_origin(&agent.store, "", Origin::Channel).unwrap();
+        assert!(agent.colleague("Mango", &room.id).is_err());
+        assert!(!render_prompt(&agent.prompt_blocks(&room, "hi").await.0).contains("Mango"));
+    }
+
+    #[tokio::test]
+    async fn a_named_agent_cannot_change_herons_settings_from_herons_chat() {
+        let ws = tempfile::tempdir().unwrap();
+        let change = ScriptedLlm::tool_call(crate::own_settings::TOOL, json!({"change": {"max_steps": 99}}));
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![ask_agent("Mango", "raise the limit"), change, Message::assistant("no"), Message::assistant("done")]), Mode::Yolo, Arc::new(DenyAll), ws.path());
+        save_agent(&agent.store, "Mango", "yolo", |_| {});
+        let mut s = Session::create(&agent.store, "").unwrap();
+        agent.run_turn(&mut s, "go", &null_sink()).await.unwrap();
+        let log = agent.store.audit_log(5).unwrap();
+        assert!(log.iter().any(|r| r.tool == crate::own_settings::TOOL && r.decision == "refused" && r.result.contains("one of the user's bots")), "{log:?}");
     }
 
     #[tokio::test]
@@ -5375,7 +5746,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_removed_agents_thread_is_heron_and_an_unreadable_roster_is_read_only() {
+    async fn a_removed_agents_thread_and_an_unreadable_roster_are_read_only() {
         let ws = tempfile::tempdir().unwrap();
         let (_, first) = write_call("removed.txt");
         let (_, second) = write_call("unreadable.txt");
@@ -5385,7 +5756,7 @@ pub(crate) mod tests {
         bind_agent(&agent.store, &s, "readonly", vec![]);
         crate::agents::remove(&agent.store, "mango").unwrap();
         agent.run_turn(&mut s, "one", &null_sink()).await.unwrap();
-        assert!(ws.path().join("removed.txt").exists(), "a removed agent's thread runs as Heron, as its label says");
+        assert!(!ws.path().join("removed.txt").exists(), "the limits of a removed agent are gone with it, so its thread can only read");
         agent.store.kv_set("named_agents", "not a roster").unwrap();
         agent.run_turn(&mut s, "two", &null_sink()).await.unwrap();
         assert!(!ws.path().join("unreadable.txt").exists(), "an agent list that cannot be read holds the run to read-only");
@@ -5523,7 +5894,7 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let (args, call) = write_call("a.txt");
         let (mut agent, _) = agent_with(ScriptedLlm::new(vec![call, Message::assistant("ok")]), Mode::Ask, Arc::new(DenyAll), ws.path());
-        agent.approver = Arc::new(crate::permissions::ParkingApprover { store: agent.store.clone(), origin: "nightly".into() });
+        agent.approver = Arc::new(crate::permissions::ParkingApprover::new(agent.store.clone(), "nightly", None));
         let mut s = Session::create(&agent.store, "").unwrap();
         waiting_ask_again(&agent, &s.id, "write_file", &args);
         agent.run_turn(&mut s, "write a", &null_sink()).await.unwrap();

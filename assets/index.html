@@ -1672,7 +1672,8 @@ function newTurn(into = thread) {
     end(id, name, ok, preview) { const li = steps[id] || T.step(id, name, '', 'run'); li.className = 'step ' + (ok ? 'ok' : 'err'); $('.res', li).textContent = preview || ''; },
     note(t) { turn.append(el('p', 'note', t)); },
     ask(ev) {
-      const askTitle = t => `${ev.bot || assistantName()} wants to ${askAction(t)}`;
+      const looks = ev.tool === 'shell' && ev.risk === 'outside';
+      const askTitle = t => `${ev.bot || assistantName()} wants to ${looks ? 'look through a folder outside your working folder' : askAction(t)}`;
       const box = el('div', 'ask' + (['DANGEROUS', 'sensitive', 'sensitive-write'].includes(ev.risk) && !['save_automation', 'update_persona', 'save_skill'].includes(ev.tool) ? ' danger' : '')); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', askTitle(ev.tool));
       const h = el('h3', '', askTitle(ev.tool)); box.append(h);
       const standing = ['save_automation', 'update_persona', 'save_skill'].includes(ev.tool);
@@ -1680,7 +1681,7 @@ function newTurn(into = thread) {
       else if (ev.risk === 'DANGEROUS') box.append(el('p', 'warn', 'This could delete data, reach outside your folder, or be hard to undo.'));
       else if (ev.risk === 'sensitive') box.append(el('p', 'warn', 'This reads something that may hold passwords, keys or other secrets, and would show it to your AI model.'));
       else if (ev.risk === 'sensitive-write') box.append(el('p', 'warn', 'This changes something protected, pays, or signs in for you. It may not be possible to undo it.'));
-      else if (ev.risk === 'outside') box.append(el('p', 'why', 'This reads a file outside your working folder.'));
+      else if (ev.risk === 'outside') box.append(el('p', 'why', looks ? 'This only reads. It changes nothing.' : 'This reads a file outside your working folder.'));
       else if (ev.risk === 'external') box.append(el('p', 'why', 'This acts on a website or another app. Heron cannot undo it.'));
       else if (ev.risk === 'egress') box.append(el('p', 'why', 'This sends text Heron wrote to somewhere outside your computer. Check that nothing private is in it.'));
       if (ev.tainted) box.append(el('p', 'outside', 'Heron has read content from outside (a web page, an email or a connected app) in this conversation. Check that this is something you asked for.'));

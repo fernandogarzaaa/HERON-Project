@@ -33,4 +33,22 @@ final class DeskListenerFailureTests: XCTestCase {
         XCTAssertEqual(listener.state, .listening)
         listener.stop()
     }
+
+    func test_recognitionIsToldTheNamesOfTheAgents() async throws {
+        let client = PreviewCoreClient()
+        _ = try await client.addAgent(name: "Mango", instructions: nil, modeCeiling: nil, identity: nil, look: nil, starter: nil)
+        let capture = FakeDeskCapture()
+        let listener = DeskListener(capture: capture, calls: FakeCallDetector(), client: client, clock: { 1_000 })
+        listener.start()
+        listener.setPresent(true)
+        for _ in 0..<400 where capture.expected.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(capture.expected.contains("Mango"))
+        listener.stop()
+    }
+
+    func test_heronIsAlwaysExpectedAndNoNameTwice() {
+        XCTAssertEqual(DeskNames.hints([]), ["Heron", "Hey Heron"])
+        XCTAssertEqual(DeskNames.hints(["heron", " Mango ", "", "Mango"]), ["Heron", "Hey Heron", "Mango", "Hey Mango"])
+        XCTAssertEqual(DeskNames.hints((0..<200).map { "Agent \($0)" }).count, 100)
+    }
 }

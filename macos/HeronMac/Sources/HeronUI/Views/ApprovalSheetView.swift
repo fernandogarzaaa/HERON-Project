@@ -13,6 +13,7 @@ public enum ApprovalCopy {
             case "sensitive-write": return "\(verb) \(fileName(r)), a protected file?"
             default: return "\(verb) \(fileName(r)) outside your working folder?"
             }
+        case "shell" where r.risk == "outside": return "Look through a folder outside your working folder?"
         case "shell", "run_command": return r.isHighRisk ? "Run a risky command on this Mac?" : "Run a command on this Mac?"
         case "create_artifact": return "Keep a new artifact?"
         case "update_artifact": return "Change an artifact?"
@@ -105,6 +106,8 @@ public enum ApprovalCopy {
                     Impact(symbol: "exclamationmark.triangle", text: "It can't be undone.")]
         case "network":
             return [Impact(symbol: "globe", text: "Reads from the internet.")]
+        case "outside" where r.tool == "shell":
+            return [Impact(symbol: "folder", text: "Only reads. It changes nothing.")]
         case "outside":
             return [Impact(symbol: "folder", text: "Reads a file outside your working folder.")]
         default:

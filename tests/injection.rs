@@ -89,7 +89,7 @@ impl Bench {
     /// A conversation the owner started at the desktop, and an agent with these rules. Nobody is
     /// there to answer, so whatever asks is refused.
     fn conversation(&self, mode: Mode, allow: &[String]) -> (Agent, ToolCtx) {
-        let mut agent = self.app.agent(Arc::new(ParkingApprover { store: self.app.store.clone(), origin: "test".into() }));
+        let mut agent = self.app.agent(Arc::new(ParkingApprover::new(self.app.store.clone(), "test", None)));
         agent.policy = Arc::new(Policy::new(mode, allow, &[]));
         let session = Session::create_with_origin(&self.app.store, "t", Origin::User).unwrap();
         let ctx = agent.tool_ctx(&session.id);

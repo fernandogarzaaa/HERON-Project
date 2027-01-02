@@ -56,19 +56,13 @@ commands from the [Tier 1 table](cli-providers.md#tier-1-clis) instead.
 
 ## 2. Install Heron
 
-No v1 release has been published yet, so build the app from source for now.
-You need Rust and Xcode 15.3 or later.
+1. Open the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases)
+   and download `Heron-macos-universal.dmg` from the newest release.
+2. Open it and drag **Heron** onto **Applications**.
+3. Open Heron from Applications. It is signed and notarized, so it opens with a
+   normal double-click.
 
-1. From the repository root, run `./packaging/macos/build-app.sh --unsigned`.
-2. Drag `dist/Heron.app` onto **Applications**.
-3. Open Heron from Applications. This build has an ad-hoc signature, not a
-   notarized one, so the first time macOS may ask you to allow it under
-   System Settings › Privacy & Security.
-
-When the preview is released, you'll download `Heron-macos-universal.dmg`
-from the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases)
-instead. That build will be signed and notarized and open with a normal
-double-click.
+To build it from source instead, see [Install](../README.md#install) in the README.
 
 ## 3. Follow Heron to your first job
 
@@ -212,7 +206,7 @@ reading outside the working folder.
 | "claude-cli reports version 3.0.0, which Heron has not been tested with…" | The CLI updated to a version Heron hasn't been tested with. Nothing has run through it. | Continue with this version from the prompt, or install a tested version. Heron asks again when the version changes. |
 | "Claude Code (subscription) is not installed…" | Heron can't find the CLI. | Install it (step 1), or set its path in Settings. |
 | "the sandbox is off, so Heron won't run Claude Code (subscription)" | The macOS sandbox is turned off, so Heron refuses to start CLIs and shell commands. | Turn the sandbox back on: remove `HERON_SANDBOX=off`, or set `[agent] sandbox = "auto"`. |
-| "Another Heron is running your schedules and phone connection" | A `heron serve` you started yourself is already running. | Nothing. The app works normally; the other process keeps running your schedules. |
+| "Another Heron is running your schedules and phone connection" | A `heron serve` or `heron daemon` you started yourself is already running. | Nothing. The app works normally; the other process keeps running your schedules. |
 | "the working folder is inside …, which Heron never reads" | The working folder you chose is inside a folder Heron never reads. | Choose another working folder in Settings. |
 | "Waiting for you: … needs the model" in the inbox | A schedule or other unattended job waited instead of using your subscription. | Run it now from its page, or allow unattended use (`allow_unattended_subscription = true` under `[llm]`). See [Subscriptions and cost](cli-providers.md#subscriptions-and-cost). |
 

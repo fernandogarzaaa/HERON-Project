@@ -42,7 +42,7 @@ struct CloudFilesView: View {
         .padding(Spacing.s6)
         .frame(width: 540, alignment: .leading)
         .background(theme.surface)
-        .onDisappear { store.disconnect() }
+        .onDisappear { store.clientSecret = ""; store.disconnect() }
     }
 
     private var setup: some View {
@@ -61,10 +61,13 @@ struct CloudFilesView: View {
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             TextField("Public file search client ID, if not bundled", text: $store.clientID)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            if store.provider == .google {
+                SecureField("Its client secret", text: $store.clientSecret).textFieldStyle(.roundedBorder)
+            }
             DisclosureGroup("How to set up file search") {
                 Text(store.provider == .microsoft
                      ? "Use a dedicated Entra public desktop app that supports /common and your account type, with delegated Files.Read. Single-tenant apps need a different sign-in address. Ask your administrator if access is restricted. Add http://localhost/oauth/callback/files/microsoft as a desktop redirect. Enter only the application ID."
-                     : "Use a dedicated Google desktop OAuth client with the Drive API enabled and loopback redirects allowed. Google restricts the drive.metadata.readonly scope. Your account may need test access or approval. Enter only the public client ID.")
+                     : "Use a dedicated Google desktop OAuth client with the Drive API enabled and loopback redirects allowed. Google restricts the drive.metadata.readonly scope. Your account may need test access or approval. Enter its client ID and client secret. Heron uses the secret for this sign-in only and doesn't save it.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }

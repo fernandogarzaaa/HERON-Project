@@ -27,6 +27,9 @@ Pick an app and press Connect. Most open the service's own sign-in in your brows
 themselves. A few ask for a key you make in the service. "Add by address" connects any service that
 offers a remote MCP address over HTTPS, and Find an app also searches the public MCP registry.
 
+An app that signs in through the browser counts as connected only after you signed in. Gmail and Google
+Calendar can't be connected from this list: use **Settings › Connections › Google** instead.
+
 *   **The sign-in stays in the keychain.** The token is sealed in the operating system's vault. It never
     reaches the model, a log, a settings file or the activity log. Linux has no vault HERON can use, so
     only apps without a sign-in can be connected there.

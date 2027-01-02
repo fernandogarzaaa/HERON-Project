@@ -39,6 +39,12 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     pub fn park_approval(&self, session_id: &str, tool: &str, args: &str, summary: &str, detail: &str, risk: &str, tainted: bool, origin: &str) -> Result<i64> {
+        Ok(self.park_approval_once(session_id, tool, args, summary, detail, risk, tainted, origin)?.0)
+    }
+
+    /// [`Store::park_approval`], saying whether the request is a new one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn park_approval_once(&self, session_id: &str, tool: &str, args: &str, summary: &str, detail: &str, risk: &str, tainted: bool, origin: &str) -> Result<(i64, bool)> {
         // The same request from the same piece of work is kept once: one conversation, or the runs of
         // one job. Another conversation has its own folder and may hold outside content, and a card
         // that reads differently is another question. Compared after opening, because the stored
@@ -46,7 +52,7 @@ impl Store {
         let same = |row: &ParkedApproval| row.tool == tool && row.origin == origin && row.tainted == tainted && row.risk == risk && row.args == args && row.detail == detail;
         for row in self.approval_rows(&format!("{PENDING} AND tool=?1 AND origin=?2 ORDER BY id"), &[&tool, &origin]).unwrap_or_default().into_iter().filter(same) {
             if row.session_id == session_id || self.same_job(&row.session_id, session_id)? {
-                return Ok(row.id);
+                return Ok((row.id, false));
             }
         }
         let db = self.db();
@@ -54,7 +60,7 @@ impl Store {
             "INSERT INTO approvals(ts, session_id, tool, args, summary, detail, risk, tainted, origin) VALUES (?,?,?,?,?,?,?,?,?)",
             params![now_ts(), session_id, tool, self.seal_text(args)?, self.seal_text(summary)?, self.seal_text(detail)?, risk, tainted as i64, origin],
         )?;
-        Ok(db.last_insert_rowid())
+        Ok((db.last_insert_rowid(), true))
     }
 
 

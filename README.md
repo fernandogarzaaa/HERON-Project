@@ -14,7 +14,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 
 | | |
 |---|---|
-| **Local-first** | One process, one SQLite file in `~/.heron`. No account, no telemetry, no server. Conversations go to the AI model you choose. Web search and page fetches are on from the start and send the query or address to the search service or the site; you can turn them off under Settings › Abilities. Things you switch on send what they need to the service involved: a remote embedding model (the text being remembered), Telegram (your messages and Heron's replies), an email or calendar account you connect (your sign-in, to your own provider), and any app you connect on the Plugins page or through MCP. |
+| **Local-first** | One process, one SQLite file in `~/.heron`. No account, no telemetry, no server. Conversations go to the AI model you choose. Web search and page fetches are on from the start and send the query or address to the search service or the site; you can turn them off by asking Heron, or under Settings › Abilities in the browser app. Things you switch on send what they need to the service involved: a remote embedding model (the text being remembered), Telegram (your messages and Heron's replies), an email or calendar account you connect (your sign-in, to your own provider), and any app you connect on the Plugins page or through MCP. |
 | **Uses the CLI you already pay for** | The main way to connect a model is a CLI you are already logged in to, such as Claude Code or Codex. Heron never reads the CLI's login, and runs the CLI with its own tools off, inside a sandbox on macOS. Any OpenAI-compatible endpoint works too: OpenRouter, OpenAI, or a model running entirely on your machine (Ollama, LM Studio), with automatic retry and fallback models. |
 | **Memory that works offline** | Hybrid retrieval (SQLite FTS5 keyword search + vector similarity, fused and weighted by importance and recency). Embeddings are computed locally with no API call; a remote embedding model is optional. Near-duplicates are merged, and credentials are redacted before anything is stored. |
 | **Safety you can reason about** | Every tool call is classified (safe / network / write / exec / dangerous / forbidden) and checked against the permission mode and your allow/deny rules. Catastrophic commands are blocked in every mode. File writes are checkpointed and undoable. Fetches cannot reach localhost or your LAN. |
@@ -67,32 +67,32 @@ To build it yourself (needs Rust and Xcode 15.3 or later), run this from the rep
 
 That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. The `Heron-macos-universal.dmg` on the release page is signed and notarized and opens with a normal double-click.
 
-The v0.4.2 files, named as the release workflow publishes them:
+The v0.4.3 files, named as the release workflow publishes them:
 
-- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-macos-universal.dmg)
-- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-Setup-windows-x64.exe)
-- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-windows-x64.zip)
-- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-linux-x64.tar.gz)
-- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/SHA256SUMS.txt)
+- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-macos-universal.dmg)
+- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-Setup-windows-x64.exe)
+- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-windows-x64.zip)
+- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-linux-x64.tar.gz)
+- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/SHA256SUMS.txt)
 
-The v0.4.2 one-line installer downloads the macOS or Linux asset above and checks it:
+The v0.4.3 one-line installer downloads the macOS or Linux asset above and checks it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
 ```
 
 **Windows** (10 or 11, 64-bit; unqualified)
 
 ```powershell
-irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.ps1 | iex
 ```
 
-Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
+Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
 **Linux** (x86_64; unqualified)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
 ```
 
 Then connect a model. The main path is a CLI you already use: install Claude Code or Codex, log in inside the CLI itself (for example `claude auth login`), then open Heron, which looks for it (or pick it as the provider in Settings). The Tier 1 CLIs and their login commands are in [docs/cli-providers.md](docs/cli-providers.md#tier-1-clis). On first launch Heron shows the risk notice, then walks you through the rest: tell Heron about yourself, and connect what you like. An API key, or the built-in demo, which needs no key, also works.
@@ -101,7 +101,7 @@ Notes:
 - On Windows and Linux, Heron keeps its earlier behaviour and shows no risk notice. Windows binaries are unsigned and SmartScreen may require More info → Run anyway; Windows also has no command sandbox.
 - The window is the Mac app. Windows and Linux packages are the command-line tool.
 - Your data lives in the `.heron` folder in your home folder. Uninstalling Heron leaves it in place.
-- To remove Heron: drag it out of Applications (macOS), use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
+- To remove Heron: on a Mac, turn off **Launch Heron at login** in Settings › General if you turned it on, then drag it out of Applications. Or use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
 
 ### Build from source
 

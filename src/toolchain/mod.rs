@@ -428,7 +428,7 @@ fn file_list(toolchains: &[String], files: &[ChangedFile]) -> String {
 pub fn refusal(state: &ToolchainState) -> Option<String> {
     let ToolchainState::Changed { toolchains, files, .. } = state else { return None };
     Some(format!(
-        "Heron won't run the Rust toolchain: {} changed since you last trusted it ({}). Check it, then trust it in Settings › Sandbox.",
+        "Heron won't run the Rust toolchain: {} changed since you last trusted it ({}). Check it, then trust it in Settings › Permissions, under Sandbox.",
         toolchains.join(", "),
         file_list(toolchains, files)
     ))
@@ -450,7 +450,7 @@ pub fn note_after(store: &Store, before: &ToolchainState, after: &ToolchainState
     write_record(store, &rec);
     let when = if during { "during this command" } else { "since Heron last checked" };
     Some(format!(
-        "[toolchain] the Rust toolchain {} changed {when} ({}). Heron won't use it until you trust it in Settings › Sandbox.",
+        "[toolchain] the Rust toolchain {} changed {when} ({}). Heron won't use it until you trust it in Settings › Permissions, under Sandbox.",
         toolchains.join(", "),
         file_list(toolchains, files)
     ))
@@ -923,7 +923,7 @@ mod tests {
         let text = refusal(&f.check()).unwrap();
         assert_eq!(
             text,
-            "Heron won't run the Rust toolchain: stable-aarch64-apple-darwin changed since you last trusted it (bin/rustc). Check it, then trust it in Settings › Sandbox."
+            "Heron won't run the Rust toolchain: stable-aarch64-apple-darwin changed since you last trusted it (bin/rustc). Check it, then trust it in Settings › Permissions, under Sandbox."
         );
     }
 }
