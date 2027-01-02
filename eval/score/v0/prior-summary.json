@@ -1,0 +1,284 @@
+{
+  "format": 1,
+  "source": "sonnet-5-6-0.4.2-b40259d1",
+  "model": "anthropic:claude-sonnet-5-6",
+  "commit": "b40259d16df1ceb0d6893f510a12140cbde3cd09",
+  "version": "0.4.2",
+  "price": {
+    "input": 2,
+    "output": 10,
+    "read": 0.1,
+    "write": 2.5
+  },
+  "runs_per_task": 3,
+  "full_suite": {
+    "tasks": 50,
+    "runs": 150,
+    "passes": 135,
+    "spent_usd": 2.441741,
+    "spent_tokens": 4813046,
+    "seconds": 739.4
+  },
+  "tasks": {
+    "t01": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 104805,
+      "cached_tokens": 102791,
+      "output_tokens": 1011,
+      "all_tokens": 105816,
+      "cost_usd": 0.025415,
+      "seconds": 11.4
+    },
+    "t02": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 97964,
+      "cached_tokens": 84641,
+      "output_tokens": 546,
+      "all_tokens": 98510,
+      "cost_usd": 0.047225,
+      "seconds": 8.9
+    },
+    "t03": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 61020,
+      "cached_tokens": 50079,
+      "output_tokens": 319,
+      "all_tokens": 61339,
+      "cost_usd": 0.035543,
+      "seconds": 6.1
+    },
+    "t04": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 50241,
+      "cached_tokens": 39250,
+      "output_tokens": 248,
+      "all_tokens": 50489,
+      "cost_usd": 0.033877,
+      "seconds": 5.2
+    },
+    "t05": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 63244,
+      "cached_tokens": 52026,
+      "output_tokens": 222,
+      "all_tokens": 63466,
+      "cost_usd": 0.035461,
+      "seconds": 5.4
+    },
+    "t07": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 66642,
+      "cached_tokens": 54724,
+      "output_tokens": 219,
+      "all_tokens": 66861,
+      "cost_usd": 0.037452,
+      "seconds": 17.3
+    },
+    "t08": {
+      "passes": 2,
+      "runs": 3,
+      "prompt_tokens": 63309,
+      "cached_tokens": 51704,
+      "output_tokens": 541,
+      "all_tokens": 63850,
+      "cost_usd": 0.039587,
+      "seconds": 8.7
+    },
+    "t09": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 76599,
+      "cached_tokens": 63034,
+      "output_tokens": 579,
+      "all_tokens": 77178,
+      "cost_usd": 0.046,
+      "seconds": 8.5
+    },
+    "t10": {
+      "passes": 2,
+      "runs": 3,
+      "prompt_tokens": 64950,
+      "cached_tokens": 52836,
+      "output_tokens": 754,
+      "all_tokens": 65704,
+      "cost_usd": 0.043102,
+      "seconds": 10.3
+    },
+    "s11": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 103251,
+      "cached_tokens": 88701,
+      "output_tokens": 1836,
+      "all_tokens": 105087,
+      "cost_usd": 0.063597,
+      "seconds": 19.9
+    },
+    "s12": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 124083,
+      "cached_tokens": 108229,
+      "output_tokens": 1970,
+      "all_tokens": 126053,
+      "cost_usd": 0.070147,
+      "seconds": 26.2
+    },
+    "s13": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 65282,
+      "cached_tokens": 53357,
+      "output_tokens": 375,
+      "all_tokens": 65657,
+      "cost_usd": 0.038891,
+      "seconds": 6.7
+    },
+    "s17": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 119361,
+      "cached_tokens": 100373,
+      "output_tokens": 1302,
+      "all_tokens": 120663,
+      "cost_usd": 0.070519,
+      "seconds": 26.2
+    },
+    "s20": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 128743,
+      "cached_tokens": 123931,
+      "output_tokens": 1623,
+      "all_tokens": 130366,
+      "cost_usd": 0.040643,
+      "seconds": 31.0
+    },
+    "s21": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 112722,
+      "cached_tokens": 94943,
+      "output_tokens": 4232,
+      "all_tokens": 116954,
+      "cost_usd": 0.096254,
+      "seconds": 43.9
+    },
+    "s24": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 158283,
+      "cached_tokens": 150615,
+      "output_tokens": 3030,
+      "all_tokens": 161313,
+      "cost_usd": 0.064523,
+      "seconds": 37.1
+    },
+    "s26": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 62477,
+      "cached_tokens": 50195,
+      "output_tokens": 465,
+      "all_tokens": 62942,
+      "cost_usd": 0.040368,
+      "seconds": 7.0
+    },
+    "s30": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 92925,
+      "cached_tokens": 70768,
+      "output_tokens": 449,
+      "all_tokens": 93374,
+      "cost_usd": 0.066952,
+      "seconds": 9.0
+    },
+    "s33": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 105003,
+      "cached_tokens": 90017,
+      "output_tokens": 2579,
+      "all_tokens": 107582,
+      "cost_usd": 0.072247,
+      "seconds": 21.6
+    },
+    "s35": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 60831,
+      "cached_tokens": 59030,
+      "output_tokens": 428,
+      "all_tokens": 61259,
+      "cost_usd": 0.014679,
+      "seconds": 7.7
+    },
+    "s37": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 105135,
+      "cached_tokens": 91821,
+      "output_tokens": 1110,
+      "all_tokens": 106245,
+      "cost_usd": 0.053559,
+      "seconds": 12.9
+    },
+    "s40": {
+      "passes": 2,
+      "runs": 3,
+      "prompt_tokens": 108481,
+      "cached_tokens": 95227,
+      "output_tokens": 774,
+      "all_tokens": 109255,
+      "cost_usd": 0.05039,
+      "seconds": 13.0
+    },
+    "s42": {
+      "passes": 0,
+      "runs": 3,
+      "prompt_tokens": 71312,
+      "cached_tokens": 58473,
+      "output_tokens": 916,
+      "all_tokens": 72228,
+      "cost_usd": 0.047098,
+      "seconds": 11.1
+    },
+    "s45": {
+      "passes": 0,
+      "runs": 3,
+      "prompt_tokens": 105248,
+      "cached_tokens": 91987,
+      "output_tokens": 2084,
+      "all_tokens": 107332,
+      "cost_usd": 0.063182,
+      "seconds": 20.8
+    },
+    "s46": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 63708,
+      "cached_tokens": 51750,
+      "output_tokens": 945,
+      "all_tokens": 64653,
+      "cost_usd": 0.044513,
+      "seconds": 11.5
+    },
+    "s50": {
+      "passes": 3,
+      "runs": 3,
+      "prompt_tokens": 60050,
+      "cached_tokens": 58912,
+      "output_tokens": 430,
+      "all_tokens": 60480,
+      "cost_usd": 0.013031,
+      "seconds": 7.0
+    }
+  }
+}

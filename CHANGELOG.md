@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Heron Score v0 adds a fixed set of 26 jobs with held-out checks, a Wilson improve gate, a leak tripwire, and a dry-run cost estimate. See [eval/score/v0/README.md](eval/score/v0/README.md).
+
 ## 0.4.3 — 2027-01-02
 
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.

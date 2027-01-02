@@ -12,6 +12,16 @@ requests), never another AI's opinion.
     bash eval/score.sh compare ~/scores/claude-0.4.1 ~/scores/claude-0.4.2
     bash eval/score.sh report ~/scores/* --html ~/scores/scores.html
 
+## Score v0
+
+`eval/score/v0/` holds 26 jobs with held-out checks. See `v0/README.md`.
+
+    bash eval/score.sh check --suite v0
+    bash eval/score.sh estimate --suite v0 --model anthropic:claude-sonnet-5-6
+    bash eval/score.sh gate before/score.json after/score.json
+
+`estimate --suite v0` is a dry run from `v0/prior-summary.json`. It does not call a model.
+
 ## A round uses a real account
 
 `run` asks the model for real, so it needs a limit: `--limit-usd` for an API key, `--limit-tokens` for
