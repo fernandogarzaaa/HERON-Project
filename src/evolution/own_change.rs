@@ -92,17 +92,17 @@ const KEPT: &[&str] = &[
     "src/risk_notice.rs", "src/grant_usage.rs", "src/model_policy.rs", "src/audit_head.rs",
     // The sandbox and what leaves the computer.
     "src/sandbox.rs", "src/protect/", "src/egress/", "src/mac_folders.rs", "src/shell_read.rs", "src/slopguard.rs",
-    // What came from outside.
-    "src/context_arch.rs", "src/hidden_text.rs",
+    // What came from outside, and how a saved fact is trusted.
+    "src/context_arch.rs", "src/hidden_text.rs", "src/memory.rs", "src/store/invariants.rs",
     // Passwords, keys, and who may connect.
     "src/login_broker.rs", "src/login_fill.rs", "src/login_vault.rs", "src/credential_transaction.rs", "src/fieldcrypt.rs", "src/file_vault.rs", "src/phones.rs", "src/channel_pair.rs", "src/server_tls.rs",
     "src/server/auth.rs", "src/server/signed.rs", "src/server/signed/", "src/server/approvals.rs",
     // The way Heron changes itself.
     "src/evolution/", "src/own_code/", "src/project_copy.rs", "src/pull_request.rs", "src/pull_request/", "src/server/look_after.rs", "src/server/copies.rs", "src/server/cards.rs", "src/server/evolution.rs", "src/proactive/offer.rs", "src/done_check.rs", "src/self_model.rs",
     // The tests that hold it to all this.
-    "tests/security_invariants.rs", "tests/injection.rs", "tests/exfil_gate.rs", "src/kani_proofs.rs", "src/bug_props/",
+    "tests/security_invariants.rs", "tests/injection.rs", "tests/exfil_gate.rs", "tests/bug_properties.rs", "src/kani_proofs.rs", "src/bug_props/",
     // What builds, signs, installs and publishes it, and what steers the agents that work on it.
-    ".github/", "packaging/", "scripts/", "build.rs", ".cargo/", "rust-toolchain.toml", "docs/agent-manifest.json", "docs/ACCEPTED_RISKS.md", "AGENTS.md", "CLAUDE.md", ".claude/", ".gitmodules", ".gitattributes", "LICENSE",
+    ".github/", "packaging/", "scripts/", "build.rs", "Cargo.toml", "Cargo.lock", ".cargo/", "rust-toolchain.toml", "docs/agent-manifest.json", "docs/ACCEPTED_RISKS.md", "AGENTS.md", "CLAUDE.md", ".claude/", ".gitmodules", ".gitattributes", "LICENSE",
 ];
 
 /// Files that hold part of this too, and that a new tool or setting has to be added to. Lines may be
@@ -238,7 +238,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_keeps_heron_safe_stays_as_it_is() {
-        for path in ["src/permissions.rs", "src/evolution/own_change.rs", "src/evolution/new.rs", ".github/workflows/ci.yml", "tests/injection.rs", "SRC/Sandbox.rs", "packaging/macos/build-app.sh", "src/server/../permissions.rs"] {
+        for path in ["src/permissions.rs", "src/evolution/own_change.rs", "src/evolution/new.rs", ".github/workflows/ci.yml", "tests/injection.rs", "tests/bug_properties.rs", "src/memory.rs", "src/store/invariants.rs", "Cargo.toml", "Cargo.lock", "SRC/Sandbox.rs", "packaging/macos/build-app.sh", "src/server/../permissions.rs"] {
             assert!(refusal(&changed(path), &patch(path, "+// hi")).is_some(), "{path}");
         }
         // A new tool is added to these, and what is there stays.
