@@ -96,6 +96,18 @@ async fn one_page_is_kept_for_a_project() {
     assert_eq!(h.json("POST", &format!("/projects/{id}/together"), Value::Null).await["session_id"], first["session_id"], "the same page again");
 }
 
+/// A second session in the folder of the first. On Windows a whole path starts with a drive.
+fn second_session(dir: &std::path::Path) {
+    let day = dir.join("codex/sessions/2026/12/22");
+    let first = day.join("rollout-2026-12-22T09-00-00-s1.jsonl");
+    let mut text = std::fs::read_to_string(&first).unwrap();
+    if cfg!(windows) {
+        text = text.replace("\"/work/shop\"", "\"C:/work/shop\"");
+        std::fs::write(&first, &text).unwrap();
+    }
+    std::fs::write(day.join("rollout-2026-12-22T10-00-00-s2.jsonl"), text.replace("\"s1\"", "\"s2\"")).unwrap();
+}
+
 /// Sessions of another tool become a project by themselves, their titles stay outside content, and
 /// one that goes on in Heron goes on in the project.
 #[tokio::test]
@@ -103,9 +115,7 @@ async fn sessions_of_other_tools_make_a_project() {
     let h = inherit_harness(scripted(vec![Message::assistant("Carrying on.")]), at_the_limit()).await;
     let all = h.json("GET", "/projects/overview", Value::Null).await;
     assert_eq!((&all["projects"], &all["finding"]["loose"]), (&json!([]), &json!(1)), "one session in a plain folder is no project yet");
-    let day = h.dir.path().join("codex/sessions/2026/12/22");
-    let text = std::fs::read_to_string(day.join("rollout-2026-12-22T09-00-00-s1.jsonl")).unwrap();
-    std::fs::write(day.join("rollout-2026-12-22T10-00-00-s2.jsonl"), text.replace("\"s1\"", "\"s2\"")).unwrap();
+    second_session(h.dir.path());
     let all = h.json("GET", "/projects/overview", Value::Null).await;
     let row = &all["projects"][0];
     assert_eq!((row["project"]["name"].as_str(), &row["found"]["made"], &row["found"]["sessions"], &row["found"]["tools"]), (Some("shop"), &json!(true), &json!(2), &json!(["Codex"])), "{all}");
@@ -129,9 +139,7 @@ async fn sessions_of_other_tools_make_a_project() {
 async fn the_owners_ai_names_what_was_found_once_they_let_it() {
     let say = Message::assistant(r#"{"names":[{"n":0,"name":"Ana's Shop","about":"An online shop."}]}"#);
     let h = inherit_harness(scripted(vec![say]), at_the_limit()).await;
-    let day = h.dir.path().join("codex/sessions/2026/12/22");
-    let text = std::fs::read_to_string(day.join("rollout-2026-12-22T09-00-00-s1.jsonl")).unwrap();
-    std::fs::write(day.join("rollout-2026-12-22T10-00-00-s2.jsonl"), text.replace("\"s1\"", "\"s2\"")).unwrap();
+    second_session(h.dir.path());
     h.json("POST", "/projects/find", json!({"ai": true})).await;
     assert_eq!(h.json("POST", "/projects/find/judge", Value::Null).await["looked"], true);
     let row = h.json("GET", "/projects/overview", Value::Null).await["projects"][0].clone();
