@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import HeronCore
 @testable import HeronUI
 
@@ -67,6 +68,32 @@ final class CryptoStoreTests: XCTestCase {
         XCTAssertFalse(worked)
         XCTAssertEqual(store.problems[.connect]?.contains("move coins out"), true)
         XCTAssertEqual(store.list.accounts.count, 2)
+    }
+
+    /// PNGs for a reviewer, when `HERON_PROOF_DIR` names a folder.
+    func test_picturesOfTheCryptoSection() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = makeStore { request in
+            if case .prepare = request {
+                return Data(#"{"id":"p","pretend":true,"text":"Practice trade. No real money moves.\nBuy: 0.00013 BTC\nAccount: Practice money\nPrice now: 3600000 PHP, never above 3618000 PHP\nFee: about 1.18 PHP\nTotal: at most 471.52 PHP (about $7.86)"}"#.utf8)
+            }
+            return Data(#"{"accounts":[{"id":"a","name":"Binance","kind":"Binance","wallet":false,"address":null,"explorer":null,"standing":"Not licensed in the Philippines. If something goes wrong, you have little local protection.","can_trade":true,"pretend":false,"live":false,"usd":"1240.50","unknown_tokens":0,"at":1795003200,"problem":"","holdings":[{"coin":"BTC","amount":"0.0185","usd":"1110.00"},{"coin":"USDT","amount":"130.5","usd":"130.50"}]},{"id":"w","name":"Phantom","kind":"Solana","wallet":true,"address":"So11111111111111111111111111111111111111112","explorer":"https://solscan.io/","standing":"","can_trade":false,"pretend":false,"live":false,"usd":"300.00","unknown_tokens":3,"at":1795003200,"problem":"","holdings":[{"coin":"SOL","amount":"2","usd":"300.00"}]}],"platforms":[{"id":"binance","name":"Binance","trades":true,"passphrase":false,"standing":"Not licensed in the Philippines."}],"chains":[{"id":"solana","name":"Solana"}],"alerts":[{"id":"x","coin":"BTC","above":true,"price":"70000"}],"trades":[{"id":"t","account":"Practice money","at":1795003200,"text":"Bought 0.001 BTC."}],"practice":[{"coin":"PHP","amount":"100000"},{"coin":"USDT","amount":"1000"}],"practised":true,"spent_today":"0.00","can_keep_keys":true,"in_chat":false,"tell_changes":true,"stopped":false,"per_trade":"20","per_day":"50"}"#.utf8)
+        }
+        await store.load()
+        await store.prepare(.init(account: "practice", buy: true, coin: "BTC", quote: "PHP", much: "500"))
+        func write<V: View>(_ view: V, _ name: String, _ size: CGSize, dark: Bool = false) throws {
+            let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: dark)
+            let content = view.padding(24).environment(\.colorScheme, dark ? .dark : .light).environment(\.heronTheme, theme)
+                .frame(width: size.width, height: size.height, alignment: .topLeading).background(theme.window)
+            let png = try XCTUnwrap(NSBitmapImageRep(cgImage: try Snapshot.renderHosted(content, size: size, dark: dark)).representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 2_000, "\(name) drew something")
+            try png.write(to: dir.appendingPathComponent("crypto-\(name).png"))
+        }
+        try write(CryptoSection(store: store), "light", CGSize(width: 760, height: 1900))
+        try write(CryptoSection(store: store), "dark", CGSize(width: 760, height: 1900), dark: true)
+        try write(CryptoConnectForm(store: store) {}, "connect", CGSize(width: 760, height: 420))
     }
 }
 

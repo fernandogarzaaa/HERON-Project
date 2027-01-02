@@ -154,7 +154,7 @@ private struct CryptoAccountCard: View {
     }
 }
 
-private struct CryptoConnectForm: View {
+struct CryptoConnectForm: View {
     let store: CryptoStore
     let done: () -> Void
     @State private var place = "wallet"
