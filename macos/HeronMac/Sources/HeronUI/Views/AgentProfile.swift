@@ -38,6 +38,8 @@ struct AgentProfileView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Outside the part that scrolls, so the sheet's edge never cuts them.
+            if let agent, !agent.isDefault { actions(agent) }
         }
         .padding(Spacing.s6)
         .frame(width: 580, height: 660)
@@ -65,7 +67,6 @@ struct AgentProfileView: View {
         if !agent.isDefault { AgentChangeBox(model: model, agent: agent) }
         AgentProfileRows(model: model, agent: agent)
         recentWork
-        if !agent.isDefault { actions(agent) }
     }
 
     private func header(_ agent: NamedAgent) -> some View {

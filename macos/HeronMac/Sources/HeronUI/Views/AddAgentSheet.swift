@@ -6,6 +6,7 @@ import HeronCore
 struct AddAgentSheet: View {
     @Bindable var model: AppModel
     @State private var words = ""
+    @State private var showsChange = false
     @Environment(\.heronTheme) private var theme
 
     private var store: AgentsStore { model.agents }
@@ -23,9 +24,18 @@ struct AddAgentSheet: View {
                     describe
                     if store.form != nil { form }
                     starters
-                    Button("Start empty") { store.startEmpty() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Start empty") {
+                        store.startEmpty()
+                        showsChange = true
+                    }
+                    .buttonStyle(HButtonStyle(.secondary))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // The button stays put, outside the part that scrolls.
+            if store.form != nil {
+                if let error = store.saveError { problem(error) }
+                addButton
             }
         }
         .padding(Spacing.s6)
@@ -39,9 +49,12 @@ struct AddAgentSheet: View {
                 .lineLimit(2...4)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Describe who you need")
-            Button(store.isFilling ? "Filling it in…" : "Fill it in") { Task { await store.fill(words) } }
-                .buttonStyle(HButtonStyle(.secondary))
-                .disabled(store.isFilling || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button(store.isFilling ? "Filling it in…" : "Fill it in") {
+                showsChange = false
+                Task { await store.fill(words) }
+            }
+            .buttonStyle(HButtonStyle(.secondary))
+            .disabled(store.isFilling || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if let error = store.fillError { problem(error) }
         }
     }
@@ -51,19 +64,26 @@ struct AddAgentSheet: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             if let look = store.form?.look { AgentPortrait(look: look, size: 72) }
-            fields
-            if let starter = store.selectedStarter { details(starter) }
+            summary
             if let note = store.form?.note, !note.isEmpty { quiet(note) }
             quiet("Nothing is added until you press the button.")
-            addButton
-            if let error = store.saveError { problem(error) }
+            Button { showsChange.toggle() } label: {
+                Label("Change something", systemImage: showsChange ? "chevron.down" : "chevron.right")
+            }
+            .buttonStyle(HButtonStyle(.link))
+            .accessibilityValue(showsChange ? "Open" : "Closed")
+            if showsChange {
+                fields
+                if let starter = store.selectedStarter { details(starter) }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .heronCard()
         .disabled(store.isAdding)
     }
 
-    private var fields: some View {
+    /// Name, job title, what it may do and two lines of its character.
+    private var summary: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             label("Name")
             TextField("Name", text: Binding(get: { store.newName }, set: { store.noteNameTyped($0) }))
@@ -71,6 +91,15 @@ struct AddAgentSheet: View {
             label("Job title")
             TextField("Such as Careful code reviewer", text: Binding(get: { store.form?.title ?? "" }, set: { store.form?.title = $0 }))
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Job title")
+            quiet("What it may do: \(AgentDeskStore.mayWords((store.form?.ceiling ?? .ask).clamped(to: desktop)))")
+            if let character = store.form?.personality, !character.isEmpty {
+                Text(character).foregroundStyle(theme.ink).lineLimit(2)
+            }
+        }
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
             label("Character")
             TextField("Such as Sceptical but kind", text: Binding(get: { store.form?.personality ?? "" }, set: { store.form?.personality = $0 }), axis: .vertical)
                 .lineLimit(2...4).textFieldStyle(.roundedBorder).accessibilityLabel("Character")
@@ -138,17 +167,19 @@ struct AddAgentSheet: View {
 
     private func tile(_ starter: AgentStarter) -> some View {
         let selected = store.selectedStarter?.id == starter.id
-        let suggested = AgentStarter.prefilledName(current: "", userEdited: false, defaultName: starter.defaultName, among: store.agents)
-        let name = suggested.isEmpty ? starter.title : suggested
-        return Button { store.choose(starter) } label: {
+        // The job first, then its usual name. A free name is worked out when the form fills.
+        return Button {
+            showsChange = false
+            store.choose(starter)
+        } label: {
             VStack(spacing: Spacing.s1) {
                 AgentPortrait(look: starter.look ?? AgentLook(), size: 48)
-                Text(name).font(HeronFont.callout.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
                 Text(starter.title)
-                    .font(HeronFont.sub)
-                    .foregroundStyle(theme.ink2)
+                    .font(HeronFont.callout.weight(.semibold))
+                    .foregroundStyle(theme.ink)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                Text(starter.defaultName ?? "").font(HeronFont.sub).foregroundStyle(theme.ink2).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .padding(Spacing.s2)
@@ -158,7 +189,7 @@ struct AddAgentSheet: View {
         }
         .buttonStyle(.plain)
         .help(starter.title)
-        .accessibilityLabel("\(name), \(starter.title)")
+        .accessibilityLabel([starter.title, starter.defaultName ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

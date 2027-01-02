@@ -112,7 +112,7 @@ private struct TeamChoices: View {
             SectionLabel("Who is on the team")
             ForEach(candidates) { candidate in
                 HCheckbox(isOn: Binding(get: { store.picks.contains(candidate.pick) }, set: { on in Task { await store.setPicked(candidate.pick, on) } }),
-                          label: "\(candidate.name) (\(candidate.blocked ?? candidate.note))")
+                          label: label(candidate))
                     .disabled(candidate.blocked != nil)
             }
             rolePickers
@@ -125,11 +125,25 @@ private struct TeamChoices: View {
         .task(id: candidates.map(\.pick)) { await store.keepPicks(among: candidates) }
     }
 
+    /// A bot's name, with its model and provider when there is more to say than that it uses the usual ones.
+    private func label(_ candidate: TeamsStore.Candidate) -> String {
+        let said = candidate.blocked ?? candidate.note.components(separatedBy: " · ")
+            .filter { $0 != "its default model" && !$0.hasSuffix("'s provider") }
+            .joined(separator: " · ")
+        return said.isEmpty ? candidate.name : "\(candidate.name) (\(said))"
+    }
+
     @ViewBuilder private var rolePickers: some View {
         if let plan = store.plan, let roles = store.roles {
+            // When nobody in any role has a score, that is said once under the roles.
+            let unscored = TeamRole.allCases.allSatisfy { plan.reason(for: $0, at: roles[$0]).hasPrefix("No published score") }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 ForEach(TeamRole.allCases, id: \.self) { role in
-                    rolePicker(role, plan: plan, roles: roles)
+                    rolePicker(role, plan: plan, roles: roles, showsReason: !unscored)
+                }
+                if unscored {
+                    Text("No published score for these models. Test the skills of an account to learn more.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
                 }
                 Text("\(model.agentName) chose from published scores (read on \(plan.benchmarksRead)) and its own check, and keeps the reviewer apart from the builder. You can change any role.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
@@ -140,7 +154,7 @@ private struct TeamChoices: View {
         }
     }
 
-    private func rolePicker(_ role: TeamRole, plan: TeamPlan, roles: TeamRoles) -> some View {
+    private func rolePicker(_ role: TeamRole, plan: TeamPlan, roles: TeamRoles, showsReason: Bool) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             Picker(role.title, selection: Binding(get: { roles[role] }, set: { store.roles?[role] = $0 })) {
                 ForEach(Array(plan.members.enumerated()), id: \.offset) { index, bot in Text(bot.name).tag(index) }
@@ -148,7 +162,7 @@ private struct TeamChoices: View {
             .frame(width: 220)
             VStack(alignment: .leading, spacing: 2) {
                 Text(role.sentence).foregroundStyle(theme.ink2)
-                Text(plan.reason(for: role, at: roles[role])).foregroundStyle(theme.ink3)
+                if showsReason { Text(plan.reason(for: role, at: roles[role])).foregroundStyle(theme.ink3) }
             }
             .font(HeronFont.callout)
             .fixedSize(horizontal: false, vertical: true)

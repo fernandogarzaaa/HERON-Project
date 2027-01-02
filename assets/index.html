@@ -365,9 +365,9 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .src .field{margin-bottom:10px}
 /* the Agents page: one box to start work, a card for each agent, and a profile behind each card */
 .work{margin-top:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:12px 14px}
-.work:focus-within{border-color:var(--slate)}
-.work>textarea{display:block;width:100%;border:0;background:none;resize:none;field-sizing:content;min-height:2.2em;max-height:30vh;padding:4px 0;font-size:16px;outline:none}
-.work>textarea:focus-visible{outline:2px solid color-mix(in srgb,var(--slate) 55%,transparent);border-radius:6px}
+.work:has(>textarea:focus){border-color:var(--slate);box-shadow:0 0 0 2px var(--slate)}
+.work>textarea{display:block;width:100%;border:0;background:none;resize:none;field-sizing:content;min-height:2.2em;max-height:30vh;padding:4px 0;font-size:16px}
+.work>textarea,.work>textarea:focus-visible{outline:2px solid transparent}
 .work-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px}
 .work .pick{padding:6px 0}
 .picked{display:flex;align-items:center;gap:12px;background:var(--raised);border-radius:10px;padding:10px 14px;margin-top:8px}
@@ -422,8 +422,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .sheet details.pop{border:0;padding:0}
 .ask-change{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px}
 .ask-change .field{flex:1;min-width:min(100%,260px);margin:0}
-.ask-change textarea{display:block;resize:none;field-sizing:content;max-height:30vh}
-.drafted>.face{display:block;margin-bottom:10px}
+.ask-change .field textarea{display:block;resize:none;field-sizing:content;max-height:30vh}
 .who-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:6px}
 .who-head .face{width:96px;height:96px}
 .who-head>div{flex:1;min-width:150px;overflow-wrap:anywhere}
@@ -449,8 +448,12 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .tiles-a button:hover{background:var(--hover);border-color:var(--line)}
 .tiles-a .face{width:56px;height:56px}
 .tiles-a span{color:var(--muted);font-size:12.5px;line-height:1.3}
-.drafted>.face{width:72px;height:72px}
 .sheet.narrow{width:min(520px,calc(100vw - 32px))}
+#sheet:has(.foot.stay){scroll-padding-bottom:76px}
+.sheet .foot.stay{position:sticky;bottom:0;z-index:2;margin:20px -24px -24px;padding:12px 24px;background:var(--paper);border-top:1px solid var(--line)}
+.sum{display:flex;gap:14px;align-items:flex-start}.sum>.face{width:72px;height:72px;flex:none}.sum>div{flex:1;min-width:0}.sum .field{margin-bottom:8px}
+.drafted{scroll-margin-bottom:76px}.drafted .two{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:4px 0 10px;overflow-wrap:anywhere}
+.sheet .drafted details{margin-top:12px;border:0;padding:0}
 .acct{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:10px 14px;margin-bottom:8px}
 .acct .head{display:flex;align-items:center;gap:12px}
 .acct .head>div{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -2786,9 +2789,9 @@ $('#acc-close').onclick = () => $('#acc').close();
 // A key that was typed does not stay behind in a closed dialog.
 $('#acc').onclose = () => { $('#k-key').value = $('#m-key').value = ''; ag.accountsClosed?.(); };
 
-const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Provider in Settings'}` })),
+const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: [a.model || ag.accounts.find(x => x.id === a.account)?.model, ag.accounts.find(x => x.id === a.account)?.name].filter(Boolean).join(' · ') })),
   { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: `${assistantName()}’s model`, note: state.model || '' },
-  ...ag.accounts.map(a => ({ key: 'account:' + a.id, pick: { account: a.id }, name: a.name, note: `${a.model || 'its default model'} · ${a.provider_name}`, blocked: a.blocked }))];
+  ...ag.accounts.map(a => ({ key: 'account:' + a.id, pick: { account: a.id }, name: a.name, note: [a.model, a.provider_name].filter(Boolean).join(' · '), blocked: a.blocked }))];
 function renderPicks() {
   const box = $('#t-picks'); box.replaceChildren(); const all = candidates();
   if (!ag.picked) ag.picked = all.filter(c => !c.blocked && c.pick.account).slice(0, 4).map(c => c.key);
@@ -2796,7 +2799,7 @@ function renderPicks() {
   for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = ag.picked.includes(c.key); i.disabled = !!c.blocked;
     i.onchange = () => { ag.picked = i.checked ? [...ag.picked, c.key] : ag.picked.filter(k => k !== c.key); renderRoles(); };
     const d = el('div'); if (c.pick.account === HERON_MODEL) d.append(nameLabel(), '’s model'); else d.textContent = c.name;
-    d.append(el('span', '', c.blocked || c.note)); l.append(i, d); box.append(l); }
+    if (c.blocked || c.note) d.append(el('span', '', c.blocked || c.note)); l.append(i, d); box.append(l); }
   renderRoles();
 }
 const chosen = () => candidates().filter(c => ag.picked.includes(c.key)).map(c => c.pick);
@@ -2811,14 +2814,18 @@ async function renderRoles() {
   if (ag.key !== key) return;
   // After "Change", the roles stay the ones that were shown.
   ag.roles = { ...(ag.wanted?.key === key ? ag.wanted.roles : plan.roles) }; const t = el('table', 'roles'), tb = el('tbody');
+  // When nobody in any role has a score, that is said once under the table, not in every row.
+  const whys = [], none = el('p', 'note', 'No published score for these models. Run the skill check on an account to learn more.');
+  const strength = (role, skill) => plan.members[ag.roles[role]].strengths.find(x => x.skill === skill);
+  const explainAll = () => { none.hidden = !Object.entries(ROLE_SKILL).every(([role, [skill]]) => !strength(role, skill).evidence.length); whys.forEach(explain => explain()); };
   for (const [role, [skill, does]] of Object.entries(ROLE_SKILL)) {
     const tr = el('tr'), who = el('td'); who.append(el('b', '', role[0].toUpperCase() + role.slice(1)), el('br'), el('span', 'note', does));
     const sel = el('select'); sel.setAttribute('aria-label', 'Who is the ' + role); plan.members.forEach((m, i) => sel.append(option(String(i), m.name, String(ag.roles[role])))); sel.value = String(ag.roles[role]);
-    const why = el('td'); const explain = () => { const s = plan.members[ag.roles[role]].strengths.find(x => x.skill === skill); why.replaceChildren();
-      if (!s.evidence.length) why.textContent = 'No published score for this model. Run the skill check on its account to learn more.';
-      s.evidence.forEach((e, i) => { if (i) why.append(el('br')); why.append(`${e.score} on `); if (e.source) { const a = el('a', '', e.test); a.href = e.source; a.target = '_blank'; a.rel = 'noopener noreferrer'; why.append(a); } else why.append(e.test); if (e.stands_in) why.append(` (the score of ${e.stands_in}, the model before it)`); }); };
-    sel.onchange = () => { ag.roles[role] = Number(sel.value); explain(); }; explain(); const td = el('td'); td.append(sel); tr.append(who, td, why); tb.append(tr); }
-  t.append(tb); box.append(t, namedLine('p', '', ` chose from published scores (read on ${plan.benchmarks_read}) and its own check, and keeps the reviewer apart from the builder. You can change any role.`, 'note'));
+    const why = el('td'); whys.push(() => { const s = strength(role, skill); why.replaceChildren();
+      if (!s.evidence.length && none.hidden) why.textContent = 'No published score for this model. Run the skill check on its account to learn more.';
+      s.evidence.forEach((e, i) => { if (i) why.append(el('br')); why.append(`${e.score} on `); if (e.source) { const a = el('a', '', e.test); a.href = e.source; a.target = '_blank'; a.rel = 'noopener noreferrer'; why.append(a); } else why.append(e.test); if (e.stands_in) why.append(` (the score of ${e.stands_in}, the model before it)`); }); });
+    sel.onchange = () => { ag.roles[role] = Number(sel.value); explainAll(); }; const td = el('td'); td.append(sel); tr.append(who, td, why); tb.append(tr); }
+  explainAll(); t.append(tb); box.append(t, none, namedLine('p', '', ` chose from published scores (read on ${plan.benchmarks_read}) and its own check, and keeps the reviewer apart from the builder. You can change any role.`, 'note'));
 }
 const teamCopy = { on: false, folder: '' };
 function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
@@ -2863,6 +2870,7 @@ async function askPick() {
   work.for = words; if (work.who === 'auto') showPick(r); return r;
 }
 $('#t-goal').oninput = () => {
+  grow($('#t-goal'));
   const words = $('#t-goal').value.trim(); say($('#t-err'), ''); clearTimeout(work.timer);
   if (words !== work.for) showPick(null);
   // A pick that fails here is asked for again at Start, which says why.
@@ -2930,7 +2938,7 @@ async function askOpinion(session, question) {
   const who = el('div'); who.setAttribute('role', 'group'); who.setAttribute('aria-label', 'Who to ask');
   who.append(el('b', '', session ? 'Who else to ask' : 'Who to ask'));
   for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = picked.has(c.key); i.disabled = !!c.blocked; i.onchange = () => { picked[i.checked ? 'add' : 'delete'](c.key); price(); };
-    const d = el('div', '', c.name); d.append(el('span', '', c.blocked || c.note)); l.append(i, d); who.append(l); }
+    const d = el('div', '', c.name); if (c.blocked || c.note) d.append(el('span', '', c.blocked || c.note)); l.append(i, d); who.append(l); }
   if (all.filter(c => !c.blocked).length < least) who.append(el('p', 'note', 'Add another AI account first, with Manage on the Agents page. An API key or a subscription both work.'));
   const rounds = el('select'); rounds.append(option('0', 'Don’t argue, only compare', '1'), option('1', 'One round', '1'), option('2', 'Up to two rounds', '1')); rounds.onchange = () => price();
   const cost = el('p', 'note'); cost.setAttribute('role', 'status');
@@ -3086,12 +3094,14 @@ function aiPickers(a, after) {
 }
 
 // "Tell it what to change": shown in words first, saved only with "Use it".
+// Where the browser cannot size a text box to its words, it is done here.
+function grow(box) { if (globalThis.CSS?.supports?.('field-sizing', 'content') === false) { box.style.height = 'auto'; box.style.height = box.scrollHeight + 2 + 'px'; } }
 function askChange(a, done) {
   const box = el('div'), form = el('form'), words = el('textarea'), go = el('button', 'btn quiet', 'Preview change'), out = el('div'); let turn = 0;
   words.rows = 1; words.maxLength = 1000; words.placeholder = 'e.g. Be stricter about tests'; form.className = 'ask-change'; out.setAttribute('role', 'status');
   const label = field('', words); label.children[0].replaceChildren('Tell ', nameLabel(), ` what to change about ${a.name}`);
   form.append(label, go); box.append(form, out);
-  words.oninput = () => { turn++; out.replaceChildren(); };
+  words.oninput = () => { turn++; out.replaceChildren(); grow(words); };
   form.onsubmit = async e => {
     e.preventDefault(); const typed = words.value.trim(), mine = ++turn; out.replaceChildren(); if (!typed) { words.focus(); return; }
     go.disabled = true; go.textContent = 'Looking…';
@@ -3180,6 +3190,7 @@ function openProfile(id, note) {
     list.append(...r.sessions.slice(0, 5).map(c => { const li = el('li'), b = el('button'); b.type = 'button'; b.onclick = () => { $('#sheet').close(); goTo(c.id); }; b.append(el('b', '', c.title || 'Untitled'), el('span', '', c.busy ? 'Working' : fmtTime(c.at))); li.append(b); return li; }));
     recent.hidden = false; recent.append(el('h3', '', 'Recent work'), list);
   }, () => {});
+  s.foot.classList.add('stay');
   if (a) s.end(button('Share', true, () => shareAgent(a)), button('Archive', true, async () => { const done = await archiveAgent(a); if (done === true) $('#sheet').close(); else if (done) s.fail(done); }));
   else s.end();
 }
@@ -3198,21 +3209,27 @@ function addAgent() {
   const s = sheet('Who do you need?'), words = el('textarea'), describe = el('form'), go = el('button', 'btn quiet', 'Fill it in'), draft = el('div'), tiles = el('div'); let typed = '', form = null, turn = 0;
   words.rows = 2; words.maxLength = 1000; words.placeholder = 'e.g. Someone who keeps an eye on my bills'; describe.append(field('Describe who you need', words), go);
   // `base` is a draft, a starter or nothing. A name the owner typed stays.
-  function fill(base) {
-    const who = base.identity || {}, name = el('input'), title = el('input'), nature = el('textarea'), how = el('textarea'), may = mayChoice(base.mode_ceiling || (state.mode === 'readonly' ? 'readonly' : 'ask'));
+  function fill(base, open) {
+    const who = base.identity || {}, name = el('input'), title = el('input'), nature = el('textarea'), skills = el('input'), how = el('textarea'), may = mayChoice(base.mode_ceiling || (state.mode === 'readonly' ? 'readonly' : 'ask'));
     const f = el('form', 'drafted change'), add = el('button', 'btn'), err = el('div', 'fail'); err.hidden = true; err.setAttribute('role', 'alert');
-    name.maxLength = 40; title.maxLength = 80; nature.maxLength = 1000; nature.rows = 2; how.rows = 4; title.value = who.title || ''; nature.value = who.personality || ''; how.value = base.instructions || '';
+    name.maxLength = 40; title.maxLength = 80; nature.maxLength = 1000; nature.rows = 3; how.rows = 4; title.value = who.title || ''; nature.value = who.personality || ''; how.value = base.instructions || '';
+    skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security';
     name.value = typed || base.name || '';
     const label = () => { add.textContent = `Add ${name.value.trim() || 'agent'}`; };
     name.oninput = () => { typed = name.value.trim() ? name.value : ''; label(); }; label();
+    const allowed = el('p', 'note'), character = el('p', 'two');
+    const summary = () => { allowed.textContent = `What it may do: ${MAY[may.value]}`; character.textContent = nature.value.trim(); character.hidden = !nature.value.trim(); };
+    nature.oninput = may.onchange = summary; summary();
+    const top = el('div', 'sum'), first = el('div'); first.append(field('Name', name), field('Job title', title)); top.append(portrait(base.look), first);
     const row = el('div', 'row'); row.append(add);
-    f.append(portrait(base.look), field('Name', name), field('Job title', title), field('Character', nature), field('Instructions', how), field('What it may do', may));
+    const more = el('details'); more.open = !!open; more.append(el('summary', '', 'Change something'), field('Character', nature), field('Good at', skills), field('Instructions', how), field('What it may do', may));
+    f.append(top, allowed, character);
     if (base.note) f.append(el('p', 'note', base.note));
-    f.append(el('p', 'note', 'Nothing is added until you press the button.'), row, err);
+    f.append(row, err, el('p', 'note', 'Nothing is added until you press the button.'), more);
     f.onsubmit = async e => {
       e.preventDefault(); if (add.disabled) return;
       if (!name.value.trim()) { say(err, 'Give the agent a name.'); name.focus(); return; }
-      const identity = { title: title.value.trim(), personality: nature.value.trim(), expertise: who.expertise || [] };
+      const identity = { title: title.value.trim(), personality: nature.value.trim(), expertise: skillsOf(skills.value) };
       const body = { name: name.value.trim(), ...(base.starter ? { starter: base.starter } : {}), ...(identity.title || identity.personality || identity.expertise.length ? { identity } : {}), ...(how.value || base.starter ? { instructions: how.value } : {}), ...(base.look ? { look: base.look } : {}), ...(base.mode_ceiling || may.value !== 'ask' ? { mode_ceiling: may.value } : {}) };
       say(err, ''); add.disabled = true;
       try {
@@ -3223,7 +3240,7 @@ function addAgent() {
         try { await loadAgents(); } catch (er) { say($('#a-error'), `Agent added. Reopen Agents to refresh the list. ${er.message}`); }
       } catch (er) { say(err, er.message); add.disabled = false; }
     };
-    form = { name, suggest: base.default_name }; draft.replaceChildren(f);
+    form = { name, suggest: base.default_name }; draft.replaceChildren(f); f.scrollIntoView?.({ block: 'nearest' });
   }
   const starter = t => fill({ name: freeName(t.default_name || ''), default_name: t.default_name, starter: t.id, instructions: starterInstructions(t), look: t.look, identity: { title: t.title, personality: t.personality, expertise: t.expertise }, mode_ceiling: state.mode === 'readonly' || t.suggested_ceiling === 'readonly' ? 'readonly' : 'ask' });
   describe.onsubmit = async e => {
@@ -3236,14 +3253,14 @@ function addAgent() {
   ag.showStarters = () => {
     if (!s.live()) return;
     const grid = el('div', 'tiles-a');
-    grid.append(...ag.starters.map(t => { const b = el('button'); b.type = 'button'; b.onclick = () => { turn++; starter(t); form.name.focus(); }; b.append(portrait(t.look), el('b', '', freeName(t.default_name || '') || t.title), el('span', '', t.title)); return b; }));
+    grid.append(...ag.starters.map(t => { const b = el('button'); b.type = 'button'; b.onclick = () => { turn++; starter(t); form.name.focus(); }; b.append(portrait(t.look), el('b', '', t.title), el('span', '', t.default_name || '')); return b; }));
     tiles.replaceChildren(grid);
     if (ag.starterError) tiles.append(el('div', 'fail', ag.starterError), button('Retry templates', true, loadStarters));
     else if (ag.loadingStarters) tiles.append(el('p', 'note', 'Getting the templates…'));
   };
   ag.renamed = () => { if (s.live() && form?.suggest && !typed) { form.name.value = freeName(form.suggest); form.name.oninput(); typed = ''; } };
-  s.add(describe, draft, el('h3', '', 'Or start from one of these'), tiles, button('Start empty', true, () => { turn++; fill({}); form.name.focus(); }));
-  s.end(); ag.showStarters(); loadStarters(); words.focus();
+  s.add(describe, draft, el('h3', '', 'Or start from one of these'), tiles, button('Start empty', true, () => { turn++; fill({}, true); form.name.focus(); }));
+  s.foot.classList.add('stay'); s.end(); ag.showStarters(); loadStarters(); words.focus();
 }
 function renderAccounts() {
   const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(namedLine('p', 'No accounts yet. ', ' uses the model in Settings.', 'note'));

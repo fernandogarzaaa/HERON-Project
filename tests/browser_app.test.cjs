@@ -4520,6 +4520,22 @@ test('a described change is shown first and saved only with Use it', async () =>
   assert.deepEqual(sent('POST /agents/bolt'), [change]);
 });
 
+test('the team shown is the ticked one, and a missing score is said once', async () => {
+  const planFor = members => ({ benchmarks_read: '2026', roles: { lead: 0, builder: 0, reviewer: members.length - 1, researcher: 0 },
+    members: members.map(m => ({ name: m.agent || m.account, strengths: ['planning', 'building', 'reviewing', 'researching'].map(skill => ({ skill, evidence: [] })) })) });
+  let app;
+  app = await openApp(agentRoutes({ 'POST /teams/plan': () => planFor(app.sent('POST /teams/plan').at(-1).members) }));
+  const { get } = app;
+  await app.show('agents'); who(get, 'Choose the team yourself'); await settle();
+  const ticked = get('t-picks').querySelectorAll('label').filter(l => l.querySelector('input').checked);
+  const members = app.sent('POST /teams/plan').at(-1).members;
+  assert.equal(members.length, ticked.length);
+  const names = planFor(members).members.map(m => m.name);
+  for (const select of get('t-roles').querySelectorAll('select')) assert.deepEqual(select.children.map(o => o.textContent), names);
+  assert.equal(get('t-roles').textContent.split('No published score').length - 1, 1);
+  assert.doesNotMatch(get('t-picks').textContent, /default model|Provider in Settings/);
+});
+
 test('a drafted agent is not added before its button', async () => {
   const draft = { name: 'Bramble', identity: { title: 'Watches bills', personality: 'Precise', expertise: ['bills'] }, look: { body: 'bear' }, instructions: 'Watch the bills.', mode_ceiling: 'ask', starter: 'finance', note: 'Check the title.' };
   const { get, show, sent } = await openApp(agentRoutes({ 'POST /agent-drafts': draft, 'POST /agents': { id: 'bramble' } }));
