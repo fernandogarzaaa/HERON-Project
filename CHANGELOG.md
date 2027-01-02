@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Heron keeps short [lessons from finished jobs](docs/features/lessons.md): what failed, what worked, what to skip next time. A new lesson waits under To check in Memories, and only the ones you confirm are used. Conversations with outside content teach nothing.
-- Heron thinks harder on hard questions: a hard request you typed is sent to Claude at high effort, and a short opening question at low effort. Outside content can never raise it. See docs/features/thinking-effort.md.
+- New, switched off: Heron can think harder on hard questions. With `thinking_effort = "auto"` in the config file, a hard request you typed goes to Claude at high effort; outside content can never raise it. Measured on Sonnet 5.6 it cost 8% more on those turns and showed no gain, so it is off unless you switch it on. See docs/features/thinking-effort.md.
 
 ## 0.4.3 — 2027-01-02
 

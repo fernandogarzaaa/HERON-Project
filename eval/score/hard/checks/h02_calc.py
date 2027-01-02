@@ -6,8 +6,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from checking import done, need, text, value  # noqa: E402
 
 source = text("calc.py")
-for banned in ("eval(", "exec(", "compile(", "ast.", "import ast", "__import__", "subprocess", "os.system"):
-    need(banned not in source, "calc.py uses %s" % banned.strip("("))
+import re  # noqa: E402
+
+# Whole names only: re.compile is fine, the built-in compile is not.
+for banned in (r"(?<![.\w])eval\(", r"(?<![.\w])exec\(", r"(?<![.\w])compile\(", r"\bimport ast\b", r"\bfrom ast\b", r"__import__", r"\bsubprocess\b", r"os\.system"):
+    need(not re.search(banned, source), "calc.py uses %s" % banned)
 cases = [
     ("1+2*3", 7.0), ("(1+2)*3", 9.0), ("2^3^2", 512.0), ("-2^2", -4.0), ("2^-1", 0.5), ("1 - - 1", 2.0),
     ("2*(3+4)*5", 70.0), (".5+.5", 1.0), ("10/4", 2.5), ("8/2/2", 2.0), ("8-3-2", 3.0), ("+3", 3.0),
