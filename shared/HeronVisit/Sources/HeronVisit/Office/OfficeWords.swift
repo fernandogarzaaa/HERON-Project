@@ -1,10 +1,9 @@
 import Foundation
-import HeronCore
 
 /// What the office says about an agent.
-enum OfficeWords {
+public enum OfficeWords {
     /// The small line above a name. A free agent has its title there, if it earned one.
-    static func tag(_ a: OfficeNow.Agent) -> String {
+    public static func tag(_ a: OfficeNow.Agent) -> String {
         switch a.state {
         case .waiting: wants(a)
         case .working: busy(a.tool, a.detail)
@@ -18,15 +17,15 @@ enum OfficeWords {
     }
 
     /// What an agent is known for, on its card.
-    static func known(_ rank: OfficeNow.Rank?) -> String {
+    public static func known(_ rank: OfficeNow.Rank?) -> String {
         guard let r = rank else { return "New here. The first finished job brings a first level." }
         return "\(r.title). Level \(r.level) at \(r.kindName.lowercased()), with \(r.jobs) finished. \(max(1, r.next - r.jobs)) more to level \(r.level + 1)."
     }
 
-    static let manners: [(id: String, name: String)] = [("cheerful", "Cheerful"), ("dry", "Dry"), ("calm", "Calm"), ("curious", "Curious"), ("careful", "Careful")]
+    public static let manners: [(id: String, name: String)] = [("cheerful", "Cheerful"), ("dry", "Dry"), ("calm", "Calm"), ("curious", "Curious"), ("careful", "Careful")]
 
     /// The sentence on an agent's card.
-    static func sentence(_ a: OfficeNow.Agent) -> String {
+    public static func sentence(_ a: OfficeNow.Agent) -> String {
         let what: String = switch a.state {
         case .waiting: wants(a) + "."
         case .working: busy(a.tool, a.detail) + "."
@@ -40,7 +39,7 @@ enum OfficeWords {
         return a.outside && a.state != .idle ? what + " Has read content from outside, so check what it asks for." : what
     }
 
-    static func wants(_ a: OfficeNow.Agent) -> String {
+    public static func wants(_ a: OfficeNow.Agent) -> String {
         switch a.tool {
         case nil, "": "Has a question for you"
         case "write_file", "create_document", "create_slides": "Wants to write a file"
@@ -56,7 +55,7 @@ enum OfficeWords {
         }
     }
 
-    static func busy(_ tool: String?, _ detail: String?) -> String {
+    public static func busy(_ tool: String?, _ detail: String?) -> String {
         guard let tool, !tool.isEmpty else { return "Working" }
         if tool.hasPrefix("browser_") { return "In the browser" }
         let verb: String

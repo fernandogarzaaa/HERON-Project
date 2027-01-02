@@ -87,6 +87,14 @@ struct LakeHome: View {
     @State private var world: LakeWorld?
     /// Where the pills went in the frame before. A class, so that writing it while drawing asks for no new drawing.
     @State private var markMemory = MarkMemory()
+    /// Where everyone's head is in a room or on an outdoor floor.
+    @State private var visitMarks = VisitMarks()
+    /// The office with everyone in it.
+    @State private var teamRoom = TeamRoomHandle()
+    /// The main agent eats a treat given on this phone, so the camera stays close to it.
+    @State private var eating: UUID?
+    /// Where the top bar and the notice under it end. Names stay below.
+    @State private var hudEnd: CGFloat = 0
     @State private var sky = LakeSky.now
     @State private var panel: Panel?
     /// A task whose words may not be the owner's. They read all of it before Heron starts.
@@ -131,9 +139,25 @@ struct LakeHome: View {
     private struct Dressed: Equatable { var id: String, look: AgentLook }
 
     private var place: HeronPlace { tried ?? model.place }
+    /// Where the owner went, also while a call or a fitting shows somewhere else.
+    private var chosenVisit: VisitPlace {
+        travel.draft?.preview(on: model.visitSelection, saved: model.visitRecord.visit) ?? model.visitRecord.visit
+    }
     private var shownVisit: VisitPlace {
-        let selected = travel.draft?.preview(on: model.visitSelection, saved: model.visitRecord.visit) ?? model.visitRecord.visit
-        return Self.stage(selected, caller: inCall ? call.agent : nil, mainBody: shownWardrobe.look.body, panel: panel)
+        Self.stage(chosenVisit, caller: inCall ? call.agent : nil, mainBody: shownWardrobe.look.body, panel: panel)
+    }
+
+    /// The main agent alone fills the screen in an office room: in a call with it, for its clothes and while it eats.
+    private var isCloseUp: Bool {
+        Self.isCloseUp(shownVisit, caller: facesCaller ? call.agent : nil, panel: panel, eats: eating != nil)
+    }
+    /// The office with everyone at their own desk is what the owner sees.
+    private var showsTeam: Bool { shownVisit.kind == .office && !isCloseUp }
+
+    static func isCloseUp(_ visit: VisitPlace, caller: String?, panel: Panel?, eats: Bool) -> Bool {
+        guard visit.kind == .office else { return false }
+        if caller == "heron" || eats { return true }
+        return panel == .dressUp || panel == .feed
     }
 
     static func stage(_ visit: VisitPlace, caller: String?, mainBody: String, panel: Panel?) -> VisitPlace {
@@ -200,6 +224,9 @@ struct LakeHome: View {
 
     private var bots: [Worker] { model.workers.filter { $0.id != "heron" && $0.saved } }
 
+    /// Who has a name over the head. In the office that is also a guest who only came for a team chat.
+    private var named: [Worker] { showsTeam ? model.workers.filter { $0.id != "heron" } : bots }
+
     var body: some View {
         lakeSheets
     }
@@ -228,6 +255,12 @@ struct LakeHome: View {
             .task(id: scenePhase) {
                 if scenePhase == .active { await followHour() }
             }
+            .task(id: followsOffice) {
+                while followsOffice, !Task.isCancelled {
+                    await model.refreshOffice()
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
             .onChange(of: call.isOn && animatesVisit, initial: true) { _, active in
                 if !active { VisitVoice.setVoiceAmplitude(0) }
             }
@@ -239,19 +272,24 @@ struct LakeHome: View {
             .onChange(of: shown) { sync() }
             .onChange(of: panel) { old, _ in closePanel(old) }
             .onChange(of: shownVisit) {
-                if !shownVisit.usesReality { snack = nil }
+                if !shownVisit.usesReality { (snack, eating) = (nil, nil) }
+                markMemory = MarkMemory()
                 sync()
             }
             .onChange(of: shownWardrobe) { sync() }
             .onChange(of: model.visitRecord.visit) { travel = TravelTrial() }
             .onChange(of: model.visitWardrobe) { triedWardrobe = nil }
             .onChange(of: model.visitFeedTick) {
+                // A treat given on the Mac is no reason to leave the others. Everyone sees the joy of it.
+                if showsTeam { return teamRoom.cheer("heron") }
                 if shownVisit.usesReality, let treat = VisitTreat(rawValue: model.visitRecord.favoriteTreat) {
                     snack = (model.visitFeedTick, treat)
                 }
             }
             .onChange(of: typing) { typingChanged() }
             .onChange(of: page) { pageChanged() }
+            .onChange(of: isCloseUp) { markMemory = MarkMemory() }
+            .onChange(of: hudEnd) { aim() }
     }
 
     private var lakeCallChanges: some View {
@@ -298,6 +336,7 @@ struct LakeHome: View {
         ZStack(alignment: .bottom) {
             warmupPanel
             lakeStage
+            officeStage
             visitStage
             lakeChrome
             flightOverlay
@@ -328,15 +367,53 @@ struct LakeHome: View {
         }
     }
 
+    private var visitWeather: String? { model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil) }
+
+    /// The office is on the screen, so who works and what they say to each other is asked for now and then.
+    private var followsOffice: Bool { scenePhase == .active && page == nil && showsTeam && model.status == .awake }
+
+    private var officeNow: OfficeNow {
+        var voices: [String: AgentVoiceState] = [:]
+        if call.isOn { voices[call.agent] = call.phase == .speaking ? .speaking : .listening }
+        return TeamRoom.now(workers: model.workers, office: model.office, mainName: model.mainName, look: look(of:),
+                            asking: Set(model.workers.map(\.id).filter { !model.needs(of: $0).isEmpty }),
+                            teams: model.teams ?? [], voices: voices, awake: model.status == .awake)
+    }
+
+    /// It stays while a call or a fitting covers it, so the way back takes no time. Nothing is drawn then.
+    @ViewBuilder private var officeStage: some View {
+        if chosenVisit.kind == .office {
+            MeasuredStage(scene: showsTeam ? idleStage : nil) { meter in
+                TeamRoomStage(now: officeNow, plan: TeamRoom.plan(model.officePlan, style: chosenVisit.id), night: isDark, still: still,
+                              away: model.status != .awake && model.status != .connecting, subject: focus ?? (facesCaller ? call.agent : nil),
+                              covered: !showsTeam || page != nil, weather: visitWeather, marks: visitMarks, handle: teamRoom, meter: meter,
+                              tapped: tapped, onProp: runOfficeProp)
+            }
+                .ignoresSafeArea()
+                .opacity(showsTeam ? 1 : 0)
+                .allowsHitTesting(showsTeam)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(chosenVisit.title)
+                .accessibilityHidden(!showsTeam)
+                .accessibilityActions {
+                    Button("New chat") { runOfficeProp(.newChat) }
+                    Button("Inbox") { runOfficeProp(.inbox) }
+                    Button("Schedules") { runOfficeProp(.schedules) }
+                }
+                .transition(.opacity)
+        }
+    }
+
     @ViewBuilder private var visitStage: some View {
-        if shownVisit.usesReality {
-            MeasuredStage(scene: idleStage) { meter in
-                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still, meter: meter,
+        if shownVisit.usesReality, !showsTeam {
+            MeasuredStage(scene: shownVisit.kind == .outdoor ? idleStage : nil) { meter in
+                RealityVisitStage(visit: shownVisit, wardrobe: shownWardrobe, night: isDark, still: still,
+                                  guests: guests, subject: focus, marks: visitMarks, meter: meter,
                                   typing: typing, sheet: panel != nil, call: inCall, feedTick: snack?.tick ?? 0, treat: snack?.treat,
-                                  weather: model.lakeWeather ?? (place.air == "rain" ? "rain" : place.air == "snow" ? "snow" : nil),
+                                  weather: visitWeather,
                                   speechLevel: { [live = call.isOn, animated = animatesVisit] in
                                       VisitSpeechPoll.amplitude(callIsOn: live, visitUsesReality: animated, level: visitSpeechLevel)
-                                  }, tapped: { tapped(nil) }, onProp: runOfficeProp)
+                                  }, tapped: { tapped(nil) }, tappedGuest: { tapped($0) }, onProp: runOfficeProp)
             }
                 .ignoresSafeArea()
                 .accessibilityElement(children: .ignore)
@@ -356,7 +433,8 @@ struct LakeHome: View {
             if panel == nil, !call.isConnecting, LakeKeyboard.showsMarks(typing: typing) {
                 marks
                 let floating = model.pages.floating
-                if !floating.isEmpty { sails(floating) }
+                // The boats stay on the lake.
+                if !floating.isEmpty, !shownVisit.usesReality { sails(floating) }
             } else if let circle { tags(circle) }
             bubble
             foot
@@ -364,6 +442,8 @@ struct LakeHome: View {
                 hud
                 if model.showsNotice { unrestrictedBanner }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { hudEnd = $0 }
+            .background(alignment: .top) { if shownVisit.usesReality { StatusBarShade() } }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
             VStack(spacing: 8) {
@@ -475,6 +555,7 @@ struct LakeHome: View {
         drafts = PhoneDrafts()
         foreign = nil
         (panel, said, fitting, triedWardrobe, savingOutfit, snack) = (nil, nil, nil, nil, nil, nil)
+        eating = nil
         travel = TravelTrial()
     }
 
@@ -575,6 +656,16 @@ struct LakeHome: View {
 
     private var boats: [LakeBoat] { model.pages.floating.map { LakeBoat(id: $0.id, isDone: $0.ticks.map { $0.done == $0.of } ?? false) } }
 
+    /// Who stands around the main agent on an outdoor floor: the same ones as on the lake. In the office everyone has a desk.
+    private var guests: [VisitGuest] {
+        guard shownVisit.kind == .outdoor else { return [] }
+        if let circle {
+            return circle.map { VisitGuest(id: $0.id, wardrobe: StageWardrobe(look: $0.look), isBusy: [.working, .thinking].contains($0.mood)) }
+        }
+        return Self.visibleBots(bots, here: world?.here ?? [], selected: focus).prefix(VisitCrowd.most)
+            .map { VisitGuest(id: $0.id, wardrobe: StageWardrobe(look: look(of: $0.id)), isBusy: model.status == .awake && $0.isBusy) }
+    }
+
     static func visibleBots(_ bots: [Worker], here: [String], selected: String?) -> [Worker] {
         let onLake = bots.filter { here.contains($0.id) }
         var order = bots.filter(\.isBusy) + onLake.filter { !$0.isBusy } + bots.filter { bot in !bot.isBusy && !onLake.contains(bot) }
@@ -643,6 +734,7 @@ struct LakeHome: View {
 
     /// Points the camera at whoever it is about, in the part of the screen that is free.
     private func aim() {
+        if size.height > 0 { teamRoom.cover(top: hudEnd, bottom: size.height - foothold.top) }
         guard let world, size.height > 0 else { return }
         // A panel that leaves only sky free shows who it is about itself. Framed there, they would stand above the horizon.
         let free = LakeKeyboard.free(foothold: foothold.top)
@@ -688,6 +780,12 @@ struct LakeHome: View {
     private func visit(_ id: String) {
         said = nil
         if !model.needs(of: id).isEmpty { return openAsk(id) }
+        // A guest can't be written to alone. It is here for its team chat.
+        if let guest = model.workers.first(where: { $0.id == id }), !guest.saved {
+            guard let session = guest.sessionId else { return }
+            if model.team(session) == nil { read(session) } else { panel = .team(session) }
+            return
+        }
         panel = .bot(id)
         world?.greet(id)
     }
@@ -728,9 +826,10 @@ struct LakeHome: View {
         let agent = done.job.agent
         panel = .caught(done)
         if agent == "heron" { world?.dive() } else { world?.celebrate(agent) }
+        if showsTeam { teamRoom.cheer(agent) }
         Task {
             // Heron is under water for a moment first.
-            if agent == "heron", !still { try? await Task.sleep(for: .seconds(1.4)) }
+            if agent == "heron", !still, !showsTeam { try? await Task.sleep(for: .seconds(1.4)) }
             Buzz.joy()
             UIAccessibility.post(notification: .announcement, argument: "\(model.name(of: agent)) finished \(done.job.title)")
             guard !still else { return }
@@ -911,15 +1010,6 @@ struct LakeHome: View {
         var id: String { bot.id }
     }
 
-    /// Lake spots come from the SceneKit camera. On a RealityKit visit those spots land on Heron's face, so the pills sit above the framed head instead.
-    private func markPoint(_ id: String, up: Float) -> CGPoint {
-        if shownVisit.usesReality {
-            let head = size.height * (panel == nil ? 0.18 : 0.13)
-            return CGPoint(x: size.width * (id == "heron" ? 0.50 : 0.28), y: head)
-        }
-        return world?.spot(id, up: up) ?? .zero
-    }
-
     private var animatedLake: LakeWorld? {
         scenePhase == .active && page == nil && !shownVisit.usesReality ? world : nil
     }
@@ -928,62 +1018,106 @@ struct LakeHome: View {
     private var marks: some View {
         LakePaced(world: animatedLake, still: still) {
             // The places are part of what is listed. SwiftUI doesn't work a row out again when only the world behind it moved.
-            let here = Set(world?.here ?? []), placed = bots.filter { here.contains($0.id) && (shownVisit.usesReality || world?.hasArrived($0.id) == true) }.map { Placed(bot: $0, at: markPoint($0.id, up: world?.crown($0.id) ?? 1.55)) }
-            if shownVisit.usesReality {
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 112)
-                    VisitPillFlow(spacing: 8) {
-                        Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }
-                        ForEach(placed) { one in mark(one.bot) }
-                    }
-                    .padding(.horizontal, 16)
-                    Spacer(minLength: 0)
+            let placed = named.compactMap { bot in head(bot.id).map { Placed(bot: bot, at: $0.crown) } }
+            let spots = markSpots(placed)
+            ZStack {
+                ForEach(placed) { one in
+                    if let at = spots[one.id] { mark(one.bot).position(at) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else {
-                let spots = markSpots(placed)
-                ZStack {
-                    ForEach(placed) { one in
-                        if let at = spots[one.id] { mark(one.bot).position(at) }
-                    }
-                    if let at = spots["heron"] {
-                        Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }.position(at)
-                    }
+                if let at = spots["heron"] {
+                    Group { if model.needs(of: "heron").isEmpty { mark(model.name(of: "heron"), "heron", nil) } else { waits(model.name(of: "heron"), "heron") } }.position(at)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showsTeam, said == nil, let speech = visitMarks.speech, let at = spots[speech.id], visitMarks.heads[speech.id]?.away == nil {
+                    smallTalk(speech.says, over: at)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
     }
 
+    /// Where somebody's head is on the screen now. Nil when they aren't there, or not yet.
+    private func head(_ id: String) -> VisitMarks.Head? {
+        if shownVisit.usesReality { return visitMarks.heads[id] }
+        guard let world, id == "heron" || world.here.contains(id), world.hasArrived(id) else { return nil }
+        let top = world.crown(id)
+        return .init(crown: world.spot(id, up: top), chin: world.spot(id, up: top * 0.55))
+    }
+
     /// Where each pill is drawn, after `LakeMarks` moved those that covered another pill or somebody's face.
     private func markSpots(_ placed: [Placed]) -> [String: CGPoint] {
-        guard let world else { return [:] }
         var wants: [LakeMarks.Want] = [], faces: [String: CGRect] = [:]
-        func face(_ id: String, top: Float) {
-            let crown = world.spot(id, up: top), chin = world.spot(id, up: top * 0.55), tall = max(0, chin.y - crown.y)
-            faces[id] = CGRect(x: crown.x - tall / 2, y: crown.y, width: tall, height: tall)
+        func want(_ id: String, _ head: VisitMarks.Head, _ pill: CGSize) {
+            // The top bar and the notice would hide it.
+            let lift: CGFloat = head.away == nil ? 16 : 0, wide = head.away == nil ? pill : CGSize(width: pill.width + Self.arrowWidth, height: pill.height)
+            wants.append(.init(id: id, at: CGPoint(x: head.crown.x, y: max(head.crown.y - lift, hudEnd + pill.height / 2 + 4)), size: wide))
+            guard head.away == nil else { return }
+            let tall = max(0, head.chin.y - head.crown.y)
+            faces[id] = CGRect(x: head.crown.x - tall / 2, y: head.crown.y, width: tall, height: tall)
         }
-        if world.hasArrived("heron") {
-            let at = world.spot("heron", up: world.crown("heron")), asks = !model.needs(of: "heron").isEmpty
-            wants.append(.init(id: "heron", at: CGPoint(x: at.x, y: at.y - 16), size: markSize(model.name(of: "heron"), asks: asks)))
-            face("heron", top: world.crown("heron"))
-        }
+        if let at = head("heron") { want("heron", at, markSize(model.name(of: "heron"), asks: !model.needs(of: "heron").isEmpty)) }
         // A question comes before plain names, so it is the one that keeps its place.
         for one in placed.sorted(by: { !model.needs(of: $0.id).isEmpty && model.needs(of: $1.id).isEmpty }) {
+            guard let at = head(one.id) else { continue }
             let asks = !model.needs(of: one.id).isEmpty
-            wants.append(.init(id: one.id, at: CGPoint(x: one.at.x, y: one.at.y - 16), size: markSize(asks ? one.bot.name : one.bot.isBusy ? one.bot.detail ?? "Working" : one.bot.name, asks: asks)))
-            face(one.id, top: world.crown(one.id))
+            want(one.id, at, markSize(asks || at.away != nil ? one.bot.name : one.bot.isBusy ? one.bot.detail ?? "Working" : one.bot.name, asks: asks))
         }
+        return settled(wants, faces: faces)
+    }
+
+    /// The same for the names of those who stand together in a room. On the lake they have room enough.
+    private func tagSpots(_ all: [LakeBot]) -> [String: CGPoint] {
+        var faces: [String: CGRect] = [:]
+        let wants = all.compactMap { bot -> LakeMarks.Want? in
+            guard let at = head(bot.id) else { return nil }
+            let name = team?.members.first { $0.character == bot.id }?.name ?? model.name(of: bot.id)
+            let text = markSize(name, asks: false), pill = CGSize(width: min(text.width, 130), height: text.height), tall = max(0, at.chin.y - at.crown.y)
+            faces[bot.id] = CGRect(x: at.crown.x - tall / 2, y: at.crown.y, width: tall, height: tall)
+            return .init(id: bot.id, at: CGPoint(x: at.crown.x, y: max(at.crown.y - 16, hudEnd + pill.height / 2 + 4)), size: pill)
+        }
+        return settled(wants, faces: faces)
+    }
+
+    private func settled(_ wants: [LakeMarks.Want], faces: [String: CGRect]) -> [String: CGPoint] {
+        var faces = faces
+        faces[Self.topBar] = CGRect(x: 0, y: 0, width: size.width, height: hudEnd)
         let moved = LakeMarks.settle(wants, faces: faces, width: size.width, last: markMemory.last)
         markMemory.last = moved
-        // A pill that just appeared starts where it belongs. One that is there glides.
-        let shown = Dictionary(uniqueKeysWithValues: moved.map { ($0.key, LakeMarks.glide(from: markMemory.shown[$0.key], to: $0.value, still: still)) })
+        // A pill that just appeared starts where it belongs. One that is there glides. A room draws its names only when somebody moved,
+        // so there they go at once.
+        let shown = Dictionary(uniqueKeysWithValues: moved.map { ($0.key, LakeMarks.glide(from: markMemory.shown[$0.key], to: $0.value, still: still || shownVisit.usesReality)) })
         markMemory.shown = shown
         return Dictionary(wants.map { ($0.id, CGPoint(x: $0.at.x + (shown[$0.id]?.width ?? 0), y: $0.at.y + (shown[$0.id]?.height ?? 0))) }, uniquingKeysWith: { first, _ in first })
     }
+
+    /// What one agent says to another. Nobody has to read it, so VoiceOver leaves it out.
+    private func smallTalk(_ words: String, over at: CGPoint) -> some View {
+        Above(at: CGPoint(x: min(max(at.x, 110), max(110, size.width - 110)), y: at.y - 20), below: hudEnd + 6) {
+            Text(words).font(.footnote).lineLimit(4).multilineTextAlignment(.leading)
+                .frame(maxWidth: 190).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Look.window.opacity(0.94), in: .rect(cornerRadius: 15))
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    /// The arrow in a name at the edge, which says where in the office they are.
+    private static let arrowWidth: CGFloat = 18
+    private func arrow(to id: String) -> String? {
+        guard showsTeam else { return nil }
+        return switch visitMarks.heads[id]?.away {
+        case .left: "arrow.left"
+        case .right: "arrow.right"
+        case .above: "arrow.up"
+        case .below: "arrow.down"
+        case nil: nil
+        }
+    }
+
+    /// Not the name of an agent: those have no space.
+    private static let topBar = "top bar"
 
     /// The drawn size of a pill, from its text, which grows no further than the pill does. `mark` and `waits` set the fonts and paddings this repeats.
     private func markSize(_ words: String, asks: Bool) -> CGSize {
@@ -1020,29 +1154,11 @@ struct LakeHome: View {
     /// Names above the bots that stand together. A tap says whom the next message is for.
     private func tags(_ all: [LakeBot]) -> some View {
         LakePaced(world: animatedLake, still: still) {
-            if shownVisit.usesReality {
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 112)
-                    VisitPillFlow(spacing: 8) {
-                        ForEach(all.filter { $0.id != said?.by }) { bot in
-                            let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id)
-                            Button { tapped(bot.id) } label: {
-                                Text(name).font(.footnote.weight(.semibold)).lineLimit(1)
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .foregroundStyle(called == name ? Look.onAccent : Look.ink).background(called == name ? Look.accent : Look.window, in: .capsule)
-                                    .frame(minHeight: 44).contentShape(.rect)
-                            }
-                            .accessibilityHint(team == nil ? "Sends \(name) home" : "Your next message is for \(name)")
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else {
-                ZStack {
-                    ForEach(all.filter { $0.id != said?.by }) { bot in
-                        let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id), at = markPoint(bot.id, up: 1.72)
+            let spots = shownVisit.usesReality ? tagSpots(all) : [:]
+            ZStack {
+                ForEach(all.filter { $0.id != said?.by }) { bot in
+                    let member = team?.members.first { $0.character == bot.id }, name = member?.name ?? model.name(of: bot.id)
+                    if let at = shownVisit.usesReality ? spots[bot.id] : world?.spot(bot.id, up: 1.72) {
                         Button { tapped(bot.id) } label: {
                             Text(name).font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 110).fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -1050,11 +1166,11 @@ struct LakeHome: View {
                                 .frame(minHeight: 44).contentShape(.rect)
                         }
                         .accessibilityHint(team == nil ? "Sends \(name) home" : "Your next message is for \(name)")
-                        .position(x: min(max(at.x, 56), max(56, size.width - 56)), y: at.y - 14)
+                        .position(x: min(max(at.x, 56), max(56, size.width - 56)), y: shownVisit.usesReality ? at.y : at.y - 14)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
@@ -1067,7 +1183,11 @@ struct LakeHome: View {
 
     private func mark(_ name: String, _ id: String, _ work: String?) -> some View {
         Button { tapped(id) } label: {
-            Text(work ?? name)
+            HStack(spacing: 4) {
+                if let arrow = arrow(to: id) { Image(systemName: arrow).imageScale(.small).foregroundStyle(Look.ink2) }
+                // Out of sight, the name says more than the work.
+                Text(arrow(to: id) == nil ? work ?? name : name)
+            }
                 .font(.footnote.weight(.semibold)).lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 10).padding(.vertical, 7)
@@ -1079,7 +1199,11 @@ struct LakeHome: View {
 
     private func waits(_ name: String, _ id: String) -> some View {
         Button { openAsk(id) } label: {
-            Label(name, systemImage: "exclamationmark").font(.subheadline.weight(.bold))
+            HStack(spacing: 4) {
+                if let arrow = arrow(to: id) { Image(systemName: arrow).imageScale(.small) }
+                Label(name, systemImage: "exclamationmark")
+            }
+                .font(.subheadline.weight(.bold))
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .foregroundStyle(Color(hex: 0x2B1F00)).background(Color(hex: 0xEDB92B), in: .capsule)
                 .frame(minHeight: 44).contentShape(.rect)
@@ -1093,8 +1217,9 @@ struct LakeHome: View {
     private var bubble: some View {
         if let said {
             LakePaced(world: animatedLake, still: still) {
-                let at = world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
-                Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: at.y), below: 114) {
+                let at = shownVisit.usesReality ? visitMarks.heads[said.by].map { CGPoint(x: $0.crown.x, y: $0.crown.y - 8) } ?? CGPoint(x: size.width / 2, y: size.height * 0.35)
+                    : world?.spot(said.by, up: said.by == "heron" ? 2.05 : 1.75) ?? .zero
+                Above(at: CGPoint(x: min(max(at.x, 140), max(140, size.width - 140)), y: at.y), below: max(114, hudEnd + 6)) {
                     Button {
                         if said.text == Self.ready, let made = model.pages.arrived { return openPages(made.id) }
                         if let team, model.teamSaid?.session == team.id, model.teamSaid?.text == said.text { return read(team.id) }
@@ -1228,7 +1353,7 @@ struct LakeHome: View {
                 quest("Add someone", "Make a new bot") { panel = .newBot }
                 quest("Import past AI sessions", "Continue work from other tools") { page = .sessions }
                 if model.teams != nil, !bots.isEmpty { quest("Bring bots together", "Two to four on one job") { panel = .gather } }
-                if bots.count > LakeWorld.most { quest("Everyone", "\(bots.count + 1) agents") { panel = .everyone } }
+                if bots.count > mostHere { quest("Everyone", "\(bots.count + 1) agents") { panel = .everyone } }
             }
             .padding(.horizontal, 14).padding(.bottom, 8)
         }
@@ -1261,6 +1386,15 @@ struct LakeHome: View {
             Button("Cancel", role: .cancel) {}
         } message: { task in
             Text("“\(task.title)”\n\nThese may not be your words. \(model.mainName) treats them as coming from outside and asks before it changes or sends anything.")
+        }
+    }
+
+    /// How many agents beside the main one the place has room for. The others are in the list of everyone.
+    private var mostHere: Int {
+        switch shownVisit.kind {
+        case .lake: LakeWorld.most
+        case .office: OfficeStage.most - 1
+        case .outdoor: VisitCrowd.most
         }
     }
 
@@ -1357,10 +1491,17 @@ struct LakeHome: View {
             keepOutfit(next)
         case .feed(let treat):
             guard panel == .feed else { return }
+            let meal = UUID()
+            if shownVisit.kind == .office { eating = meal }
             panel = nil
             Task { [selection = model.visitSelection] in
                 guard selection == model.visitSelection else { return }
                 if await model.feedHeron(treat) { Buzz.joy() }
+            }
+            Task {
+                // As long as the treat takes. Then the camera is back with everyone.
+                try? await Task.sleep(for: .seconds(7))
+                if eating == meal { (eating, snack) = (nil, nil) }
             }
         case .callOn(let name): called = name
         case .gather(let who): picked = who
@@ -1448,39 +1589,14 @@ private extension View {
     }
 }
 
-/// Wraps visit-stage pills onto the next line so none are clipped at the screen edge.
-private struct VisitPillFlow: Layout {
-    var spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 320
-        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width {
-                x = 0
-                y += row + spacing
-                row = 0
-            }
-            x += size.width + spacing
-            row = max(row, size.height)
-        }
-        return CGSize(width: width, height: y + row)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += row + spacing
-                row = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            row = max(row, size.height)
-        }
+/// The clock and the battery are dark by day and light at night, whatever wall is behind them. A soft haze of the bar's own colour keeps them readable.
+private struct StatusBarShade: View {
+    var body: some View {
+        LinearGradient(stops: [.init(color: Look.window.opacity(0.62), location: 0), .init(color: Look.window.opacity(0.62), location: 0.55),
+                               .init(color: Look.window.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea(edges: .top)
+            .frame(height: 24)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

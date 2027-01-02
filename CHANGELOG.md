@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- On iPhone, the [Mobile Office](docs/features/phone.md) is your team's office, as on the Mac: every agent has a desk of its own, works there when it has a job, comes to the gold mat when it waits for you, and takes a break when it is free. It has the furniture you arranged on the Mac. Move the room with a finger and pinch to come closer. A name with an arrow at the edge leads to whoever is out of sight.
+- On Mac, choosing a Mobile Office room keeps the whole team in the [office](docs/features/office.md), at their desks, in that room's style. Before, only the main agent was there.
+- On iPhone and Mac, up to four of your other agents stand beside your main one on the outdoor floors. Their names stay clear of the "Unrestricted mode" notice, and a tap on one opens what you can do with it. The clock and the battery stay readable in front of dark walls.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

@@ -54,6 +54,10 @@ yellow or a plum in their place.
 
 ## Travel and treats
 
+A Mobile Office room is this office in another style. Everyone keeps their desk, and furniture you arranged yourself
+stays. The iPhone shows the same office: both apps draw it with `shared/HeronVisit/Sources/HeronVisit/Office/`. If you change the
+room after a trip, the trip's style becomes the office's own. On an outdoor floor up to four other agents stand around the main one.
+
 The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a treat
 on either device updates both. A new treat animates once in the same room. Opening
 the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.

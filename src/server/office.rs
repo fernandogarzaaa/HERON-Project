@@ -309,7 +309,7 @@ pub(super) async fn finished(State(st): super::S) -> super::ApiResult {
 }
 
 /// The room as the owner arranged it. What a plan leaves out comes from its style.
-async fn get_room(State(st): super::S) -> super::ApiResult {
+pub(super) async fn get_room(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"plan": plans::load(&st.app.store)})))
 }
 

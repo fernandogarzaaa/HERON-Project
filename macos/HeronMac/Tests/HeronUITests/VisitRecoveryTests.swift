@@ -136,8 +136,13 @@ final class VisitRecoveryTests: XCTestCase {
         let watch = Task { await office.watch() }
         defer { watch.cancel() }
         await fulfillment(of: [loaded], timeout: 5)
-        XCTAssertEqual(office.visibleVisit, loft)
-        office.room.edit()
+        // A Mobile Office room is the team's own office in that style, so the page stays the office.
+        XCTAssertNil(office.visibleVisit)
+        XCTAssertEqual(office.visit.record.visit, loft)
+        await office.room.load()
+        XCTAssertEqual(office.plan?.style, "loft")
+        office.edit()
+        XCTAssertEqual(office.room.plan?.style, "loft")
         XCTAssertTrue(office.room.isEditing)
         XCTAssertNil(office.visibleVisit)
         office.room.style("cabin")
