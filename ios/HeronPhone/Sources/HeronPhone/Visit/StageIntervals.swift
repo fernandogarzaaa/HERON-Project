@@ -19,8 +19,8 @@ enum TimedStage: String, CaseIterable, Codable, Sendable {
     var source: String {
         switch self {
         case .practice: "SceneKit render callbacks for studio partners"
-        case .office, .outdoors: "RealityKit postprocessing callbacks"
-        case .lake: "Metal presentation timestamps"
+        case .outdoors: "RealityKit postprocessing callbacks"
+        case .office, .lake: "Metal presentation timestamps"
         }
     }
 }

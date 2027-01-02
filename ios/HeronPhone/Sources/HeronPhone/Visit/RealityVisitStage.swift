@@ -2,17 +2,49 @@
 import Combine
 import HeronAvatar
 import HeronPlaces
+import Observation
 import RealityKit
 import simd
 import SwiftUI
 import UIKit
 
-/// The RealityKit stage for Mobile Office rooms and outdoor floors. The lake keeps its SceneKit world.
+/// Where the heads of everyone in a visit are on the screen, for the names above them. It changes only while somebody or the camera moves.
+@MainActor @Observable
+final class VisitMarks {
+    struct Head: Equatable {
+        var crown: CGPoint, chin: CGPoint
+        /// Out of sight. The name then is at the edge, where the way to them begins.
+        var away: OfficeStage.Head.Side? = nil
+    }
+    private(set) var heads: [String: Head] = [:]
+    /// What one agent says to another in the office right now.
+    private(set) var speech: (id: String, says: String)?
+
+    func hear(_ next: (id: String, says: String)?) {
+        if next?.id != speech?.id || next?.says != speech?.says { speech = next }
+    }
+
+    func show(_ next: [String: Head]) {
+        let moved = next.count != heads.count || next.contains { id, head in
+            guard let old = heads[id] else { return true }
+            return old.away != head.away || abs(old.crown.x - head.crown.x) > 0.5 || abs(old.crown.y - head.crown.y) > 0.5
+        }
+        if moved { heads = next }
+    }
+}
+
+/// The RealityKit stage for outdoor floors, and for the main agent seen close up in a Mobile Office room. The lake keeps its
+/// SceneKit world, and the office with everyone in it is `TeamRoomStage`.
 struct RealityVisitStage: UIViewRepresentable {
     let visit: VisitPlace
     let wardrobe: StageWardrobe
     let night: Bool
     let still: Bool
+    /// The other agents, who stand around the main one.
+    var guests: [VisitGuest] = []
+    /// Whom the panel is about. Nil is nobody, or all of them.
+    var subject: String? = nil
+    var marks: VisitMarks? = nil
     var meter: StageIntervals? = nil
     var typing = false
     var sheet = false
@@ -23,6 +55,7 @@ struct RealityVisitStage: UIViewRepresentable {
     var weather: String? = nil
     var speechLevel: () -> Float = { 0 }
     var tapped: () -> Void = {}
+    var tappedGuest: (String) -> Void = { _ in }
     var onProp: (OfficePropAction) -> Void = { _ in }
 
     func makeUIView(context: Context) -> RealityVisitCanvas {
@@ -33,6 +66,11 @@ struct RealityVisitStage: UIViewRepresentable {
         canvas.onProp = onProp
         canvas.speechLevel = speechLevel
         canvas.inCall = call
+        canvas.subject = subject
+        canvas.marks = marks
+        canvas.tappedGuest = tappedGuest
+        canvas.seat(guests)
+        canvas.snapCamera()
         return canvas
     }
 
@@ -42,6 +80,10 @@ struct RealityVisitStage: UIViewRepresentable {
         view.measure(with: meter)
         view.show(visit: visit, wardrobe: wardrobe, night: night, still: still, typing: typing, sheet: sheet, weather: weather)
         view.inCall = call
+        view.subject = subject
+        view.marks = marks
+        view.tappedGuest = tappedGuest
+        view.seat(guests)
         view.serve(treat: treat, tick: feedTick)
         view.tapped = tapped
     }
@@ -71,7 +113,14 @@ final class RealityVisitCanvas: UIView {
     private var aim = SIMD3<Float>(0.12, 0.74, 1.40)
     private var closeUp = false
     /// A full-screen call. The shot changes with it; under Reduce Motion at once.
-    var inCall = false
+    var inCall = false { didSet { mates.isHidden = inCall } }
+    /// Whom the panel is about.
+    var subject: String?
+    var marks: VisitMarks?
+    var tappedGuest: (String) -> Void = { _ in }
+
+    private let mates = VisitMates()
+    private var top: Float = 1.3
     private var motes: [ModelEntity] = []
     private var fedTick = 0
     private var props = VisitProps()
@@ -126,6 +175,7 @@ final class RealityVisitCanvas: UIView {
         (self.visit, self.wardrobe, self.night, self.still, self.typing, self.sheet) = (visit, wardrobe, night, still, typing, sheet)
         acting.typing = typing
         acting.reduceMotion(still)
+        mates.reduceMotion(still)
         if sceneChanged {
             rebuild()
         } else if dressed {
@@ -157,6 +207,32 @@ final class RealityVisitCanvas: UIView {
         acting.lookCurious()
     }
 
+    func seat(_ next: [VisitGuest]) { mates.seat(next) }
+
+    private var shot: VisitShot {
+        guard !mates.guests.isEmpty, !inCall else { return .alone }
+        guard sheet, let subject else { return .everyone }
+        return mates.spot(of: subject).map { .guest($0) } ?? .alone
+    }
+
+    private func target() -> (eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) {
+        VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall, crowd: shot)
+    }
+
+    private func reportHeads() {
+        guard let marks, bounds.width > 0 else { return }
+        var heads: [String: VisitMarks.Head] = [:]
+        func add(_ id: String, _ figure: Entity, _ top: Float) {
+            // Breath and hops leave the name where it is.
+            let feet = SIMD3(figure.position.x, 0, figure.position.z)
+            guard let crown = view.project(feet + SIMD3(0, top, 0)), let chin = view.project(feet + SIMD3(0, top * 0.55, 0)) else { return }
+            heads[id] = .init(crown: crown, chin: chin)
+        }
+        add("heron", figure, top)
+        for (id, mate) in mates.all { add(id, mate.figure, mate.top) }
+        marks.show(heads)
+    }
+
     private func replaceFigure() {
         let previous = figure
         figure = acting.makeFigure(wardrobe)
@@ -165,6 +241,7 @@ final class RealityVisitCanvas: UIView {
             previous.removeFromParent()
         }
         root.addChild(figure)
+        top = VisitMates.height(of: figure)
         acting.place(figure, in: visit)
         acting.typing = typing
         acting.reduceMotion(still)
@@ -194,6 +271,7 @@ final class RealityVisitCanvas: UIView {
         }
         props = VisitProps(in: root)
         replaceFigure()
+        mates.move(to: root, kind: visit.kind, still: still)
         camera = PerspectiveCamera()
         root.addChild(camera)
         addMotes()
@@ -202,8 +280,9 @@ final class RealityVisitCanvas: UIView {
 
     func tick(_ deltaTime: Float) {
         let dt = props.advance(deltaTime, still: still)
+        mates.tick(dt)
         acting.tick(dt: dt, voice: speechLevel())
-        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall)
+        let target = target()
         let k = min(1, dt * 4.2)
         let nextEye = still ? target.eye : eye + (target.eye - eye) * k
         let nextAim = still ? target.aim : aim + (target.aim - aim) * k
@@ -212,8 +291,10 @@ final class RealityVisitCanvas: UIView {
             camera.look(at: aim, from: eye, relativeTo: nil)
         }
         if let lens = camera as? PerspectiveCamera, lens.camera.fieldOfViewInDegrees != target.fov {
-            lens.camera.fieldOfViewInDegrees = target.fov
+            let lensNow = lens.camera.fieldOfViewInDegrees, step = (target.fov - lensNow) * k
+            lens.camera.fieldOfViewInDegrees = still || abs(target.fov - lensNow) < 0.02 ? target.fov : lensNow + step
         }
+        reportHeads()
         let rain = air.particles == .rain
         if !still {
             for (i, mote) in motes.enumerated() {
@@ -228,8 +309,8 @@ final class RealityVisitCanvas: UIView {
         }
     }
 
-    private func snapCamera() {
-        let target = VisitLighting.camera(visit: visit, typing: typing, sheet: sheet, closeUp: closeUp, call: inCall)
+    func snapCamera() {
+        let target = target()
         (eye, aim) = (target.eye, target.aim)
         camera.look(at: aim, from: eye, relativeTo: nil)
         if let lens = camera as? PerspectiveCamera { lens.camera.fieldOfViewInDegrees = target.fov }
@@ -255,11 +336,17 @@ final class RealityVisitCanvas: UIView {
         let nx = Float(point.x / max(view.bounds.width, 1) * 2 - 1)
         let ny = Float(1 - point.y / max(view.bounds.height, 1) * 2)
         acting.lookToward(SIMD2(nx, ny))
+        let hit = view.entity(at: point)
+        if let guest = mates.who(hit) {
+            closeUp = false
+            tappedGuest(guest)
+            return
+        }
         if visit.kind == .office, let action = RealityOffice.propAction(in: view.scene, along: view.ray(through: point)) {
             onProp(action)
             return
         }
-        if acting.isFigure(view.entity(at: point)) {
+        if acting.isFigure(hit) {
             closeUp.toggle()
             if !still { acting.celebrate() }
         } else {

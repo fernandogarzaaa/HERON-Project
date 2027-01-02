@@ -4,7 +4,7 @@ import SceneKit
 import simd
 import HeronAvatar
 import HeronCore
-import HeronVisit
+@testable import HeronVisit
 @testable import HeronUI
 
 /// The Office page: what it reads from the core, where it puts each agent, and saving a look.

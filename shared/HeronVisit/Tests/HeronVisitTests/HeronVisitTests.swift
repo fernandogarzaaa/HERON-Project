@@ -143,6 +143,55 @@ final class HeronVisitTests: XCTestCase {
         return 0.5 - simd_dot(to, up) / simd_dot(to, forward) / (2 * tan(shot.fov * .pi / 360))
     }
 
+    func testFiveAgentsAreSeenSideBySideBelowTheNotice() throws {
+        // An iPhone 17: the notice of unrestricted mode ends a quarter down, the cards begin at three quarters.
+        let aspect: Float = 393 / 852
+        func across(_ point: SIMD3<Float>, in shot: CameraPreset) -> Float {
+            let forward = simd_normalize(shot.aim - shot.eye), to = point - shot.eye
+            let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
+            return 0.5 + simd_dot(to, right) / simd_dot(to, forward) / (2 * tan(shot.fov * .pi / 360) * aspect)
+        }
+        // In the office everyone has a desk instead.
+        XCTAssertTrue(VisitCrowd.spots(.office).isEmpty)
+        for (visit, stand) in [(VisitPlace(kind: .outdoor, id: "deck"), SIMD3<Float>(0, 0, 0.35))] {
+            let all = [stand] + VisitCrowd.spots(visit.kind).map(\.at)
+            XCTAssertEqual(all.count, VisitCrowd.most + 1)
+            let shot = SceneLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false, crowd: .everyone)
+            let heads = all.map { SIMD2(across($0 + SIMD3(0, 1.05, 0), in: shot), down($0 + SIMD3(0, 1.05, 0), in: shot)) }
+            for (i, at) in all.enumerated() {
+                XCTAssertGreaterThan(down(at + SIMD3(0, 1.3, 0), in: shot), 0.28, visit.id)
+                XCTAssertLessThan(down(at, in: shot), 0.72, visit.id)
+                XCTAssertGreaterThan(across(at - SIMD3(0.4, -0.6, 0), in: shot), 0, visit.id)
+                XCTAssertLessThan(across(at + SIMD3(0.4, 0.6, 0), in: shot), 1, visit.id)
+                for j in 0..<i {
+                    let apart = (heads[i] - heads[j]) * SIMD2(393, 852)
+                    XCTAssertGreaterThan(simd_length(apart), 52, "\(visit.id) \(i) \(j)")
+                }
+            }
+            // Above a sheet everyone is in the upper half, and so is the one the sheet is about.
+            let sheet = SceneLighting.camera(visit: visit, typing: false, sheet: true, closeUp: false, crowd: .everyone)
+            for at in all { XCTAssertLessThan(down(at + SIMD3(0, 0.7, 0), in: sheet), 0.45, visit.id) }
+            for spot in VisitCrowd.spots(visit.kind) {
+                let one = SceneLighting.camera(visit: visit, typing: false, sheet: true, closeUp: false, crowd: .guest(spot))
+                XCTAssertEqual(across(spot.at + SIMD3(0, 1, 0), in: one), 0.5, accuracy: 0.1, visit.id)
+                XCTAssertGreaterThan(down(spot.at + SIMD3(0, 1.3, 0), in: one), 0.1, visit.id)
+                XCTAssertLessThan(down(spot.at + SIMD3(0, 0.9, 0), in: one), 0.45, visit.id)
+            }
+            // A call is about the one who talks.
+            XCTAssertEqual(SceneLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false, call: true, crowd: .everyone),
+                           SceneLighting.camera(visit: visit, typing: false, sheet: false, closeUp: false, call: true))
+        }
+    }
+
+    func testWhoeverStandsOnAFloorKeepsTheSpot() {
+        let first = VisitCrowd.seats(["a", "b", "c"], kept: [:])
+        XCTAssertEqual(first, ["a": 0, "b": 1, "c": 2])
+        let next = VisitCrowd.seats(["d", "c", "b"], kept: first)
+        XCTAssertEqual(next, ["d": 0, "b": 1, "c": 2])
+        XCTAssertEqual(VisitCrowd.seats(["a", "b", "c", "d", "e"], kept: [:]).count, VisitCrowd.most)
+        XCTAssertTrue(VisitCrowd.seats([], kept: next).isEmpty)
+    }
+
     func testTheFaceStaysAboveTheKeyboardAndTheCallCard() {
         // Where the figure stands, and how high its eyes and the tip of its crest are there.
         let stages: [(VisitPlace, SIMD3<Float>, Float, Float)] = [

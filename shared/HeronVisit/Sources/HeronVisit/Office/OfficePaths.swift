@@ -6,7 +6,7 @@ func v2(_ x: Float, _ y: Float) -> SIMD2<Float> { SIMD2<Float>(x, y) }
 func v3(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { SIMD3<Float>(x, y, z) }
 
 /// Where an agent can be: at a desk, at the table, on the mat or somewhere to rest.
-struct OfficeSpot: Equatable {
+public struct OfficeSpot: Equatable {
     var at: SIMD2<Float>
     var yaw: Float
     var sits = false

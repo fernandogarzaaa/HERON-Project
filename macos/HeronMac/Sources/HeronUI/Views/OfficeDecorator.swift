@@ -6,6 +6,8 @@ import HeronCore
 /// the words of the browser's panel (assets/office/decorate.js), so change both together.
 struct OfficeDecorator: View {
     let room: OfficeRoomStore
+    /// Closes the panel. nil only stops the changing.
+    var done: (() -> Void)? = nil
     @State private var words = ""
     @State private var page = Page.style
     @Environment(\.heronTheme) private var theme
@@ -40,7 +42,7 @@ struct OfficeDecorator: View {
                 HStack {
                     Text("Your office").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Done") { room.finish() }.buttonStyle(HButtonStyle(.secondary))
+                    Button("Done") { if let done { done() } else { room.finish() } }.buttonStyle(HButtonStyle(.secondary))
                 }
                 describing
                 HStack(spacing: Spacing.s2) {

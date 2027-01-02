@@ -3,6 +3,9 @@ import SceneKit
 import HeronAvatar
 import HeronCore
 import HeronPlaces
+import HeronVisit
+
+private func v3(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { SIMD3<Float>(x, y, z) }
 
 /// The office on the page. Drag to look round, scroll or pinch to come closer, click an agent to choose it.
 struct OfficeSceneView: NSViewRepresentable {
@@ -15,6 +18,8 @@ struct OfficeSceneView: NSViewRepresentable {
     /// Set while the owner changes the room: then a click chooses a piece of furniture, and a drag moves it.
     var hands: OfficeHands?
     var weather: String? = nil
+    /// Rises with every treat for the main agent.
+    var feedTick = 0
     let onPick: (String?) -> Void
     var onProp: (OfficePropAction) -> Void = { _ in }
     @Environment(\.heronTheme) private var theme
@@ -23,6 +28,7 @@ struct OfficeSceneView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> OfficeCanvas {
         let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, plan: plan, drawsAtOnce: snapshotMode)
+        view.fedTick = feedTick
         apply(to: view)
         return view
     }
@@ -37,6 +43,7 @@ struct OfficeSceneView: NSViewRepresentable {
         view.weather = weather
         view.arrange(plan, hands: hands)
         view.show(now, picked: picked, cardWidth: cardWidth, theme: theme, still: reduceMotion)
+        view.feed(feedTick)
     }
 }
 
@@ -60,6 +67,7 @@ final class OfficeCanvas: NSView {
     var onPick: (String?) -> Void = { _ in }
     var onProp: (OfficePropAction) -> Void = { _ in }
     var weather: String?
+    var fedTick = 0
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
     private let bubble = OfficeBubbleView()
@@ -118,6 +126,12 @@ final class OfficeCanvas: NSView {
             self.cardWidth = cardWidth
             stage.select(picked, card: bounds.width > 0 ? cardWidth / bounds.width : 0)
         }
+    }
+
+    func feed(_ tick: Int) {
+        guard tick > fedTick else { return }
+        fedTick = tick
+        stage.cheer("heron")
     }
 
     func arrange(_ plan: OfficePlan?, hands: OfficeHands?) {
