@@ -612,6 +612,8 @@ def main():
     parser.add_argument("--only", default="", help="steps to walk, with commas between; setup always runs")
     parser.add_argument("--known", type=pathlib.Path, help="faults this version is known to have, one a line: finding them all is the good end")
     args = parser.parse_args()
+    if args.before and args.unsigned:
+        parser.error("an update needs the signed file. macOS keeps what a signed Heron stored in the Keychain from an unsigned one, so Heron waits for a password no owner would be asked for. Try the signed draft release.")
     if os.environ.get("CI") != "true" or sys.platform != "darwin" or DATA.exists() or APP.exists():
         sys.exit("This takes over Heron's place on the Mac. It runs only on a throwaway Mac (CI=true) without Heron.")
     args.out.mkdir(parents=True, exist_ok=True)
