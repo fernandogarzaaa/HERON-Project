@@ -8,6 +8,7 @@ import SceneKit
 import SwiftUI
 import XCTest
 @testable import HeronUI
+@testable import HeronVisit
 
 /// Measures how smoothly the Mac's moving scenes run. Nothing here passes or fails on speed: it prints `FRAMES` lines to
 /// compare two versions by. Only with `HERON_FRAME_TIMES=1`, and in a release build for numbers worth anything:
