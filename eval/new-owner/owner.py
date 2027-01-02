@@ -427,8 +427,12 @@ def always_allow(o):
 
 def agents(o):
     o.go("Agents")
+    # Since 0.4.4 a window opens for it, and its button names the agent.
+    if o.press("Add an agent", "AXButton", seconds=2, needed=False):
+        o.press("Start empty", "AXButton")
+        o.picture("new agent")
     o.fill("New agent name", "Mango")
-    o.press("Add agent", "AXButton")
+    o.press("Add Mango", "AXButton", seconds=2, needed=False) or o.press("Add agent", "AXButton")
     time.sleep(2)
     made = o.has("Mango")
     o.check(bool(made), "An agent can be made", "No agent is made", "", o.picture("agent made"))
@@ -528,7 +532,8 @@ def talk(o):
 
 def login_item(o):
     o.settings("General")
-    if not o.press("Launch Heron at login", seconds=4, needed=False):
+    # Its name since 0.4.4 comes second.
+    if not any(o.press(name, seconds=3, needed=False) for name in ("Launch Heron at login", "Keep schedules running after I quit")):
         raise Stuck("there is no “Launch Heron at login”")
     time.sleep(3)
     o.picture("login item on")
@@ -613,7 +618,7 @@ def main():
     o = Owner(args.out.resolve())
     o.unsigned = args.unsigned
     only = set(args.only.split(",")) - {""}
-    walk, broken = [s for s in WALK if not only or s.__name__ in only or s in (first_open, first_run, first_job, crashes)], False
+    walk, broken, stuck = [s for s in WALK if not only or s.__name__ in only or s in (first_open, first_run, first_job, crashes)], False, []
 
     def take(step, *more):
         nonlocal broken
@@ -628,6 +633,7 @@ def main():
                 pass
             if not isinstance(problem, Stuck):
                 traceback.print_exc()
+            stuck.append(o.step)
             o.note("not tried", f"The rest of “{o.step}”", str(problem)[:300], shot)
             if step in (install, first_open, first_run):
                 broken = True
@@ -660,8 +666,10 @@ def main():
     if args.known and not broken:
         known, found = set(args.known.read_text().splitlines()) - {""}, {r["what"] for r in faults}
         print("\n".join([f"MISSED: {k}" for k in sorted(known - found)] + [f"NEW: {n}" for n in sorted(found - known)]) or f"All {len(known)} known faults were found again, and no other.")
-        sys.exit(1 if known != found else 0)
-    sys.exit(2 if broken else 1 if faults else 0)
+        sys.exit(2 if stuck else 1 if known != found else 0)
+    if stuck:
+        print(f"Not finished: {', '.join(stuck)}. A screen may have changed: the try-out must follow it before this counts as tried.")
+    sys.exit(2 if broken or stuck else 1 if faults else 0)
 
 
 if __name__ == "__main__":
