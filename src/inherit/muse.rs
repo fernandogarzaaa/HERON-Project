@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Sessions listed in `session-index.db`. The transcript itself stays in `session.jsonl`.
-pub fn sessions_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
+pub fn sessions_db(path: &Path, since: i64, limited: &mut super::registry::Limited) -> Result<Vec<SessionFile>> {
     let db = open(path)?;
     if !sqlite::has_table(&db, "sessions") {
         return Ok(vec![]);
@@ -44,12 +44,12 @@ pub fn sessions_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<Se
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            *limited = true;
+            limited.mark(super::registry::UNREADABLE);
             continue;
         };
         for entry in entries.flatten() {
             if left == 0 {
-                *limited = true;
+                limited.mark(super::registry::SCAN_LIMIT);
                 return Ok(out);
             }
             left -= 1;
@@ -61,7 +61,7 @@ pub fn sessions_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<Se
                 if depth < super::guard::MAX_DEPTH {
                     stack.push((entry.path(), depth + 1));
                 } else {
-                    *limited = true;
+                    limited.mark(super::registry::SCAN_LIMIT);
                 }
             } else if kind.is_file() && entry.file_name() == "session.jsonl" {
                 let Some(id) = dir.file_name().and_then(|n| n.to_str()) else { continue };

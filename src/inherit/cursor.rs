@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::path::Path;
 
-pub fn sessions(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
+pub fn sessions(path: &Path, since: i64, limited: &mut super::registry::Limited) -> Result<Vec<SessionFile>> {
     if path.file_name().is_some_and(|n| n == "conversation-search.db") {
         return search_db(path, since, limited);
     }
@@ -22,7 +22,7 @@ pub fn sessions(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<Sessi
     Ok(vec![])
 }
 
-fn ide_tree(root: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
+fn ide_tree(root: &Path, since: i64, limited: &mut super::registry::Limited) -> Result<Vec<SessionFile>> {
     let mut out = vec![];
     let global = root.join("globalStorage").join("state.vscdb");
     if super::guard::regular_file(&global) {
@@ -32,7 +32,7 @@ fn ide_tree(root: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFi
     if super::guard::regular_file(&search) {
         match search_db(&search, since, limited) {
             Ok(files) => out.extend(files),
-            Err(_) => *limited = true,
+            Err(_) => limited.mark(super::registry::UNREADABLE),
         }
     }
     let workspaces = root.join("workspaceStorage");
@@ -40,7 +40,7 @@ fn ide_tree(root: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFi
         let mut left = super::MAX_ENTRIES;
         for entry in entries.flatten() {
             if left == 0 {
-                *limited = true;
+                limited.mark(super::registry::SCAN_LIMIT);
                 break;
             }
             left -= 1;
@@ -67,7 +67,7 @@ fn conversation_key(db: &rusqlite::Connection) -> Result<&'static str> {
         .ok_or_else(|| anyhow::anyhow!("missing conversation id"))
 }
 
-fn search_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
+fn search_db(path: &Path, since: i64, limited: &mut super::registry::Limited) -> Result<Vec<SessionFile>> {
     let db = sqlite::open(path)?;
     if !super::sqlite::has_table(&db, "conversations") {
         return Ok(vec![]);
@@ -78,7 +78,7 @@ fn search_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionF
         .filter(|name| shape.column_index(name).is_ok())
         .map(|name| format!("nullif({name}, '')")).collect();
     if fields.is_empty() && since > 0 {
-        *limited |= db.query_row("SELECT EXISTS(SELECT 1 FROM conversations)", [], |row| row.get::<_, bool>(0))?;
+        limited.mark_if(db.query_row("SELECT EXISTS(SELECT 1 FROM conversations)", [], |row| row.get::<_, bool>(0))?, super::registry::NO_TIME);
         return Ok(vec![]);
     }
     let activity = if fields.is_empty() { "NULL".into() } else { format!("coalesce({}, NULL)", fields.join(", ")) };
@@ -91,7 +91,7 @@ fn search_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionF
     let mut found = rows.query([most])?;
     while let Some(row) = found.next()? {
         if since > 0 && count == super::MAX_ENTRIES {
-            *limited = true;
+            limited.mark(super::registry::SCAN_LIMIT);
             break;
         }
         count += 1;
@@ -101,7 +101,7 @@ fn search_db(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionF
         }
         let changed = read::timestamp(&cell_text(row, 1)).unwrap_or(0);
         if since > 0 && changed == 0 {
-            *limited = true;
+            limited.mark(super::registry::NO_TIME);
         } else if changed >= since {
             out.push(SessionFile { path: path.to_path_buf(), session: id, changed, size });
         }

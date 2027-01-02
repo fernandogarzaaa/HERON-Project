@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The owner's sessions changed since `since`, newest first. Subagents' and archived ones are left out.
-pub fn sessions(path: &Path, since: i64, limited: &mut bool) -> Result<Vec<SessionFile>> {
+pub fn sessions(path: &Path, since: i64, limited: &mut super::registry::Limited) -> Result<Vec<SessionFile>> {
     if path.is_dir() {
         return Ok(diff_files(path, since, limited));
     }
@@ -72,13 +72,13 @@ fn list_v2(db: &rusqlite::Connection, path: &Path, since: i64) -> Result<Vec<Ses
     found.map(|r| r.map(|(id, ms)| SessionFile { path: path.to_path_buf(), session: id, changed: ms / 1000, size: ms.max(0) as u64 }).map_err(Into::into)).collect()
 }
 
-fn diff_files(dir: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile> {
+fn diff_files(dir: &Path, since: i64, limited: &mut super::registry::Limited) -> Vec<SessionFile> {
     let mut out = vec![];
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
     let mut left = MAX_ENTRIES;
     for entry in entries.flatten() {
         if left == 0 {
-            *limited = true;
+            limited.mark(super::registry::SCAN_LIMIT);
             break;
         }
         left -= 1;

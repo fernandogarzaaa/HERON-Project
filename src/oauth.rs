@@ -799,7 +799,7 @@ pub fn signed_out_message(provider: Provider) -> String {
 pub fn signed_out_message_for(provider: Provider, reason: Option<&str>) -> String {
     match (provider, reason) {
         (Provider::Google, Some(SECRET_MISSING)) => {
-            "This Google account was signed in with a different Google app, or its client secret is missing. Save the Google app's client ID and secret in Settings › Connections, then sign in again. Nothing Heron learned from it is lost.".into()
+            "This Google account was signed in with a different Google app, or its client secret is missing. Save the Google app's client ID and secret in Settings › Connectors, then sign in again. Nothing Heron learned from it is lost.".into()
         }
         (Provider::Google, Some("invalid_grant")) => {
             "Google's sign-in for this account ran out or was cancelled. If your Google app is in Testing mode, Google ends sign-ins after 7 days. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.".into()

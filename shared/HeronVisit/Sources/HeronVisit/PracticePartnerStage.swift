@@ -256,8 +256,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
 
     override func layout() {
         super.layout()
-        guard bounds.width >= 1, bounds.height >= 1 else { return }
-        playback?.cast.fit(bounds.size)
+        if bounds.width >= 1, bounds.height >= 1 { playback?.cast.fit(bounds.size) }
         visibilityChanged()
     }
     #else
@@ -272,8 +271,7 @@ final class PracticeCanvas: SCNView, SCNSceneRendererDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width >= 1, bounds.height >= 1 else { return }
-        playback?.cast.fit(bounds.size)
+        if bounds.width >= 1, bounds.height >= 1 { playback?.cast.fit(bounds.size) }
         visibilityChanged()
     }
     #endif
