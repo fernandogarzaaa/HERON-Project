@@ -528,6 +528,7 @@ async fn parked(State(st): super::S, axum::Extension(phone): axum::Extension<Pho
             v["phone_may_allow"] = json!(super::approvals::AskedCall::parked(p).is_some_and(|call| super::approvals::phone_may_allow(&st, &p.session_id, &call)));
             v["ask_rule"] = super::phone_jobs::offer_for(&st, &p.tool);
             v["phone_may_sign"] = json!(super::signed::phone_may_sign(&st, &phone, &super::signed::About::Parked(p.id)));
+            v["sentence"] = json!(parked_sentence(&st, p));
             v
         })
         .collect();
@@ -548,6 +549,7 @@ async fn live(State(st): super::S, axum::Extension(phone): axum::Extension<Phone
             event["ask_rule"] = super::phone_jobs::offer_for(&st, &call.tool);
             let id = event["id"].as_str().unwrap_or_default().to_string();
             event["phone_may_sign"] = json!(super::signed::phone_may_sign(&st, &phone, &super::signed::About::Live(id)));
+            event["sentence"] = json!(live_sentence(&st, &event, &call));
             event
         })
         .collect();
@@ -1746,4 +1748,36 @@ pub(super) mod tests {
         mac.st.app.store.set_channel_ceiling(crate::permissions::PHONE_CALL, "ask").unwrap();
         assert_ne!(phone.send("POST", "/computer-settings", json!({})).await.status(), StatusCode::FORBIDDEN);
     }
+}
+
+/// The gate's plain sentence for a parked question, from the call as it would run now.
+fn parked_sentence(st: &super::ServerState, p: &crate::store::ParkedApproval) -> String {
+    let store = &st.app.store;
+    let who = crate::agents::bound_agent(store, &p.session_id).ok().flatten().map_or_else(|| crate::agents::main_agent_name(store), |a| a.name);
+    let Some(call) = super::approvals::AskedCall::parked(p) else {
+        return crate::card_sentence::sentence(&who, &crate::card_sentence::Facts { tool: &p.tool, effect: crate::permissions::Effect::Privileged, target: None, folder: None, args: &Value::Null });
+    };
+    let tainted = st.app.taint_of_parked(p);
+    sentence_now(st, &who, &p.session_id, &call.tool, &call.args, call.risk, tainted)
+}
+
+/// The gate's plain sentence for a question a reply is stopped at.
+fn live_sentence(st: &super::ServerState, event: &Value, call: &super::approvals::AskedCall) -> String {
+    let store = &st.app.store;
+    let who = match event["bot"].as_str() {
+        Some(bot) => bot.to_string(),
+        None => crate::agents::bound_agent(store, &call.session_id).ok().flatten().map_or_else(|| crate::agents::main_agent_name(store), |a| a.name),
+    };
+    let tainted = call.tainted || st.app.session_tainted(&call.session_id);
+    sentence_now(st, &who, &call.session_id, &call.tool, &call.args, call.risk, tainted)
+}
+
+fn sentence_now(st: &super::ServerState, who: &str, session_id: &str, tool: &str, args: &Value, asked: crate::permissions::Effect, tainted: bool) -> String {
+    let now = st.app.call_now(session_id, tool, args, tainted).ok().flatten();
+    // Not a tool's call, or it can't be looked at now: say it from the effect it was asked with, and
+    // never from its words.
+    let effect = now.as_ref().map_or(asked, |n| n.effect);
+    let folder = now.as_ref().map(|n| n.folder.clone()).or_else(|| st.app.folder_for(session_id).ok());
+    let facts = crate::card_sentence::Facts { tool, effect, target: now.as_ref().and_then(|n| n.target.as_deref()), folder: folder.as_deref(), args };
+    crate::card_sentence::sentence(who, &facts)
 }

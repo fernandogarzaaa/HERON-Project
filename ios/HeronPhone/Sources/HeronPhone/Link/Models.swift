@@ -316,6 +316,9 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
     public var askRule: RuleOffer?
     /// In a team's chat, the name of the bot that asks.
     public var bot: String?
+    /// The plain sentence Heron's gate made for this call, with the agent's name. Never the agent's own
+    /// words about it. Empty when the computer is older and doesn't send it.
+    public var sentence = ""
 
     public var id: String {
         switch kind {
@@ -325,7 +328,7 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card, bot, askRule }
+    enum CodingKeys: String, CodingKey { case id, tool, summary, detail, tainted, sessionId, phoneMayAllow, phoneMaySign, card, bot, askRule, sentence }
 
     public init(kind: Kind, tool: String, summary: String, detail: String = "", tainted: Bool = false, sessionId: String = "", phoneMayAllow: Bool, phoneMaySign: Bool = false) {
         (self.kind, self.tool, self.summary, self.detail) = (kind, tool, summary, detail)
@@ -345,6 +348,15 @@ public struct Need: Decodable, Equatable, Identifiable, Sendable {
         card = try c.decodeIfPresent(String.self, forKey: .card) ?? ""
         askRule = try? c.decodeIfPresent(RuleOffer.self, forKey: .askRule)
         bot = try c.decodeIfPresent(String.self, forKey: .bot)
+        sentence = (try? c.decodeIfPresent(String.self, forKey: .sentence)).flatMap { $0 } ?? ""
+    }
+
+    /// The sentence a card shows: the signed card's gate sentence, else the list's, else the title made
+    /// from the tool alone. Never `summary` or `detail`, which can be the raw command or the agent's words.
+    public func cardSentence(signed: String?, who: String) -> String {
+        if let signed, !signed.isEmpty { return signed }
+        if !sentence.isEmpty { return sentence }
+        return title(who: who)
     }
 
     /// What is asked, in plain words. `who` is the agent that asks.

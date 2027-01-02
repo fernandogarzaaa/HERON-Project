@@ -22,12 +22,7 @@ struct JobsView: View {
                     Section("Waits for you") {
                         ForEach(model.needs) { need in
                             let question = model.jobQuestion(need)
-                            Button { opening = question } label: {
-                                row(need.title(who: model.who(need)), need.summary) {
-                                    if opening == question { ProgressView() }
-                                    else { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Look.waitingMark) }
-                                }
-                            }
+                            QuestionPreview(need: need, who: model.who(need), action: opening == question ? "Opening…" : "Review") { opening = question }
                         }
                     }
                 }
