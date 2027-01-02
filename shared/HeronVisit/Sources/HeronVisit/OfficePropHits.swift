@@ -17,7 +17,7 @@ extension RealityOffice {
                 case ("hero-desk", "paper_airplane"):
                     parts = prop.children.filter { $0.name != "airplane-halo" }
                 case ("hero-desk", "macbook"), ("hero-desk", "coffee_mug"),
-                     ("hero-desk", "lamp"), ("dressing", "task-card"):
+                     ("hero-desk", "desk_lamp"), ("hero-desk", "newspaper"), ("dressing", "task-card"):
                     parts = [prop]
                 default:
                     continue
@@ -37,12 +37,15 @@ extension RealityOffice {
         return room
     }
 
+    /// What the tapped thing does. The lamp is switched here, because it is only light in this room.
     public static func propAction(
         in scene: Scene, along ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)?
     ) -> OfficePropAction? {
         guard let ray else { return nil }
         let hit = scene.raycast(origin: ray.origin, direction: ray.direction, query: .nearest, mask: propGroup).first
-        return OfficePropShortcut.action(for: hit?.entity.name)
+        let action = OfficePropShortcut.action(for: hit?.entity.name)
+        if action == .lamp, let glow = hit?.entity.parent?.findEntity(named: "lamp-glow") { glow.isEnabled.toggle() }
+        return action
     }
 }
 #endif

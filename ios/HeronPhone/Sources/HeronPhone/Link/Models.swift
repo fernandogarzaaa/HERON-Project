@@ -2,6 +2,7 @@ import Foundation
 #if !HERON_SHARE_EXTENSION
 import HeronAvatar
 import HeronInspector
+import HeronPlaces
 import HeronVisit
 #endif
 
@@ -201,6 +202,12 @@ public struct Today: Decodable, Equatable, Sendable {
     }
     public var events: [Event]
     public var lakeWeather: String?
+    /// What the weather is and why, in words.
+    public var lakeWhy: String?
+    #if !HERON_SHARE_EXTENSION
+    /// The focus timer that the computer and this phone share. Nil from a computer too old to share it.
+    public var timer: SharedFocus?
+    #endif
     public var calendarChanges: [String]?
     public var mailProgress: [String]?
     public var dueTasks: [Due]

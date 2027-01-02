@@ -28,7 +28,7 @@ public final class PhoneModel {
     /// A job that has just really finished.
     public struct Catch: Equatable, Sendable {
         public var job: Finished.Job
-        /// The hat its agent earned with it.
+        /// The hat its agent would like for this milestone.
         public var hat: Hat?
     }
 
@@ -57,7 +57,22 @@ public final class PhoneModel {
         }
     }
     @ObservationIgnored var focus: PhoneFocus? {
-        didSet { focus?.publish(briefing: "", waiting: focusWaiting) }
+        didSet {
+            focus?.publish(briefing: "", waiting: focusWaiting)
+            focus?.onAct = { [weak self] in Task { await self?.shareFocus() } }
+        }
+    }
+
+    /// One timer for the computer and this phone.
+    private func shareFocus() async {
+        guard let focus, let link else { return }
+        await focus.send(over: link) { [weak self] in self?.isCurrent(link) == true }
+    }
+
+    /// Something was done with the timer on the computer.
+    private func hearFocus() async {
+        guard let focus, let link, let now = try? await link.today().timer, isCurrent(link) else { return }
+        focus.hear(now)
     }
     @ObservationIgnored private var knowsNeeds = false
     var focusWaiting: Int { knowsNeeds && status == .awake ? needs.count : 0 }
@@ -735,7 +750,12 @@ public final class PhoneModel {
         let got = await (today, workers, conversations, needs, place, chosenVoices)
         await looks
         guard session == reads.session, selection === visitSession, !Task.isCancelled else { return nil }
-        if let v = got.0 { self.today = v }
+        if let v = got.0 {
+            self.today = v
+            if let now = v.timer { focus?.hear(now) }
+        }
+        await shareFocus()
+        guard session == reads.session, selection === visitSession, !Task.isCancelled else { return nil }
         if request == officeRequest, let v = got.1 { meet(v, nameAtStart: nameAtStart) }
         if let v = got.2 { self.conversations = v }
         if needsRequest == reads.needs {
@@ -1030,6 +1050,8 @@ public final class PhoneModel {
             invalidateEvolutionStudio()
         case "office_changed":
             await loadWorkers()
+        case "focus_changed":
+            await hearFocus()
         case "visit_changed":
             await refreshVisit()
             await loadTeams()
@@ -1508,13 +1530,8 @@ public final class PhoneModel {
     // MARK: Looks and calls
     public func look(of agent: String) -> AgentLook { looks[agent] ?? AgentLook() }
 
-    func wearEarnedHat(_ draft: VisitDraft<AgentLook>, agent: String) async -> Bool {
+    func wearHat(_ draft: VisitDraft<AgentLook>, agent: String) async -> Bool {
         guard draft.selection == visitSelection else { return false }
-        let jobs = finished.byAgent[agent] ?? 0
-        guard Hats.of(agent).contains(where: { $0.id == draft.choice.hat && $0.jobs <= jobs }) else {
-            visitProblem(.wear(agent), "This hat isn't unlocked for this character.")
-            return false
-        }
         var next = draft.original
         next.hat = draft.choice.hat
         let changed = "The character changed on your computer. Review the new look before putting on the hat."

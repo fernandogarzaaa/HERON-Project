@@ -35,8 +35,14 @@ final class OfficePropHitTests: XCTestCase {
         scene.addAnchor(anchor)
         XCTAssertEqual(RealityOffice.propAction(in: scene, along: ray(to: [-0.14, 0.66, 0.22], on: desk)), .newChat)
         XCTAssertEqual(RealityOffice.propAction(in: scene, along: ray(to: [-0.34, 0.78, -0.08], on: desk)), .newChat)
-        XCTAssertEqual(RealityOffice.propAction(in: scene, along: mugRay), .focusTimer)
-        XCTAssertEqual(RealityOffice.propAction(in: scene, along: ray(to: [0.30, 0.96, -0.12], on: desk)), .morningBriefing)
+        XCTAssertEqual(RealityOffice.propAction(in: scene, along: mugRay), .takeBreak)
+        let glow = try XCTUnwrap(desk.findEntity(named: "lamp-glow"))
+        for lit in [true, false] {
+            XCTAssertEqual(RealityOffice.propAction(in: scene, along: ray(to: [0.30, 0.96, -0.12], on: desk)), .lamp)
+            XCTAssertEqual(glow.isEnabled, lit)
+        }
+        let paper = try XCTUnwrap(desk.findEntity(named: "newspaper"))
+        XCTAssertEqual(RealityOffice.propAction(in: scene, along: ray(to: [0, 0.01, 0], on: paper)), .morningBriefing)
         let letter = try XCTUnwrap(desk.findEntity(named: "folded-paper"))
         let center = letter.visualBounds(relativeTo: letter).center
         XCTAssertEqual(RealityOffice.propAction(in: scene, along: ray(to: center, on: letter)), .inbox)

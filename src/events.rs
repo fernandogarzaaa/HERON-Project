@@ -66,8 +66,10 @@ impl Item {
 struct Worked {
     /// It used a tool and got something back.
     any: bool,
-    /// The calls under way, by id, with what each says about the kind of work.
-    calls: HashMap<String, (Kind, u32)>,
+    /// It made or changed something, or sent it somewhere.
+    made: bool,
+    /// The calls under way, by id, with what each says about the kind of work, and whether it makes something.
+    calls: HashMap<String, (Option<(Kind, u32)>, bool)>,
     kinds: BTreeMap<Kind, u32>,
 }
 
@@ -185,6 +187,11 @@ impl EventBus {
         self.worked().get(run_id).is_some_and(|w| w.any)
     }
 
+    /// Whether a run that has not ended yet made or changed something, and did not only look something up.
+    pub fn made_something(&self, run_id: &str) -> bool {
+        self.worked().get(run_id).is_some_and(|w| w.made)
+    }
+
     /// What kind of work a run that has not ended yet has mostly done.
     pub fn work_kind(&self, run_id: &str) -> Option<Kind> {
         self.worked().get(run_id).and_then(|w| crate::levels::main_kind(&w.kinds))
@@ -194,16 +201,20 @@ impl EventBus {
         let call = json["id"].to_string();
         match json["type"].as_str() {
             Some("tool_start") => {
-                if let Some(kind) = crate::levels::kind_of(json["name"].as_str().unwrap_or(""), json["summary"].as_str().unwrap_or("")) {
-                    self.worked().entry(run_id.to_string()).or_default().calls.insert(call, kind);
+                let text = |key: &str| json[key].as_str().unwrap_or("");
+                let kind = crate::levels::kind_of(text("name"), text("summary"));
+                let makes = crate::levels::makes(text("name"), text("risk"));
+                if kind.is_some() || makes {
+                    self.worked().entry(run_id.to_string()).or_default().calls.insert(call, (kind, makes));
                 }
             }
             Some("tool_end") => {
                 let mut runs = self.worked();
                 let run = runs.entry(run_id.to_string()).or_default();
-                let kind = run.calls.remove(&call);
+                let (kind, makes) = run.calls.remove(&call).unwrap_or_default();
                 if json["ok"] == true {
                     run.any = true;
+                    run.made |= makes;
                     if let Some((kind, weight)) = kind {
                         *run.kinds.entry(kind).or_default() += weight;
                     }

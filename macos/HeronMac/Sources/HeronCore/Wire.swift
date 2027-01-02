@@ -991,6 +991,7 @@ public enum CoreWire {
         case "team_tasks": return make(.teamTasks)
         case "artifact_changed": return make(.artifactChanged)
         case "office_changed": return make(.officeChanged)
+        case "focus_changed": return make(.focusChanged)
         case "memory_changed": return make(.memoryChanged)
         case "unrestricted_changed": return make(.unrestrictedChanged)
         case "visit_changed": return make(.visitChanged)

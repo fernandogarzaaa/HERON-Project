@@ -77,12 +77,14 @@ A new agent gets a look of its own. Click it to change that; Heron too. See
 [Avatars](avatars.md). Models from a team that are not saved agents get a look
 too, but it cannot be changed.
 
-The room shows up to twelve characters.
+The room shows up to twelve characters. With more agents, the ones that wait for
+you are always among them, then the ones at work.
 
 ## Levels
 
 Heron counts the jobs each agent finishes, by kind: email, writing, code,
-research and so on. The kind an agent does most is what it is known for. Its
+research and so on. A job counts when it made or changed something, such as a
+file, a calendar entry or a sent message. An answer alone doesn't. The kind an agent does most is what it is known for. Its
 title, such as "Postmaster", stands over its name while it is free, and its
 level is on its card. Level 2 takes three finished jobs, level 3 six, level 4
 ten.

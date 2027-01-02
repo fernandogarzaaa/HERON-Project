@@ -81,6 +81,8 @@ public struct CoreEvent: Sendable, Equatable {
         case artifactChanged
         /// The main bot's name or the list of agents changed.
         case officeChanged
+        /// The focus timer was changed, here or on the phone.
+        case focusChanged
         case memoryChanged
         case unrestrictedChanged
         /// Travel, Dress-Up finish, or feeding changed on this computer or a paired phone.

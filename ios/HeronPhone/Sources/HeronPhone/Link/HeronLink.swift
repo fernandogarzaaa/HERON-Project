@@ -116,6 +116,8 @@ public protocol HeronLink: Sendable {
     func turn(job: Int, on: Bool) async throws -> Jobs
     /// Run a job once now. What needs a yes at its usual time needs one now.
     func run(job: Int) async throws
+    /// What the owner did with the focus timer here. Returns the timer as the computer has it then.
+    func share(_ focus: SharedFocus) async throws -> SharedFocus
     func quietHours() async throws -> QuietHours
     /// Without times there are none.
     func setQuietHours(from: String?, to: String?) async throws -> QuietHours
@@ -165,6 +167,7 @@ public extension HeronLink {
     func jobs() async throws -> Jobs { throw LinkError.tooOld }
     func turn(job: Int, on: Bool) async throws -> Jobs { throw LinkError.tooOld }
     func run(job: Int) async throws { throw LinkError.tooOld }
+    func share(_ focus: SharedFocus) async throws -> SharedFocus { focus }
     func quietHours() async throws -> QuietHours { throw LinkError.tooOld }
     func setQuietHours(from: String?, to: String?) async throws -> QuietHours { throw LinkError.tooOld }
     func askRules() async throws -> AskRules { throw LinkError.tooOld }
@@ -834,6 +837,10 @@ extension ComputerLink {
     public func jobs() async throws -> Jobs { try await get(Jobs.self, "/jobs") }
     public func turn(job: Int, on: Bool) async throws -> Jobs { try Wire.decode(Jobs.self, try await call("/jobs/\(job)", body: JSONEncoder().encode(["on": on]))) }
     public func run(job: Int) async throws { _ = try await call("/jobs/\(job)/run", body: Data("{}".utf8)) }
+
+    public func share(_ focus: SharedFocus) async throws -> SharedFocus {
+        try Wire.decode(SharedFocus.self, try await call("/focus", body: JSONEncoder().encode(focus)))
+    }
 
     public func quietHours() async throws -> QuietHours { try await get(QuietHours.self, "/quiet-hours") }
     public func setQuietHours(from: String?, to: String?) async throws -> QuietHours {

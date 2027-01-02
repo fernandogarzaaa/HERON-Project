@@ -23,7 +23,7 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
         newer.outfit = "#224466"
         newer.build = "round"
         await link.setLook(newer)
-        let saved = await model.wearEarnedHat(preview, agent: "heron")
+        let saved = await model.wearHat(preview, agent: "heron")
         XCTAssertFalse(saved)
         XCTAssertNotNil(model.problem)
         XCTAssertEqual(model.look(of: "heron"), newer)
@@ -31,7 +31,7 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
         let sent = await link.outfits
         XCTAssertTrue(sent.isEmpty)
         let updated = try await reward(model, for: "heron")
-        let retried = await model.wearEarnedHat(updated, agent: "heron")
+        let retried = await model.wearHat(updated, agent: "heron")
         XCTAssertTrue(retried)
         newer.hat = preview.choice.hat
         let remote = try await link.looks()
@@ -52,7 +52,7 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
         var newer = original
         newer.outfit = "#123456"
         await link.before(.wear) { [link, newer] in await link.setLook(newer, agent: "juno") }
-        let saved = await model.wearEarnedHat(preview, agent: "juno")
+        let saved = await model.wearHat(preview, agent: "juno")
         XCTAssertFalse(saved)
         XCTAssertNotNil(model.problem)
         XCTAssertEqual(model.look(of: "juno"), newer)
@@ -60,7 +60,7 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
         XCTAssertEqual(remote["juno"], newer)
         XCTAssertEqual(remote["heron"], AgentLook())
         let updated = try await reward(model, for: "juno")
-        let retried = await model.wearEarnedHat(updated, agent: "juno")
+        let retried = await model.wearHat(updated, agent: "juno")
         XCTAssertTrue(retried)
         let actual = try await link.looks()
         newer.hat = preview.choice.hat
@@ -75,36 +75,34 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
         model.choose(mac.id)
         await model.refresh()
         XCTAssertNotEqual(model.visitSelection, preview.selection)
-        let saved = await model.wearEarnedHat(preview, agent: "heron")
+        let saved = await model.wearHat(preview, agent: "heron")
         XCTAssertFalse(saved)
         XCTAssertNil(model.problem)
         let sent = await link.outfits
         XCTAssertTrue(sent.isEmpty)
     }
 
-    func testEarnedHatChecksCurrentJobsAndAllowsOnlyTheHatToChange() async throws {
+    func testAHatNeedsNoJobsAndChangesOnlyTheHat() async throws {
         let model = phone()
         let preview = try await reward(model, for: "heron")
         var unrelated = preview.choice
         unrelated.outfit = "#122433"
         let changed = VisitDraft(selection: preview.selection, original: preview.original, choice: unrelated)
-        let altered = await model.wearEarnedHat(changed, agent: "heron")
+        let altered = await model.wearHat(changed, agent: "heron")
         XCTAssertFalse(altered)
         await link.setFinished(Finished(total: 4, byAgent: ["heron": 4]))
         await model.refresh()
         XCTAssertEqual(model.finished.byAgent["heron"], 4)
-        let locked = await model.wearEarnedHat(preview, agent: "heron")
-        XCTAssertFalse(locked)
-        XCTAssertNotNil(model.problem)
-        let sent = await link.outfits
-        XCTAssertTrue(sent.isEmpty)
+        let worn = await model.wearHat(preview, agent: "heron")
+        XCTAssertTrue(worn)
+        XCTAssertEqual(model.look(of: "heron").hat, preview.choice.hat)
     }
 
     func testOfflineEarnedHatDoesNotQueueAnOutfitOrConfirmSuccess() async throws {
         let model = phone()
         let preview = try await reward(model, for: "heron")
         await link.fail(.wear, .unreachable)
-        let saved = await model.wearEarnedHat(preview, agent: "heron")
+        let saved = await model.wearHat(preview, agent: "heron")
         XCTAssertFalse(saved)
         XCTAssertNotNil(model.problem)
         XCTAssertNil(model.visitRetry.outfit)
@@ -252,21 +250,12 @@ final class CreatorPhoneTests: VisitPhoneTestCase {
     }
 
     #if os(iOS)
-    func testDressUpRetainsCustomColoursAndMatchesCreatorHatRequirements() {
+    func testDressUpRetainsCustomColours() {
         for colour in AgentLook.colors + ["#291451"] {
             let chips = DressUpPanel.values(AgentLook.colors, selected: colour)
             XCTAssertEqual(chips.filter { $0 == colour }.count, 1)
         }
         XCTAssertEqual(DressUpPanel.values(AgentLook.colors, selected: "wrong"), AgentLook.colors)
-        for agent in ["heron", "juno"] {
-            let rewards = Hats.of(agent)
-            for earned in [0, 4, 5, 9, 10, 24, 25, 49, 50] {
-                let choices = Hats.choices(for: agent, jobs: earned, saved: "santa")
-                XCTAssertEqual(choices.map(\.id), AgentLook.hats)
-                let unlocked = Set(choices.filter { $0.requirement == nil }.map(\.id))
-                XCTAssertEqual(unlocked, Set(rewards.filter { $0.jobs <= earned }.map(\.id) + ["none", "santa"]))
-            }
-        }
     }
     #endif
 

@@ -10,10 +10,11 @@ location permission.
 | Tap or click | What happens |
 | --- | --- |
 | Desk or laptop | Open a new conversation. On the phone, let a pending message finish sending first. |
-| Coffee mug | Start, pause or resume focus. |
+| Coffee mug | Take a break. |
+| Newspaper | Hear the morning briefing. |
 | Paper plane | Check the inbox. On the phone, a single question can open with the teammate who asked it. |
 | Task cards | Open Schedules on the Mac or Your jobs on the phone. |
-| Desk lamp | Hear the morning briefing. |
+| Desk lamp | Switch its light on or off. |
 
 Opening a question leaves the decision to you. You can leave it for later.
 
@@ -21,14 +22,16 @@ The RealityKit visit stage uses one shared rig from that atmosphere: a warm key 
 
 ## Focus together
 
-Start Focus begins a fresh 25 minutes. The mug can pause and resume either
-the work period or the break. A paused timer keeps its remaining time.
+Start Focus begins a fresh 25 minutes. The timer button pauses and resumes
+either the work period or the break, and the mug starts the break early. A paused timer keeps its remaining time.
 
-The clock belongs to the device where you started it. The iPhone widget
-and Lock Screen card use the phone's timer. An inbox count and a generic
+The Mac, its lake and the iPhone show one timer. What you do on one shows on
+the others, and the newest change counts. The iPhone widget and Lock Screen
+card show it too. An inbox count and a generic
 briefing label can appear there. Calendar and task titles stay out of the
-timer snapshot. If the connection drops, the timer keeps running without
-the previous inbox information. Switching computers or forgetting the
+timer snapshot. If the connection drops, the phone's timer keeps
+running without the previous inbox information, and your computer hears what
+you did when it can be reached again. Switching computers or forgetting the
 active computer clears that session.
 
 ## Shortcuts and the morning briefing

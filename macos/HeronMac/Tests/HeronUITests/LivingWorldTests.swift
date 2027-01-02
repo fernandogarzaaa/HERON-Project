@@ -57,9 +57,9 @@ final class LivingWorldMacTests: XCTestCase {
         XCTAssertEqual(model.selection, .office)
         XCTAssertEqual(model.focus.phase, .focusing)
         model.runOfficeProp(.focusTimer)
-        XCTAssertEqual(model.focus.phase, .paused, "the mug pauses a running session")
+        XCTAssertEqual(model.focus.phase, .paused, "the timer button pauses a running session")
         model.runOfficeProp(.focusTimer)
-        XCTAssertEqual(model.focus.phase, .focusing, "the mug resumes a paused session")
+        XCTAssertEqual(model.focus.phase, .focusing, "the timer button resumes a paused session")
         model.focus.pause()
         XCTAssertEqual(model.focus.phase, .paused)
         model.focus.resume()
@@ -72,10 +72,10 @@ final class LivingWorldMacTests: XCTestCase {
         remote.start()
         model.focus.hear(remote.wire)
         XCTAssertEqual(model.focus.phase, .focusing)
-        XCTAssertEqual(model.focus.cue.posture, "desk")
+        XCTAssertEqual(model.focus.cue.posture, "book")
     }
 
-    func testMugPausesAndResumesABreakThenStartsFreshAfterReset() {
+    func testTheTimerPausesAndResumesABreakThenStartsFreshAfterReset() {
         let model = office()
         let focus = model.focus
         defer { focus.reset() }

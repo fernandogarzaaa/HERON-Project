@@ -11,9 +11,11 @@ public enum LakeRequest: Sendable, Equatable {
     case cheerful(Bool)
     /// Whether free agents chat in the office.
     case smallTalk(Bool)
-    /// Heron fishes while the owner works for this many minutes.
+    /// Heron reads while the owner works for this many minutes.
     case focus(minutes: Int)
     case stopFocus
+    /// What the owner did with the one focus timer in the app.
+    case timer(LakeDay.Focus.Session)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         switch self {
@@ -23,6 +25,11 @@ public enum LakeRequest: Sendable, Equatable {
         case let .smallTalk(on): ("POST", "/lake", .object(["small_talk": .bool(on)]))
         case let .focus(minutes): ("POST", "/lake/focus", .object(["minutes": .number(Double(minutes))]))
         case .stopFocus: ("DELETE", "/lake/focus", nil)
+        case let .timer(now): ("POST", "/lake/focus", .object([
+            "phase": .string(now.phase), "until": now.until.map { .number(Double($0)) } ?? .null, "left": .number(Double(now.left)),
+            "minutes": .number(Double(now.minutes)), "rest": .number(Double(now.rest)),
+            "from": now.from.map { .string($0) } ?? .null, "at": .number(now.at),
+        ]))
         }
     }
 }

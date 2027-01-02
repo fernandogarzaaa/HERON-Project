@@ -4,7 +4,7 @@ import simd
 
 /// What an avatar shows. The app says which one it is; the avatar never decides that itself.
 public enum AvatarMood: String, Sendable, CaseIterable {
-    case idle, thinking, speaking, listening, waiting, error, done, fishing, sleeping
+    case idle, thinking, speaking, listening, waiting, error, done, fishing, reading, sleeping
 
     public var pose: OfficePose {
         switch self {
@@ -16,6 +16,7 @@ public enum AvatarMood: String, Sendable, CaseIterable {
         case .error: .slump
         case .done: .cheer
         case .fishing: .fish
+        case .reading: .read
         case .sleeping: .sleep
         }
     }

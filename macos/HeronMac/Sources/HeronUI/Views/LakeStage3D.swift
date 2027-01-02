@@ -194,14 +194,15 @@ final class LakeStage3D {
         return switch shown.mood {
         // A cheer is news for a moment only.
         case .done: time - since > 3 ? .idle : .done
-        // Heron fishes while the owner focuses.
-        case .idle: shown.day?.focus.until != nil ? .fishing : .idle
+        // What Heron really does comes first. While it is free it reads beside an owner who focuses.
+        case .idle: shown.day?.work ?? (shown.day?.focus.until != nil ? .reading : .idle)
         case .thinking: .thinking
         case .speaking: .speaking
         case .listening: .listening
         case .waiting: .waiting
         case .error: .error
         case .fishing: .fishing
+        case .reading: .reading
         case .sleeping: .sleeping
         }
     }
@@ -976,4 +977,18 @@ final class LakeCanvas: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+extension LakeDay {
+    /// What Heron shows while it works, as on the iPhone's lake. nil while it is free, or while it waits, which the ring at its legs says.
+    var work: AvatarCharacter.State? {
+        switch heron {
+        case "working": .fishing
+        case "thinking": .thinking
+        case "talking": .speaking
+        case "listening": .listening
+        case "error": .error
+        default: nil
+        }
+    }
 }

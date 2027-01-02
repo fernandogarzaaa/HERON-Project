@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "visit_changed", "memory_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "focus_changed", "visit_changed", "memory_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
 ];
 
 struct Open {
@@ -305,6 +305,7 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/phone/card", post(super::phone_card::follow).delete(super::phone_card::unfollow))
         .route("/phone/answer", post(answer_ask).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)))
         .route("/today", get(phone_today))
+        .route("/focus", post(super::office::share_focus))
         .route("/office", get(super::office::get_office))
         // To look at only. The room is arranged at the computer.
         .route("/office/room", get(super::office::get_room))
@@ -370,8 +371,11 @@ async fn phone_today(State(st): super::S) -> super::ApiResult {
     if let Ok(facts) = crate::lake::facts(store, &st.app.cfg(), &clock, &[]) {
         let choices = crate::lake::choices(store);
         let (_, season) = crate::lake::season_now(&choices, &clock.day);
-        today["lake_weather"] = json!(crate::lake::lake(&facts, season, choices.cheerful).weather);
+        let lake = crate::lake::lake(&facts, season, choices.cheerful);
+        today["lake_weather"] = json!(lake.weather);
+        today["lake_why"] = json!(format!("{}. {}", lake.weather_name, lake.why));
     }
+    today["timer"] = crate::focus::session(store, &clock);
     Ok(Json(today))
 }
 
@@ -384,10 +388,10 @@ async fn no_web_pages(req: Request, next: Next) -> Response {
 
 /// What a phone may still send when it may only look: how it is reached, questions and answers to the
 /// assistant, which has the same limit, a no or a yes with their own checks, a rule that only makes
-/// Heron ask more, and two that change nothing.
-const LOOKING: [&str; 18] = [
+/// Heron ask more, the focus timer, and two that change nothing.
+const LOOKING: [&str; 19] = [
     "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/voice/call/ask", "/voice/call", "/voice/call/end", "/ring/{id}",
-    "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate",
+    "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate", "/focus",
 ];
 
 fn only_looks(req: &Request) -> bool {
@@ -784,6 +788,7 @@ pub(super) mod tests {
         }
         let day = phone.json("GET", "/today", Value::Null).await;
         assert_eq!(day["lake_weather"], "clouds");
+        assert!(day["lake_why"].as_str().unwrap().contains("due today"));
         for key in ["focus", "why", "choices", "place", "visitors"] {
             assert!(day.get(key).is_none());
         }
@@ -793,6 +798,10 @@ pub(super) mod tests {
         let next = phone.json("GET", "/today", Value::Null).await;
         assert_eq!(next["lake_weather"], "clear");
         assert_eq!(phone.send("GET", "/lake", Value::Null).await.status(), 404);
+        assert_eq!(next["timer"]["phase"], "idle");
+        let paused = json!({"phase": "paused", "left": 600, "minutes": 25, "rest": 300, "from": "focusing", "at": crate::brief::Clock::local_now().now});
+        assert_eq!(phone.json("POST", "/focus", paused).await["left"], 600);
+        assert_eq!(phone.json("GET", "/today", Value::Null).await["timer"]["phase"], "paused");
     }
 
     #[tokio::test]

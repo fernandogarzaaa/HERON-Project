@@ -136,11 +136,10 @@ struct LookEditor: View {
         let name = model.name(of: agent)
         let done = model.finished.byAgent[agent] ?? 0
         let current = model.look(of: agent)
-        let options = Hats.choices(for: agent, jobs: done, saved: current.hat)
         VStack(alignment: .leading, spacing: 12) {
             PanelHead(name, done == 1 ? "1 job finished" : "\(done) jobs finished")
             // Four more than the named ones. None is close to gold or violet, which mean something in Heron.
-            LookStudio(name: name, saved: current, hats: options, didSave: {
+            LookStudio(name: name, saved: current, didSave: {
                 if visible, selection == model.visitSelection { didSave() }
             }, preview: tryOn) { words, start in
                 guard selection == model.visitSelection,

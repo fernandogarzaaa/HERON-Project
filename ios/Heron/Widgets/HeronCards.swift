@@ -93,7 +93,7 @@ private struct Work {
     var figure: String? {
         let heron = GlanceStore()?.read()?.heron
         guard let card, !isOld else { return heron?.sleeping }
-        return card.waiting > 0 ? heron?.waving : card.over ? heron?.sleeping : heron?.fishing
+        return card.waiting > 0 ? heron?.waving : card.over ? heron?.resting ?? heron?.sleeping : heron?.fishing
     }
 
     @ViewBuilder var clock: some View { if let card, !card.over, !isOld { Clock(since: startedAt) } }

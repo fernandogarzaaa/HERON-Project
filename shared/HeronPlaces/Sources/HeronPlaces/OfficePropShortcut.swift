@@ -9,6 +9,8 @@ public enum OfficePropAction: String, Equatable, Sendable, CaseIterable {
     case inbox
     case schedules
     case morningBriefing
+    /// The room has switched its lamp already. Nothing else happens.
+    case lamp
 }
 
 /// Maps RealityKit and SceneKit node names onto those actions. Unknown names are ignored.
@@ -18,10 +20,11 @@ public enum OfficePropShortcut {
         guard var raw = name?.lowercased(), !raw.isEmpty else { return nil }
         if raw.hasPrefix("piece:") { raw = String(raw.dropFirst(6)) }
         if matches(raw, ["macbook", "hero-desk", "walnut-desk", "desk", "lid"]) { return .newChat }
-        if matches(raw, ["coffee_mug", "mug", "mug-steam"]) { return .focusTimer }
+        if matches(raw, ["coffee_mug", "mug", "mug-steam"]) { return .takeBreak }
         if matches(raw, ["paper_airplane", "airplane-halo"]) { return .inbox }
         if matches(raw, ["task-card", "notebook", "calendar", "board"]) { return .schedules }
-        if matches(raw, ["lamp", "desk_lamp"]) { return .morningBriefing }
+        if matches(raw, ["newspaper"]) { return .morningBriefing }
+        if matches(raw, ["desk_lamp"]) { return .lamp }
         return nil
     }
 
@@ -42,6 +45,7 @@ public enum OfficePropShortcut {
         case .inbox: "Inbox"
         case .schedules: "Schedules"
         case .morningBriefing: "Morning Briefing"
+        case .lamp: "Lamp"
         }
     }
 

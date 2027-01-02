@@ -2179,7 +2179,7 @@ use super::voice::MAX_SPEAK_CHARS;
         for part in ["land", "island"] {
             assert!(has(part, &["spring", "summer", "autumn", "winter", "dry", "rainy"]), "{part}");
         }
-        assert!(has("air", &["clear", "clouds", "rain", "snow", "fog", "rainbow"]) && has("grown", &["lilies", "lantern", "boat", "hut", "balloon", "rod"]));
+        assert!(has("air", &["clear", "clouds", "rain", "snow", "fog", "rainbow"]) && has("grown", &["lilies", "lantern", "boat", "hut", "balloon", "rod", "book"]));
         assert!(has("visitors", &["duck", "duckling", "otter", "turtle", "deer", "owl"]));
         // Gold means "waiting for you" and violet "outside content", so nothing on the lake wears them.
         assert!(!pictures.contains("#E3A81C") && !pictures.contains("#8E78C8"));
@@ -2202,10 +2202,17 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(h.send("POST", "/lake", bad).await.status, 400);
         }
         assert_eq!(h.json("GET", "/lake", Value::Null).await, bright);
-        let fishing = h.json("POST", "/lake/focus", json!({"minutes": 25})).await;
-        assert_eq!((fishing["focus"]["minutes"].as_i64(), fishing["focus"]["streak"].as_i64()), (Some(25), Some(0)));
+        let focus = h.json("POST", "/lake/focus", json!({"minutes": 25})).await;
+        assert_eq!((focus["focus"]["minutes"].as_i64(), focus["focus"]["days"].as_i64()), (Some(25), Some(0)));
+        assert_eq!(focus["heron"], "idle", "focus is the owner's work, not Heron's");
+        let timer = &focus["focus"]["session"];
+        let paused = h.json("POST", "/lake/focus", json!({"phase": "paused", "left": 600, "minutes": 25, "rest": 300, "from": "focusing", "at": timer["at"]})).await;
+        assert_eq!((&paused["focus"]["until"], &paused["focus"]["session"]["left"]), (&Value::Null, &json!(600)));
+        assert_eq!(h.send("POST", "/lake/focus", json!({"phase": "nap"})).await.status, 400);
         assert_eq!(h.send("POST", "/lake/focus", json!({"minutes": 9999})).await.status, 400);
-        assert_eq!(h.json("DELETE", "/lake/focus", Value::Null).await["focus"], bright["focus"], "stopping early leaves nothing behind");
+        let mut stopped = h.json("DELETE", "/lake/focus", Value::Null).await;
+        stopped["focus"]["session"]["at"] = bright["focus"]["session"]["at"].clone();
+        assert_eq!(stopped["focus"], bright["focus"], "stopping early leaves nothing behind");
     }
 
     #[tokio::test]
