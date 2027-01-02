@@ -25,7 +25,7 @@ private struct BranchChoice: View {
     var body: some View {
         Group {
             if let current = branches.first, branches.count > 1 {
-                Picker("Start from", selection: $store.branch) {
+                HPicker("Start from", selection: $store.branch) {
                     Text(current).tag(String?.none)
                     ForEach(branches.dropFirst(), id: \.self) { Text($0).tag(String?.some($0)) }
                 }
@@ -129,7 +129,7 @@ struct CopiesView: View {
             HStack {
                 Text("Project copies").font(HeronFont.title2).foregroundStyle(theme.ink)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("Each conversation here works in its own copy of a project, on its own branch.").foregroundStyle(theme.ink2)
             if let error = store.error ?? store.listError {
@@ -241,7 +241,7 @@ struct CopyReviewView: View {
                 }
             }
             Spacer()
-            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }
     }
 
@@ -324,7 +324,7 @@ private extension View {
     func discardDialog(_ copy: Binding<ProjectCopy?>, store: CopiesStore, onGone: @escaping () -> Void) -> some View {
         confirmationDialog("Throw this copy away?", isPresented: Binding(get: { copy.wrappedValue != nil }, set: { if !$0 { copy.wrappedValue = nil } }),
                            presenting: copy.wrappedValue) { chosen in
-            Button("Throw away", role: .destructive) { Task { if await store.discard(chosen.sessionId) { onGone() } } }
+            Button(words: "Throw away", role: .destructive) { Task { if await store.discard(chosen.sessionId) { onGone() } } }
         } message: { chosen in
             Text("“\(chosen.title)” can't go on after this. The project does not change, so what it lacks goes with the copy. git still keeps those changes, but getting them back takes a command in Terminal.")
         }

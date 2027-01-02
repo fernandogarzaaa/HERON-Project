@@ -47,12 +47,7 @@ struct CloudFilesView: View {
 
     private var setup: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            Picker("Provider", selection: Binding(get: { store.provider }, set: store.choose)) {
-                Text("OneDrive").tag(OAuthProviderID.microsoft)
-                Text("Google Drive").tag(OAuthProviderID.google)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            HSegments("Provider", selection: Binding(get: { store.provider }, set: store.choose), [OAuthProviderID.microsoft, OAuthProviderID.google]) { $0 == OAuthProviderID.microsoft ? "OneDrive" : "Google Drive" }
             Text(store.provider == .microsoft
                  ? "Microsoft requires permission to read your files. Heron requests only names, dates and details needed to open an original. OneDrive can match words inside files."
                  : "Search My Drive and shared drives by the beginning of a file name. Google allows Heron to see file details. This permission excludes file contents.")

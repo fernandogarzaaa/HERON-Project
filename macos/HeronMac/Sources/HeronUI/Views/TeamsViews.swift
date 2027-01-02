@@ -92,7 +92,7 @@ struct KeyConnectForm: View {
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Spacing.s3) {
-                Picker("Provider", selection: $store.keyProvider) {
+                HPicker("Provider", selection: $store.keyProvider) {
                     ForEach(store.keyPresets) { Text($0.name).tag($0.id) }
                 }
                 .fixedSize()

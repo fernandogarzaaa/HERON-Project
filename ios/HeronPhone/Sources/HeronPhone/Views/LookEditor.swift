@@ -36,7 +36,7 @@ struct DescribeBox: View {
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Look.raised, in: .rect(cornerRadius: 22))
                 Button(action: start) {
-                    Group { if isMaking { ProgressView() } else { Image(systemName: "wand.and.stars") } }.frame(width: 46, height: 46).background(Look.raised, in: .circle)
+                    Group { if isMaking { ProgressView() } else { Image(systemName: "wand.and.stars") } }.frame(width: 46, height: 46).fixedPlace().background(Look.raised, in: .circle)
                 }
                 .disabled(isMaking || text.isEmpty).accessibilityLabel(label)
             }

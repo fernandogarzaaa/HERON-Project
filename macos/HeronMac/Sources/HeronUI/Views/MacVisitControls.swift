@@ -37,7 +37,7 @@ struct MacVisitControls: View {
 
     private var travel: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            Button("Lake") { Task { await store.travel(.lake) } }
+            Button(words: "Lake") { Task { await store.travel(.lake) } }
             Text("Mobile Office").font(HeronFont.callout).foregroundStyle(theme.ink2)
             chipRow(VisitCatalog.offices.map(\.id), titles: Dictionary(uniqueKeysWithValues: VisitCatalog.offices.map { ($0.id, $0.name) }), on: store.record.visit.kind == .office ? store.record.visit.id : "") { id in
                 Task { await store.travel(VisitPlace(kind: .office, id: id)) }

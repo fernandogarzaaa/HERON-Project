@@ -157,7 +157,7 @@ private struct ArtifactReader: View {
                     if v.version == reading.shownVersion { Label(text, systemImage: "checkmark") } else { Text(text) }
                 }
             }
-        } label: { Label("Version \(reading.shownVersion)", systemImage: "clock.arrow.circlepath") }
+        } label: { Label("Version \(reading.shownVersion)", systemImage: "clock.arrow.circlepath").nativeWords() }
             .fixedSize().help("Earlier versions")
     }
 
@@ -171,7 +171,7 @@ private struct ArtifactReader: View {
             if !(artifact.sessionTitle ?? "").isEmpty { Button("Open the conversation") { Task { await model.openConversation(artifact.sessionID) } } }
             Divider()
             Button("Delete…", role: .destructive) { delete(artifact) }
-        } label: { Label("Export", systemImage: "square.and.arrow.up") }
+        } label: { Label("Export", systemImage: "square.and.arrow.up").nativeWords() }
             .fixedSize().help("Export, rename or delete")
     }
 
@@ -201,15 +201,15 @@ private struct ArtifactReader: View {
     @ViewBuilder private var notes: some View {
         if store.hasConflict {
             note("It was changed somewhere else since you opened it.", symbol: "exclamationmark.triangle") {
-                Button("Drop my changes and show it") { Task { await store.reload() } }
+                Button(words: "Drop my changes and show it") { Task { await store.reload() } }
             }
         } else if let problem = store.problem {
             note(problem, symbol: "exclamationmark.triangle") { EmptyView() }
         }
         if !reading.isLatest {
             note("This is version \(reading.shownVersion). The latest is version \(artifact.version).", symbol: "clock.arrow.circlepath") {
-                Button("Show the latest") { Task { await store.show(version: artifact.version) } }
-                Button("Restore this version") { Task { await store.restoreShown() } }.disabled(store.isSaving)
+                Button(words: "Show the latest") { Task { await store.show(version: artifact.version) } }
+                Button(words: "Restore this version") { Task { await store.restoreShown() } }.disabled(store.isSaving)
             }
         }
     }
@@ -358,7 +358,7 @@ private struct ArtifactTableView: View {
             Menu {
                 Button("None") { words.wrappedValue = "" }
                 ForEach(column.options ?? [], id: \.self) { option in Button(option) { words.wrappedValue = option } }
-            } label: { Text(text(r, c).isEmpty ? "Choose" : text(r, c)).lineLimit(1) }
+            } label: { Text(text(r, c).isEmpty ? "Choose" : text(r, c)).lineLimit(1).nativeWords() }
                 .menuStyle(.borderlessButton).accessibilityLabel(label).accessibilityValue(text(r, c))
         default:
             if store.canEdit {

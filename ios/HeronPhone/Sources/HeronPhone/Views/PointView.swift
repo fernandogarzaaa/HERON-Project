@@ -87,7 +87,7 @@ struct PointView: View {
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .background(Look.raised, in: .rect(cornerRadius: 22))
                     Button { ask(note) } label: {
-                        Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 46, height: 46)
+                        Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 46, height: 46).fixedPlace()
                             .foregroundStyle(empty ? Look.ink2 : Look.onAccent).background(empty ? Look.raised : Look.accent, in: .circle)
                     }
                     .disabled(empty || isAway).accessibilityLabel("Send")

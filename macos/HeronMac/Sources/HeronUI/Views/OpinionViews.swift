@@ -21,7 +21,7 @@ struct OpinionSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Second opinion").font(HeronFont.title2).foregroundStyle(theme.ink)
                 Spacer()
-                Button("Close") { store.close() }.keyboardShortcut(.cancelAction)
+                Button(words: "Close") { store.close() }.keyboardShortcut(.cancelAction)
             }
             switch store.step {
             case .asking(let session): OpinionForm(model: model, session: session)
@@ -69,7 +69,7 @@ private struct OpinionForm: View {
                     if candidates.filter({ $0.blocked == nil }).count < store.allowed.lowerBound {
                         note("Add another model account on the Agents page first. An API key or a subscription both work.")
                     }
-                    Picker("Arguing", selection: Binding(get: { store.rounds }, set: { count in Task { await store.setRounds(count) } })) {
+                    HPicker("Arguing", selection: Binding(get: { store.rounds }, set: { count in Task { await store.setRounds(count) } })) {
                         Text("Don't argue, only compare").tag(0)
                         Text("One round").tag(1)
                         Text("Up to two rounds").tag(2)

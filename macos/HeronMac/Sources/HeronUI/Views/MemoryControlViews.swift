@@ -18,7 +18,7 @@ struct MemoryImpactSheet: View {
             HStack {
                 Text("Memory #\(memory.id)").font(HeronFont.title2).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+                Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
             }
             if let impact {
                 ScrollView {
@@ -42,7 +42,7 @@ struct MemoryImpactSheet: View {
             }
             if let failure {
                 Text(failure).foregroundStyle(theme.danger)
-                Button("Refresh details") { Task { await load() } }
+                Button(words: "Refresh details") { Task { await load() } }
             }
         }
         .foregroundStyle(theme.ink)
@@ -162,7 +162,7 @@ struct AnswerMemorySheet: View {
             HStack {
                 Text("Memories supplied with this answer").font(HeronFont.title2).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("These are the confirmed facts included automatically in the final prompt. The model may have used only some of them.")
                 .font(HeronFont.sub).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
@@ -184,7 +184,7 @@ struct AnswerMemorySheet: View {
                                     Text(verbatim: fact.snippet).textSelection(.enabled)
                                     Spacer()
                                     if context.ticket != nil && alternative == nil {
-                                        Button("Ask without this…") { selected = fact.id }
+                                        Button(words: "Ask without this…") { selected = fact.id }
                                             .accessibilityLabel("Ask without memory #\(fact.id)")
                                             .disabled(busy)
                                     }
@@ -203,7 +203,7 @@ struct AnswerMemorySheet: View {
             if busy { ProgressView("Asking for a fresh answer…") }
             if let failure {
                 Text(failure).foregroundStyle(theme.danger)
-                Button("Refresh list") { Task { await load() } }.disabled(busy)
+                Button(words: "Refresh list") { Task { await load() } }.disabled(busy)
             }
         }
         .padding(Spacing.s6)

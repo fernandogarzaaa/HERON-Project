@@ -175,7 +175,7 @@ struct ConversationView: View {
                 if let text = model.incoming { if let post = teamPost(text) { theirs(post) } else { theirs(text, 0) } }
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(model.openID.flatMap { model.live[$0]?.doing } ?? team?.speaker.map { "\($0.name) has the word" } ?? "Working on it").foregroundStyle(Look.ink2).lineLimit(1)
+                    Text(model.openID.flatMap { model.live[$0]?.doing } ?? team?.speaker.map { "\($0.name) has the word" } ?? "Working on it").foregroundStyle(Look.ink2).lines(1)
                 }
                 .font(.subheadline)
             }
@@ -256,7 +256,7 @@ struct ConversationView: View {
 
     private func round(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(Look.onAccent).frame(width: 46, height: 46).background(Look.accent, in: .circle)
+            Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(Look.onAccent).frame(width: 46, height: 46).fixedPlace().background(Look.accent, in: .circle)
         }
         .accessibilityLabel(label)
     }
@@ -300,7 +300,7 @@ struct HistoryView: View {
                 read(chat.id)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chat.title.isEmpty ? "New conversation" : PageWish.short(chat.title)).foregroundStyle(Look.ink).lineLimit(2)
+                    Text(chat.title.isEmpty ? "New conversation" : PageWish.short(chat.title)).foregroundStyle(Look.ink).lines(2)
                     Text(Date(timeIntervalSince1970: chat.updatedAt), format: .relative(presentation: .named)).font(.footnote).foregroundStyle(Look.ink2)
                 }
             }

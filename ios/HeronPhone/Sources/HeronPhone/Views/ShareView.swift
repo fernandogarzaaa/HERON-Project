@@ -119,13 +119,13 @@ struct ThingsRow: View {
             ForEach(links, id: \.self) { link in
                 row("link") {
                     Text(link.host() ?? "").fontWeight(.semibold)
-                    Text(link.absoluteString).font(.footnote).foregroundStyle(Look.ink2).lineLimit(2)
+                    Text(link.absoluteString).font(.footnote).foregroundStyle(Look.ink2).lines(2)
                 }
             }
             ForEach(things.filter { !$0.isPicture }) { thing in
                 row("doc.text") {
-                    Text(thing.name).fontWeight(.semibold).lineLimit(1)
-                    Text((thing.text ?? "").prefix(200)).font(.footnote).foregroundStyle(Look.ink2).lineLimit(2)
+                    Text(thing.name).fontWeight(.semibold).lines(1)
+                    Text((thing.text ?? "").prefix(200)).font(.footnote).foregroundStyle(Look.ink2).lines(2)
                 }
             }
             if things.contains(where: \.isPicture) {
@@ -138,7 +138,7 @@ struct ThingsRow: View {
 
     private func row(_ symbol: String, @ViewBuilder _ words: () -> some View) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(Look.outside).frame(width: 26).accessibilityHidden(true)
+            Image(systemName: symbol).foregroundStyle(Look.outside).frame(width: 26).fixedPlace().accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2, content: words)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

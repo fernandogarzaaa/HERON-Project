@@ -14,7 +14,7 @@ struct JobModelPrivacy: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             if let review {
-                Picker("AI privacy", selection: $selection) {
+                HPicker("AI privacy", selection: $selection) {
                     Text(JobModelPolicy.configured.title).tag(JobModelPolicy.configured)
                     Text(JobModelPolicy.localOnly.title).tag(JobModelPolicy.localOnly)
                     Text(JobModelPolicy.zeroRetention.title).tag(JobModelPolicy.zeroRetention)

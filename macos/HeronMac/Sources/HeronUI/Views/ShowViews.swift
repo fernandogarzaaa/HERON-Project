@@ -230,7 +230,7 @@ private struct ShowStepsView: View {
                         TextField("What this step should do", text: text(step), axis: .vertical).textFieldStyle(.plain).foregroundStyle(theme.ink)
                             .accessibilityLabel("Step \(index + 1)")
                         HStack(spacing: Spacing.s2) {
-                            Picker("Done by", selection: how(step)) {
+                            HPicker("Done by", selection: how(step)) {
                                 ForEach(ShownStep.How.allCases, id: \.self) { Text(ShowStore.title($0, agentName: model.agentName)).tag($0) }
                             }.pickerStyle(.menu).controlSize(.small).fixedSize()
                             if step.asks { HTag("Asks you first") }
@@ -259,10 +259,7 @@ private struct ShowStepsView: View {
                                 Text("Heron read this on your screen. Check that it's right.").font(HeronFont.foot).foregroundStyle(theme.ink2)
                             }
                         }
-                        Picker("When repeated", selection: Binding(get: { input.changes }, set: { store.setInput(input.name, changes: $0) })) {
-                            Text("Changes each time").tag(true)
-                            Text("Stays the same").tag(false)
-                        }.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityLabel("\(input.name) when repeated")
+                        HSegments("When repeated", selection: Binding(get: { input.changes }, set: { store.setInput(input.name, changes: $0) }), [true, false]) { $0 ? "Changes each time" : "Stays the same" }.fixedSize().accessibilityLabel("\(input.name) when repeated")
                     }
                     .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                 }

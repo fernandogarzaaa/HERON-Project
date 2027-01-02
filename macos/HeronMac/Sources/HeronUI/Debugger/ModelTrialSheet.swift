@@ -167,20 +167,20 @@ struct ModelTrialSheet: View {
             HStack {
                 Text("Compare models").font(HeronFont.title2.bold())
                 Spacer()
-                Button("Start over") {
+                Button(words: "Start over") {
                     share = false
                     Task { await store.load() }
                 }.disabled(store.busy || store.stopping)
                 if store.busy {
-                    Button("Stop waiting") { store.stopWaiting() }.keyboardShortcut(.cancelAction)
+                    Button(words: "Stop waiting") { store.stopWaiting() }.keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(words: "Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
             }
             Text("Four synthetic tasks use invented examples and one simulated tool. No customer data or live tools are involved. This comparison leaves your default unchanged.")
                 .foregroundStyle(.secondary)
             if store.mayBeShared || canRetrySharing {
-                Button("Stop sharing with paired phones") {
+                Button(words: "Stop sharing with paired phones") {
                     share = false
                     Task { await store.stopSharing() }
                 }.disabled(store.stopping)
@@ -216,7 +216,7 @@ struct ModelTrialSheet: View {
                     Text("Choose a candidate to preview the total cost. This step makes no model calls.")
                     ForEach(options.candidates) { choice in
                         Button { Task { await store.estimate(choice.id) } } label: {
-                            Text(verbatim: choice.label)
+                            Text(verbatim: choice.label).nativeWords()
                         }
                     }
                 }
@@ -236,7 +236,7 @@ struct ModelTrialSheet: View {
                     Text("This comparison will stay on your Mac. To share a new result, start over for a fresh estimate.")
                         .font(HeronFont.foot).foregroundStyle(.secondary)
                 }
-                Button("Accept estimate and run comparison") {
+                Button(words: "Accept estimate and run comparison") {
                     let agreed = share && store.canShareEstimate
                     Task { await store.confirm(quote: plan.quote, share: agreed) }
                 }.disabled(store.stopping)

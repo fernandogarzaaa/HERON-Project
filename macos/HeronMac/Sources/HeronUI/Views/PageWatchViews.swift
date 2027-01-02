@@ -43,7 +43,7 @@ struct PageWatchSheet: View {
 
     @ViewBuilder private func fields(_ seen: PagePreview) -> some View {
         Text(Self.sees(seen)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-        Picker("Act when", selection: $draft.condition) {
+        HPicker("Act when", selection: $draft.condition) {
             ForEach(Self.conditions(for: seen), id: \.self) { Text($0.words).tag($0) }
         }
         .onChange(of: draft.condition) { draft.once = draft.condition.onceByDefault }
@@ -51,7 +51,7 @@ struct PageWatchSheet: View {
             TextField("Which words?", text: $draft.words, prompt: Text("in stock"))
         }
         if draft.condition.needsPrice, seen.prices.count > 1 {
-            Picker("Which price?", selection: $choice) {
+            HPicker("Which price?", selection: $choice) {
                 ForEach(Array(seen.prices.enumerated()), id: \.offset) { i, price in Text(price.choice).tag(i) }
             }
             .onChange(of: choice) { draft.price = seen.prices[choice] }
@@ -60,7 +60,7 @@ struct PageWatchSheet: View {
             TextField("At or under", text: $draft.amount, prompt: Text("50"))
             if let price = draft.price { Text("It is \(price.shown) now.").font(HeronFont.callout).foregroundStyle(theme.ink2) }
         }
-        Picker("Check", selection: $draft.every) {
+        HPicker("Check", selection: $draft.every) {
             Text("every 15 minutes").tag(15)
             Text("every hour").tag(60)
             Text("every 6 hours").tag(360)

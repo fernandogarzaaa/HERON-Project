@@ -108,7 +108,7 @@ struct StandInView: View {
             if !report.on {
                 small("Once this is on, questions you were asked go to your AI model: mail suggestions, commands and file names among them, with your earlier answers and what Memory knows about you. Passwords and keys are left out. New questions are guessed as they come.")
             }
-            Picker("At most", selection: Binding(get: { report.daily }, set: { daily in Task { await store.setDaily(daily) } })) {
+            HPicker("At most", selection: Binding(get: { report.daily }, set: { daily in Task { await store.setDaily(daily) } })) {
                 ForEach(Set([20, 50, 100, 200, 500, report.daily]).sorted(), id: \.self) { Text("\($0) guesses a day").tag($0) }
             }
             .fixedSize().disabled(store.isGuessing)

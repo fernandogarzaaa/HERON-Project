@@ -204,7 +204,7 @@ struct LocalModelsSection: View {
             }
             Spacer(minLength: 0)
             if app.running, !app.models.isEmpty {
-                Picker("Model in \(app.name)", selection: Binding(get: { store.choice(in: app) }, set: { store.pick($0, in: app) })) {
+                HPicker("Model in \(app.name)", selection: Binding(get: { store.choice(in: app) }, set: { store.pick($0, in: app) })) {
                     ForEach(app.models, id: \.self) { Text($0).tag($0) }
                 }
                 .labelsHidden().frame(maxWidth: 200).disabled(store.starting != nil)

@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Settings › Model › API key: OpenAI or Anthropic on the user's own API key.
@@ -23,10 +24,7 @@ struct APIKeyModelSection: View {
             }
             RowGroup {
                 VStack(alignment: .leading, spacing: Spacing.s3) {
-                    Picker("Provider", selection: Binding(get: { store.provider }, set: { store.pick($0) })) {
-                        ForEach(APIKeyProvider.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                    HSegments("Provider", selection: Binding(get: { store.provider }, set: { store.pick($0) }), APIKeyProvider.allCases, name: \.title).frame(maxWidth: HeronText.room(280))
                     .accessibilityLabel("API key provider")
 
                     VStack(alignment: .leading, spacing: Spacing.s1) {

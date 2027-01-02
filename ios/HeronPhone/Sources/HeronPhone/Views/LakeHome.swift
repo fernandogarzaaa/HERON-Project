@@ -1171,13 +1171,15 @@ struct LakeHome: View {
 
     /// The names of the kept pages, above their sails.
     private func sails(_ floating: [LittlePage]) -> some View {
-        LakePaced(world: animatedLake, still: still) {
+        // The widest title, and half of the widest sign around it.
+        let widest: CGFloat = typeSize.isLarge ? 116 : 84, half = widest / 2 + 30
+        return LakePaced(world: animatedLake, still: still) {
             ZStack {
                 ForEach(floating.filter { world?.afloat.contains("page-\($0.id)") == true }) { one in
                     let at = world?.spot("page-\(one.id)", up: 0.42) ?? .zero
                     Button { tapped("page-\(one.id)") } label: {
                         HStack(spacing: 5) {
-                            Text(one.title).lineLimit(1).frame(maxWidth: 84).fixedSize(horizontal: true, vertical: false)
+                            Text(one.title).lineLimit(1).frame(maxWidth: widest).fixedSize(horizontal: true, vertical: false)
                             if let ticks = one.ticks { Text("\(ticks.done)/\(ticks.of)").monospacedDigit().foregroundStyle(ticks.done == ticks.of ? Look.ok : Look.ink2) }
                         }
                         .font(.caption.weight(.semibold))
@@ -1186,11 +1188,12 @@ struct LakeHome: View {
                         .frame(minHeight: 44).contentShape(.rect)
                     }
                     .accessibilityLabel(one.ticks.map { "\(one.title), \($0.done) of \($0.of) done" } ?? one.title).accessibilityHint("Opens this page")
-                    .position(x: min(max(at.x, 72), max(72, size.width - 72)), y: at.y - 56)
+                    .position(x: min(max(at.x, half), max(half, size.width - half)), y: at.y - 56)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .fixedPlace()
     }
 
     /// Names above the bots that stand together. A tap says whom the next message is for.
@@ -1214,6 +1217,7 @@ struct LakeHome: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .fixedPlace()
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
     }
@@ -1289,7 +1293,10 @@ struct LakeHome: View {
     private var panelFraction: CGFloat {
         if case .outfits = panel { return typing ? 0.48 : 0.78 }
         if typing { return 0.3 }
+        // A question's buttons stay on the screen, or near its edge.
+        if typeSize.isLarge, case .ask = panel { return 0.74 }
         if typeSize.isAccessibilitySize { return 0.7 }
+        if typeSize.isLarge { return 0.62 }
         return panel == .travel || panel == .dressUp || panel == .feed ? 0.52 : 0.5
     }
 
@@ -1334,7 +1341,7 @@ struct LakeHome: View {
                 // Inside the field, and gone while something is typed, so the words keep all the room. A picture goes to one agent.
                 .overlay(alignment: .trailing) {
                     if empty, team == nil {
-                        Button { page = .point } label: { Image(systemName: "camera").foregroundStyle(Look.ink2).frame(width: 48, height: 48).contentShape(.rect) }
+                        Button { page = .point } label: { Image(systemName: "camera").foregroundStyle(Look.ink2).frame(width: 48, height: 48).fixedPlace().contentShape(.rect) }
                             .accessibilityLabel("Point at something and ask")
                     }
                 }
@@ -1348,7 +1355,7 @@ struct LakeHome: View {
                     write(job, in: team, to: name)
                 } else { give(job, to: to) }
             } label: {
-                Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 48, height: 48)
+                Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 48, height: 48).fixedPlace()
                     .foregroundStyle(empty ? Look.ink2 : Look.onAccent).background(empty ? Look.window : Look.accent, in: .circle)
             }
             .disabled(empty || model.status != .awake || model.sending != nil)
@@ -1624,7 +1631,7 @@ private final class MarkMemory {
 
 private extension View {
     func hudIcon() -> some View {
-        font(.subheadline.weight(.semibold)).frame(width: 36, height: 36)
+        font(.subheadline.weight(.semibold)).frame(width: 36, height: 36).fixedPlace()
             .foregroundStyle(Look.ink).background(Look.window.opacity(0.92), in: .capsule)
     }
 

@@ -41,7 +41,7 @@ struct ReachView: View {
                         Button { edited = job } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(job.title).foregroundStyle(Look.ink)
-                                Text(job.words).font(.footnote).foregroundStyle(Look.ink2).lineLimit(2)
+                                Text(job.words).font(.footnote).foregroundStyle(Look.ink2).lines(2)
                             }
                         }
                         .swipeActions { Button("Remove", role: .destructive) { reach.places.remove(job.id) } }

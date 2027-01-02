@@ -110,14 +110,10 @@ struct VoicePickers: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            Picker("Engine", selection: Binding(get: { engine }, set: { selectEngine($0) })) {
-                ForEach(options.engines, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            HSegments("Engine", selection: Binding(get: { engine }, set: { selectEngine($0) }), options.engines, name: \.title)
             .accessibilityLabel("Voice engine")
             HStack(spacing: Spacing.s2) {
-                Picker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
+                HPicker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
                     if let missing = options.missing(voice) {
                         Text("\(missing.name), not on this Mac").tag(missing.id).selectionDisabled()
                     }

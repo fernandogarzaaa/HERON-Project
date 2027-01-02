@@ -39,7 +39,7 @@ struct DocumentReviewSheet: View {
                 Text("Review a document").font(HeronFont.title2.bold())
                 Spacer()
                 if store.busy { ProgressView().controlSize(.small).accessibilityLabel("Checking review") }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -52,7 +52,7 @@ struct DocumentReviewSheet: View {
                     HStack {
                         Text("Saved on this Mac").font(HeronFont.headline)
                         Spacer()
-                        Button("Reload list") { Task { await store.load() } }.disabled(store.busy)
+                        Button(words: "Reload list") { Task { await store.load() } }.disabled(store.busy)
                     }
                     if store.saved.isEmpty && !store.busy && store.problem == nil {
                         Text("No reviews yet.").foregroundStyle(.secondary)
@@ -77,7 +77,7 @@ struct DocumentReviewSheet: View {
             Toggle("I reviewed this text and removed sensitive details.", isOn: $store.document.reviewed)
             Toggle("This review can wait.", isOn: $store.document.nonurgent)
             Toggle("Strict retention applies. Exclude delayed processing.", isOn: $store.document.strictRetention)
-            Button("Compare prices") { Task { await store.compare() } }.disabled(!store.canCompare)
+            Button(words: "Compare prices") { Task { await store.compare() } }.disabled(!store.canCompare)
             Text("Comparing prices stays on this Mac. A paid request starts only when you submit an option.").font(HeronFont.caption).foregroundStyle(.secondary)
         }.disabled(store.busy)
     }
@@ -115,7 +115,7 @@ struct DocumentReviewSheet: View {
                                     Text("About \(usd(choice.estimateUsd))").monospacedDigit()
                                     Text("Reserve \(usd(choice.reservedUsd))").font(HeronFont.caption).foregroundStyle(.secondary)
                                 }
-                                Button("Submit") { Task { await store.submit(choice) } }
+                                Button(words: "Submit") { Task { await store.submit(choice) } }
                                     .disabled(!store.canSubmit(choice, at: clock.date))
                                     .accessibilityLabel("Submit \(choice.window.title) review for about \(usd(choice.estimateUsd))")
                             }
@@ -134,7 +134,7 @@ struct DocumentReviewSheet: View {
                 Text(review.window.title)
                 Spacer()
                 if review.canCheck {
-                    Button("Check status") { Task { await store.check(review) } }.disabled(store.busy)
+                    Button(words: "Check status") { Task { await store.check(review) } }.disabled(store.busy)
                 }
             }
             let date = Date(timeIntervalSince1970: review.created).formatted(date: .abbreviated, time: .shortened)
@@ -162,16 +162,16 @@ struct DocumentReviewSheet: View {
     @ViewBuilder
     private func removal(_ review: ReviewReceipt) -> some View {
         if review.chargedUsd != nil {
-            Button("Remove") { Task { await store.remove(review, charged: true) } }.disabled(store.busy)
+            Button(words: "Remove") { Task { await store.remove(review, charged: true) } }.disabled(store.busy)
         } else if removing == review.id {
             Text("Did OpenAI charge for this review? Check your provider bill first. If it is still running, you won’t get its answer.").font(HeronFont.callout)
             HStack {
-                Button("Charged, remove it") { Task { await store.remove(review, charged: true) } }
-                Button("Not charged, remove it") { Task { await store.remove(review, charged: false) } }
-                Button("Keep it") { removing = nil }
+                Button(words: "Charged, remove it") { Task { await store.remove(review, charged: true) } }
+                Button(words: "Not charged, remove it") { Task { await store.remove(review, charged: false) } }
+                Button(words: "Keep it") { removing = nil }
             }.disabled(store.busy)
         } else {
-            Button("Remove…") { removing = review.id }.disabled(store.busy)
+            Button(words: "Remove…") { removing = review.id }.disabled(store.busy)
         }
     }
 

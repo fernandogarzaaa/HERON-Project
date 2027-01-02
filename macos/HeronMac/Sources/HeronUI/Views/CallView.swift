@@ -303,7 +303,7 @@ struct VoiceMenu: View {
                 }
             }
         } label: {
-            Label("Voice", systemImage: "waveform")
+            Label("Voice", systemImage: "waveform").nativeWords()
         }
         .fixedSize()
         .help("Choose the voice, and hear it")

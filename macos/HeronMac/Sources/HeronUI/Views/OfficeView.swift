@@ -189,7 +189,7 @@ struct OfficeView: View {
             SectionLabel("Known for")
             Text(OfficeWords.known(agent.rank)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if let manner = agent.manner {
-                Picker("Small talk", selection: Binding(get: { manner }, set: { new in Task { await store.setManner(new) } })) {
+                HPicker("Small talk", selection: Binding(get: { manner }, set: { new in Task { await store.setManner(new) } })) {
                     ForEach(OfficeWords.manners, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 .fixedSize()

@@ -54,10 +54,10 @@ private struct TaskRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: mark.symbol).foregroundStyle(mark.color).font(.body.weight(.semibold)).frame(width: 20)
+            Image(systemName: mark.symbol).foregroundStyle(mark.color).font(.body.weight(.semibold)).frame(width: 20).fixedPlace()
             Text(task.title).strikethrough(task.state == "dropped").foregroundStyle(task.state == "open" || task.state == "review" ? Look.ink : Look.ink2)
             Spacer(minLength: 0)
-            Text(task.owner).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+            Text(task.owner).font(.subheadline).foregroundStyle(Look.ink2).lines(1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(mark.words): \(task.title), \(task.owner)")
@@ -122,7 +122,7 @@ struct GatherPanel: View {
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .background(Look.raised, in: .rect(cornerRadius: 22))
                 Button(action: start) {
-                    Group { if starts { ProgressView() } else { Image(systemName: "arrow.up").font(.body.weight(.bold)) } }.frame(width: 48, height: 48)
+                    Group { if starts { ProgressView() } else { Image(systemName: "arrow.up").font(.body.weight(.bold)) } }.frame(width: 48, height: 48).fixedPlace()
                         .foregroundStyle(isReady ? Look.onAccent : Look.ink2).background(isReady ? Look.accent : Look.raised, in: .circle)
                 }
                 .disabled(!isReady).accessibilityLabel("Start")
@@ -136,8 +136,8 @@ struct GatherPanel: View {
                             HStack(spacing: 12) {
                                 HStack(spacing: -12) { ForEach(team.members, id: \.name) { Face(look: $0.look, size: 34) } }
                                 VStack(alignment: .leading) {
-                                    Text(team.title ?? team.names).fontWeight(.semibold).lineLimit(1)
-                                    Text(team.names).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                                    Text(team.title ?? team.names).fontWeight(.semibold).lines(1)
+                                    Text(team.names).font(.subheadline).foregroundStyle(Look.ink2).lines(1)
                                 }
                                 Spacer(minLength: 0)
                             }

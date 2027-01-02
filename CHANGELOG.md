@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- On the Mac, buttons, menus, pop-ups and the run list now follow Settings › Appearance › Text size as well. Up to size M they look as before.
+- On iPhone, the largest text sizes no longer push signs out of their buttons. The catch book gives its pages and notes more room, and a question's buttons stay within reach.
+
 ## 0.4.4 — 2027-01-02
 
 - What this list says about the iPhone comes with its next version.

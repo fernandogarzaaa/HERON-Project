@@ -88,7 +88,7 @@ struct CallView: View {
             action()
         } label: {
             VStack(spacing: 5) {
-                Image(systemName: symbol).font(.title2).frame(width: 64, height: 64).foregroundStyle(on ? Color(hex: 0x17293A) : .white).background(on ? .white : back, in: .circle)
+                Image(systemName: symbol).font(.title2).frame(width: 64, height: 64).fixedPlace().foregroundStyle(on ? Color(hex: 0x17293A) : .white).background(on ? .white : back, in: .circle)
                 Text(label).font(.footnote)
             }
             .frame(width: 76)

@@ -161,7 +161,7 @@ struct VoicePicker: View {
             .disabled(!voice.isHere)
             .accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
             if voice.isClone {
-                Button { deletes = (voice, selection) } label: { Image(systemName: "trash").foregroundStyle(Look.ink2).frame(width: 44, height: 56).contentShape(.rect) }
+                Button { deletes = (voice, selection) } label: { Image(systemName: "trash").foregroundStyle(Look.ink2).frame(width: 44, height: 56).fixedPlace().contentShape(.rect) }
                     .accessibilityLabel("Delete \(voice.title)")
             }
         }

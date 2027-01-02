@@ -40,7 +40,7 @@ struct CallsView: View {
             Text("Send an agent to a call").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
             TextField("Call link, such as https://meet.google.com/…", text: Bindable(store).link)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Call link")
-            Picker("Agent", selection: Bindable(store).agent) {
+            HPicker("Agent", selection: Bindable(store).agent) {
                 ForEach(model.agents.agents) { Text($0.name).tag($0.id) }
             }
             .fixedSize()
