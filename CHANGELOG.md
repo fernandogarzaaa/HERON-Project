@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.4 — 2027-01-02
+
+- What this list says about the iPhone comes with its next version.
+- A simpler Agents page on Mac and in the browser. Say what you want done, and Heron picks the agent or the team for it and tells you who does what before you start. You can still choose the team yourself, ask several AIs or pick one agent.
+- Click any agent, your main one too, to see its profile: who it is, what it may do and its latest work, with menus for its AI provider and model.
+- Describe who you need and Heron fills in the new agent, or say what to change about one. You see everything first, and nothing is saved until you say so.
+- You can rename an agent. An archived agent can come back as it was.
+- On Mac, a notification tells you when Heron stops to ask something while you look at something else. It says who asks, not what about. Click it to open that question. It goes away when you answer, also on another device. See [When Heron needs you](docs/features/needs-you.md).
+- The menu bar panel also lists the question of the open chat.
+- On iPhone, a tapped question opens that question. Settings says when notifications are off or could not be set up, and Settings › Phone on the Mac names a phone that gets none.
+- In quiet hours, notifications on the Mac arrive without a sound, except urgent ones. On iPhone, a step that was put aside for you is silent then too.
+- A job that keeps failing tells you the first time and then once a day, not at every run.
+- A step from a chat that waits in the Inbox names the chat, not a job called “user”.
+- **Launch Heron at login** is now called **Keep schedules running after I quit**, which is what it does. Its text no longer contradicts the one above it.
+- Click the Mac's notification about a job that waits for your yes to open that step.
+- Agents can look things up at the same time. When a question splits into parts that only need reading or research, Heron sends out up to four agents or helpers at once and combines their reports. They can't change anything, they ask you one after another, and your spending limits hold. See [Agents and teams](docs/features/agent-teams.md#all-your-agents-in-one-chat).
+- Your chat stays free during longer research. Heron sends agents off in the background, and when all have ended it gives you one answer in the same chat. With "Keep working while I'm away" on, the research goes on after a restart or a usage limit. See [Agents and teams](docs/features/agent-teams.md#research-in-the-background).
+- Heron keeps short [lessons from finished jobs](docs/features/lessons.md): what failed, what worked, what to skip next time. A new lesson waits under To check in Memories, and only the ones you confirm are used. Conversations with outside content teach nothing.
+- Heron can read its own code. Ask how it works inside, what is new, or how it is built, published and updated, and it answers from the version you are running. See [Heron knows itself](docs/features/self-knowledge.md).
+- Heron can change its own code when you ask for something it can't do. The Evolution page on the Mac has a place to choose the folder with its code. Each change starts from the newest published code, in a separate copy, and has to pass Heron's security tests. You see every line before it goes anywhere. See [Heron changes its own code](docs/features/own-code.md).
+- Heron refuses a change to itself that touches its permissions, its sandbox, its security tests or how it is released.
+- The Evolution page is shorter: what Heron is changing, what it couldn't do, and what waits for you. Everything else is under Details.
+- Connect Telegram in the Mac app: paste your bot's token in Settings › Phone, scan one code and press Start. See [Telegram, models on your Mac, and heads-ups](docs/features/easy-setup.md).
+- Use a model that runs on your Mac. Heron finds Ollama and LM Studio by itself, in Settings › Model and when you first set it up, and gives the model enough room for its instructions.
+- Settings › General has switches for the morning brief, meetings, urgent email and quiet hours. Turning on Agent Link for the first time turns the first three on, as its page says.
+- The "Phone connection" line in Settings is gone. It only ever meant Telegram, and said "Not connected" with an iPhone paired.
+- The button about schedules under "Keep working while I'm away" opens the page that has the switch.
+- **How well I know you**, in Memory on the Mac: Heron guesses how you answer its questions, without seeing your answer, and shows how often it is right compared with always guessing yes. It is off until you start it, keeps to a daily limit you choose, and a guess never sends, approves or pays anything. See [How well I know you](docs/features/how-well-i-know-you.md).
+- See what came in and went out of your Philippine bank and e-wallet accounts. Add a statement from GCash, Maya, BDO, BPI or another bank on the Bills page, as a PDF (also a locked one) or CSV. It is read on your computer without AI, and your password for the file is not kept. You choose whether conversations may use it. See [Statements](docs/features/statements.md).
+- Bills finds mail about an SOA, eSOA, eStatement or eBill, and reads amounts written like P1,234.50.
+- On iPhone, the [Mobile Office](docs/features/phone.md) is your team's office, as on the Mac: every agent has a desk of its own, works there when it has a job, comes to the gold mat when it waits for you, and takes a break when it is free. It has the furniture you arranged on the Mac. Move the room with a finger and pinch to come closer. A name with an arrow at the edge leads to whoever is out of sight.
+- On Mac, choosing a Mobile Office room keeps the whole team in the [office](docs/features/office.md), at their desks, in that room's style. Before, only the main agent was there.
+- On iPhone and Mac, up to four of your other agents stand beside your main one on the outdoor floors. Their names stay clear of the "Unrestricted mode" notice, and a tap on one opens what you can do with it. The clock and the battery stay readable in front of dark walls.
+- When you feed Heron, you see it eat: the treat comes to its mouth, loses a bite three times, and is gone. This now also works on the lake on iPhone and in the team's office on Mac, where no food was shown before. All eleven characters eat this way. The feeding panel says which treat was the last one, not the "favourite". See [Feed treat](docs/features/phone.md#feed-treat).
+- There is one focus timer. The lake, the office and the iPhone show the same one, and you can pause or stop it from any of them. A focus you finish on the iPhone while it is away from your Mac still counts.
+- Focus days add up and are never lost. Everything that has grown on your lake stays.
+- While you focus, Heron reads beside you. Fishing now always means that Heron is working, and sleeping that your computer can't be reached.
+- In the office, the coffee mug starts a break, a newspaper on the desk brings the morning briefing, and the lamp switches its light.
+- The office and the iPhone say why it rains. The iPhone's lake has the same rain and snow as the Mac's.
+- An agent's level rises only for jobs that made or changed something. Levels you have stay.
+- On iPhone, every hat is free to wear, as on the Mac.
+- With more than twelve agents, the office always shows the ones that wait for you.
+- On Mac, the lake, calls and the office move evenly on every screen, also on one that shows 100 or 144 pictures a second. Today, calls, the office, visits and the recap open without waiting for their 3D place, and a page that lies under a call or the recap stops drawing. A long answer no longer slows down everything that moves while its words arrive.
+- On iPhone, the lake opens and changes its place without standing still: the 3D place is built while you can already tap, and the last one stays until the next is there. The view from the office's windows comes in the same way.
+- Words are larger everywhere in the Mac app, on the iPhone and in the browser, also the names in the office and on the lake. On the Mac, Settings › Appearance › Text size now changes every word; before, it changed only the replies. The iPhone keeps following the text size in iOS Settings.
+
 ## 0.4.3 — 2027-01-02
 
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.
@@ -15,23 +61,12 @@
 - With **Launch Heron at login** on, the Mac app no longer says that another Heron runs your schedules after you quit and open it again. The login item finishes the job it is in, steps back while Heron is open, and takes over when you quit. So split-up jobs, looking after pull requests and refreshing your file search go on while it is open.
 - Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.
 - On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
-- A simpler Agents page on Mac and in the browser. Say what you want done, and Heron picks the agent or the team for it and tells you who does what before you start. You can still choose the team yourself, ask several AIs or pick one agent.
-- Click any agent, your main one too, to see its profile: who it is, what it may do and its latest work, with menus for its AI provider and model.
-- Describe who you need and Heron fills in the new agent, or say what to change about one. You see everything first, and nothing is saved until you say so.
-- You can rename an agent. An archived agent can come back as it was.
 - Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks. Pictures, recordings and documents you send along reach the agent too, and the office shows who is working.
 - With a Claude API key, a reply no longer fails with "Invalid signature in thinking block" after Heron loads a tool it needs in the middle of a conversation. Heron sends the step again and Claude answers.
-- On Mac, a notification tells you when Heron stops to ask something while you look at something else. It says who asks, not what about. Click it to open that question. It goes away when you answer, also on another device. See [When Heron needs you](docs/features/needs-you.md).
-- The menu bar panel also lists the question of the open chat.
-- On iPhone, a tapped question opens that question. Settings says when notifications are off or could not be set up, and Settings › Phone on the Mac names a phone that gets none.
-- In quiet hours, notifications on the Mac arrive without a sound, except urgent ones. On iPhone, a step that was put aside for you is silent then too.
-- A job that keeps failing tells you the first time and then once a day, not at every run.
-- A step from a chat that waits in the Inbox names the chat, not a job called “user”.
-- **Launch Heron at login** is now called **Keep schedules running after I quit**, which is what it does. Its text no longer contradicts the one above it.
 - Opened from Finder or started at login, Heron now finds `node`, `npx`, Homebrew and similar tools, so Codex, Gemini CLI, MCP servers and shell commands that need them run.
 - Gmail and Google Calendar under Apps and services no longer say "Connected" when you never signed in. Heron points you to Settings › Connections › Google instead. Other apps that sign in through the browser now always ask you to sign in.
 - A schedule or reminder that has to wait (for example on a subscription login) now sends you a notification, once, and says where to allow it. A one-time reminder stays in the list so you can press "Run now". When you ask for a reminder in chat, Heron says right away if it will have to wait.
-- A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked. Click the Mac's notification to open that step.
+- A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked.
 - After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
 - Removed advice to change a setting that does not exist when a reply is cut off, and corrected directions that named screens Heron does not have.
 - When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.
@@ -41,54 +76,6 @@
 - With the next iPhone version, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
 - With the next iPhone version, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
 - The conversations of an agent you removed stay, and you can still ask about them. Heron answers there, but it changes and runs nothing. Start a new conversation when you want something done.
-- Agents can look things up at the same time. When a question splits into parts that only need reading or research, Heron sends out up to four agents or helpers at once and combines their reports. They can't change anything, they ask you one after another, and your spending limits hold. See [Agents and teams](docs/features/agent-teams.md#all-your-agents-in-one-chat).
-- Your chat stays free during longer research. Heron sends agents off in the background, and when all have ended it gives you one answer in the same chat. With "Keep working while I'm away" on, the research goes on after a restart or a usage limit. See [Agents and teams](docs/features/agent-teams.md#research-in-the-background).
-## Unreleased
-
-- Heron keeps short [lessons from finished jobs](docs/features/lessons.md): what failed, what worked, what to skip next time. A new lesson waits under To check in Memories, and only the ones you confirm are used. Conversations with outside content teach nothing.
-## Unreleased
-
-- Heron can read its own code. Ask how it works inside, what is new, or how it is built, published and updated, and it answers from the version you are running. See [Heron knows itself](docs/features/self-knowledge.md).
-- Heron can change its own code when you ask for something it can't do. The Evolution page on the Mac has a place to choose the folder with its code. Each change starts from the newest published code, in a separate copy, and has to pass Heron's security tests. You see every line before it goes anywhere. See [Heron changes its own code](docs/features/own-code.md).
-- Heron refuses a change to itself that touches its permissions, its sandbox, its security tests or how it is released.
-- The Evolution page is shorter: what Heron is changing, what it couldn't do, and what waits for you. Everything else is under Details.
-## Unreleased
-
-- Connect Telegram in the Mac app: paste your bot's token in Settings › Phone, scan one code and press Start. See [Telegram, models on your Mac, and heads-ups](docs/features/easy-setup.md).
-- Use a model that runs on your Mac. Heron finds Ollama and LM Studio by itself, in Settings › Model and when you first set it up, and gives the model enough room for its instructions.
-- Settings › General has switches for the morning brief, meetings, urgent email and quiet hours. Turning on Agent Link for the first time turns the first three on, as its page says.
-- The "Phone connection" line in Settings is gone. It only ever meant Telegram, and said "Not connected" with an iPhone paired.
-- The button about schedules under "Keep working while I'm away" opens the page that has the switch.
-## Unreleased
-
-- **How well I know you**, in Memory on the Mac: Heron guesses how you answer its questions, without seeing your answer, and shows how often it is right compared with always guessing yes. It is off until you start it, keeps to a daily limit you choose, and a guess never sends, approves or pays anything. See [How well I know you](docs/features/how-well-i-know-you.md).
-## Unreleased
-
-- See what came in and went out of your Philippine bank and e-wallet accounts. Add a statement from GCash, Maya, BDO, BPI or another bank on the Bills page, as a PDF (also a locked one) or CSV. It is read on your computer without AI, and your password for the file is not kept. You choose whether conversations may use it. See [Statements](docs/features/statements.md).
-- Bills finds mail about an SOA, eSOA, eStatement or eBill, and reads amounts written like P1,234.50.
-## Unreleased
-
-- On iPhone, the [Mobile Office](docs/features/phone.md) is your team's office, as on the Mac: every agent has a desk of its own, works there when it has a job, comes to the gold mat when it waits for you, and takes a break when it is free. It has the furniture you arranged on the Mac. Move the room with a finger and pinch to come closer. A name with an arrow at the edge leads to whoever is out of sight.
-- On Mac, choosing a Mobile Office room keeps the whole team in the [office](docs/features/office.md), at their desks, in that room's style. Before, only the main agent was there.
-- On iPhone and Mac, up to four of your other agents stand beside your main one on the outdoor floors. Their names stay clear of the "Unrestricted mode" notice, and a tap on one opens what you can do with it. The clock and the battery stay readable in front of dark walls.
-## Unreleased
-
-- When you feed Heron, you see it eat: the treat comes to its mouth, loses a bite three times, and is gone. This now also works on the lake on iPhone and in the team's office on Mac, where no food was shown before. All eleven characters eat this way. The feeding panel says which treat was the last one, not the "favourite". See [Feed treat](docs/features/phone.md#feed-treat).
-## Unreleased
-
-- There is one focus timer. The lake, the office and the iPhone show the same one, and you can pause or stop it from any of them. A focus you finish on the iPhone while it is away from your Mac still counts.
-- Focus days add up and are never lost. Everything that has grown on your lake stays.
-- While you focus, Heron reads beside you. Fishing now always means that Heron is working, and sleeping that your computer can't be reached.
-- In the office, the coffee mug starts a break, a newspaper on the desk brings the morning briefing, and the lamp switches its light.
-- The office and the iPhone say why it rains. The iPhone's lake has the same rain and snow as the Mac's.
-- An agent's level rises only for jobs that made or changed something. Levels you have stay.
-- On iPhone, every hat is free to wear, as on the Mac.
-- With more than twelve agents, the office always shows the ones that wait for you.
-- On Mac, the lake, calls and the office move evenly on every screen, also on one that shows 100 or 144 pictures a second. Today, calls, the office, visits and the recap open without waiting for their 3D place, and a page that lies under a call or the recap stops drawing. A long answer no longer slows down everything that moves while its words arrive.
-- On iPhone, the lake opens and changes its place without standing still: the 3D place is built while you can already tap, and the last one stays until the next is there. The view from the office's windows comes in the same way.
-## Unreleased
-
-- Words are larger everywhere in the Mac app, on the iPhone and in the browser, also the names in the office and on the lake. On the Mac, Settings › Appearance › Text size now changes every word; before, it changed only the replies. The iPhone keeps following the text size in iOS Settings.
 
 ## 0.4.2 — 2027-01-01
 

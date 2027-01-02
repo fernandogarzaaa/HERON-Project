@@ -5701,6 +5701,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_release_is_prepared_by_heron_and_by_no_bot() {
+        let ws = tempfile::tempdir().unwrap();
+        let (agent, _) = agent_with(ScriptedLlm::new(vec![]), Mode::Yolo, Arc::new(DenyAll), ws.path());
+        save_agent(&agent.store, "Mango", "yolo", |_| {});
+        let refused = |ctx: &ToolCtx| crate::own_code::release::refusal(ctx).is_some_and(|why| why.contains("only when my maker asks"));
+        let (herons, mangos) = (Session::create(&agent.store, "").unwrap(), Session::create(&agent.store, "").unwrap());
+        assert!(!refused(&agent.tool_ctx(&herons.id)));
+        let child = agent.as_colleague(&agent.colleague("Mango", &herons.id).unwrap(), &null_sink()).unwrap();
+        assert!(refused(&child.tool_ctx(&herons.id)), "work handed to a bot");
+        agent.store.kv_set(&format!("session_agent:{}", mangos.id), "mango").unwrap();
+        assert!(refused(&agent.tool_ctx(&mangos.id)), "a bot's own chat");
+        crate::agents::archive(&agent.store, "mango").unwrap();
+        assert!(refused(&agent.tool_ctx(&mangos.id)), "the chat of a bot that is gone");
+    }
+
+    #[tokio::test]
     async fn a_named_agents_ask_rule_is_once_only_and_its_never_rule_refuses() {
         struct ForConversation(std::sync::atomic::AtomicUsize);
         #[async_trait::async_trait]

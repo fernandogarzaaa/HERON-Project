@@ -1,5 +1,6 @@
 import SwiftUI
 import HeronCore
+import HeronText
 
 /// The parts of a profile, each a row that shows what it holds now and opens to change it.
 struct AgentProfileRows: View {
@@ -35,7 +36,7 @@ struct AgentProfileRows: View {
                 if isOpen { open.remove(part) } else { open.insert(part) }
             } label: {
                 HStack(spacing: Spacing.s3) {
-                    Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: 160, alignment: .leading)
+                    Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).frame(width: HeronText.room(160), alignment: .leading)
                     Text(value).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(HeronFont.sub).foregroundStyle(theme.ink3)

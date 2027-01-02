@@ -1,5 +1,6 @@
 import SwiftUI
 import HeronCore
+import HeronText
 
 /// "What do you want done?": the words, who does it, and Start.
 struct AgentStartBox: View {
@@ -159,7 +160,7 @@ private struct TeamChoices: View {
             Picker(role.title, selection: Binding(get: { roles[role] }, set: { store.roles?[role] = $0 })) {
                 ForEach(Array(plan.members.enumerated()), id: \.offset) { index, bot in Text(bot.name).tag(index) }
             }
-            .frame(width: 220)
+            .frame(width: HeronText.room(220))
             VStack(alignment: .leading, spacing: 2) {
                 Text(role.sentence).foregroundStyle(theme.ink2)
                 if showsReason { Text(plan.reason(for: role, at: roles[role])).foregroundStyle(theme.ink3) }

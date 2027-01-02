@@ -95,7 +95,9 @@ pub fn left(version: &str) -> String {
 /// Why the call is refused before anyone is asked.
 pub(crate) fn refusal(ctx: &ToolCtx) -> Option<&'static str> {
     let outside = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) || ctx.store.kv_get(&format!("tainted:{}", ctx.session_id)).is_some();
-    if outside || !matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("user")) || !matches!(crate::agents::bound_agent(&ctx.store, &ctx.session_id), Ok(None)) {
+    // Not by one of the bots either: not in its own conversation, nor with work handed to it here.
+    let by_a_bot = ctx.handed.is_some() || !matches!(crate::agents::bound_agent(&ctx.store, &ctx.session_id), Ok(None)) || crate::agents::agent_is_gone(&ctx.store, &ctx.session_id);
+    if outside || by_a_bot || !matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("user")) {
         return Some("a release is prepared only when my maker asks for it in their own conversation with me, with nothing from outside in it");
     }
     if own_change::checkout(&ctx.cfg).is_none() {
