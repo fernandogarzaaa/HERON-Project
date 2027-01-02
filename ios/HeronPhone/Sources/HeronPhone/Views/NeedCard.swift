@@ -24,10 +24,25 @@ struct NeedCard: View {
     @State private var failed = false
     @State private var setsUp = false
     @State private var signing = false
+    @State private var showsCommand = false
+
+    /// The plain sentence from Heron's gate. The signed card's own sentence wins, since it is what gets signed.
+    /// Without one (an older computer, or the demo) the title, which comes from the tool alone, stands in.
+    /// Never the summary or detail: those can be the raw command, or words the agent wrote.
+    private var sentence: String {
+        if let card { return card.sentence ?? card.title }
+        return need.cardSentence(signed: nil, who: model.who(need))
+    }
+
+    /// Everything that will be run or sent, exactly as it is.
+    private var command: String {
+        if let card { return card.text }
+        return !need.detail.isEmpty && need.detail != need.summary ? "\(need.summary)\n\(need.detail)" : need.summary
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label { Text(card?.title ?? need.title(who: model.who(need))).font(.headline) } icon: { Image(systemName: symbol).foregroundStyle(Look.waiting) }
+            Label { Text(verbatim: sentence).font(.headline) } icon: { Image(systemName: symbol).foregroundStyle(Look.waiting) }
             if changed { Text("This changed. Look at it again.").font(.subheadline.weight(.semibold)).foregroundStyle(Look.waiting) }
             if let card { signed(card) } else { plain }
             SideBySide {
@@ -60,24 +75,16 @@ struct NeedCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 .background(Look.dangerSoft, in: .rect(cornerRadius: 12))
         }
-        if let says = card.says {
+        showCommand
+        if showsCommand, let says = card.says {
             Text("What the agent says this does").font(.subheadline.weight(.medium))
             CodeBox(text: says, wraps: true)
-            Text("Exactly what it asks for").font(.subheadline.weight(.medium))
         }
-        CodeBox(text: card.text, wraps: true)
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Tool: \(card.tool)")
-            if let target = card.target { Text("Reaches: \(target)") }
-            if let folder = card.folder { Text("In: \(folder)") }
-        }
-        .font(.footnote).foregroundStyle(Look.ink2)
     }
 
     @ViewBuilder
     private var plain: some View {
-        Text(need.summary).font(need.tool == "shell" ? .callout.monospaced() : .callout)
-        if !need.detail.isEmpty && need.detail != need.summary { CodeBox(text: need.detail, wraps: true) }
+        showCommand
         if need.tainted { outside }
         if request != nil, failed {
             Text("Your computer didn't send all of it.").font(.subheadline).foregroundStyle(Look.ink2)
@@ -91,6 +98,30 @@ struct NeedCard: View {
             Label("Allow this at your computer. From the phone you can only say no.", systemImage: "laptopcomputer").font(.subheadline).foregroundStyle(Look.ink2)
         } else if Owner.way == nil, !model.isDemo {
             Text("Set a passcode on this phone to allow things from here.").font(.footnote).foregroundStyle(Look.ink2)
+        }
+    }
+
+    /// The raw command stays out of sight until asked for.
+    private var showCommand: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { showsCommand.toggle() } label: {
+                Label(showsCommand ? "Hide command" : "Show command", systemImage: showsCommand ? "chevron.down" : "chevron.right")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(showsCommand ? "Hides exactly what it asks for" : "Shows exactly what it asks for")
+            if showsCommand {
+                if card != nil { Text("Exactly what it asks for").font(.subheadline.weight(.medium)) }
+                CodeBox(text: command, wraps: true)
+                if let card {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Tool: \(card.tool)")
+                        if let target = card.target { Text("Reaches: \(target)") }
+                        if let folder = card.folder { Text("In: \(folder)") }
+                    }
+                    .font(.footnote).foregroundStyle(Look.ink2)
+                }
+            }
         }
     }
 
@@ -141,6 +172,38 @@ struct NeedCard: View {
             if await model.allow(need, card) { done?(true) }
             else if request == target { await draw() }
         }
+    }
+}
+
+/// A shorter card for the home screen and the list of jobs. Its one action opens the full card; it never allows anything itself.
+struct QuestionPreview: View {
+    let need: Need
+    let who: String
+    let action: String
+    let open: () -> Void
+    @State private var showsCommand = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: need.cardSentence(signed: nil, who: who)).font(.subheadline.weight(.semibold)).foregroundStyle(Look.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(action, action: open).font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                Spacer(minLength: 8)
+                Button(showsCommand ? "Hide command" : "Show command") { showsCommand.toggle() }
+                    .font(.subheadline).foregroundStyle(Look.ink2).frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            if showsCommand {
+                CodeBox(text: raw, wraps: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: need.id) { _, _ in showsCommand = false }
+    }
+
+    private var raw: String {
+        !need.detail.isEmpty && need.detail != need.summary ? need.summary + "\n" + need.detail : need.summary
     }
 }
 

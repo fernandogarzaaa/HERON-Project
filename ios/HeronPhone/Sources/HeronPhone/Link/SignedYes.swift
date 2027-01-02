@@ -28,7 +28,7 @@ public struct SigningKey: Equatable, Sendable {
 public struct ApprovalCard: Equatable, Sendable {
     private struct Text: Decodable {
         var v: Int, computer: String, phone: String, kind: String, id: String, nonce: String, until: Double
-        var tool: String, tainted: Bool, folder: String?, target: String?, who: String, says: String?, text: String, warnings: [String]?
+        var tool: String, tainted: Bool, folder: String?, target: String?, who: String, says: String?, text: String, warnings: [String]?, sentence: String?
     }
 
     public let bytes: Data
@@ -47,6 +47,8 @@ public struct ApprovalCard: Equatable, Sendable {
     public let text: String
     /// What is lost, sent or installed, in plain sentences.
     public let warnings: [String]
+    /// The plain sentence Heron's gate made for this call, signed with the rest. Nil from an older computer.
+    public let sentence: String?
 
     /// Throws for a card that is not about this need, this computer and this phone.
     init(_ bytes: Data, for need: Need, computer: String, phone: String) throws {
@@ -61,6 +63,7 @@ public struct ApprovalCard: Equatable, Sendable {
         }
         (self.bytes, nonce, until, tool, tainted) = (bytes, card.nonce, card.until, card.tool, card.tainted)
         (folder, target, who, says, text, warnings) = (card.folder, card.target, card.who, card.says, card.text, card.warnings ?? [])
+        sentence = card.sentence.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// What is signed.
@@ -70,7 +73,7 @@ public struct ApprovalCard: Equatable, Sendable {
 
     /// Whether the other card asks for the same thing in the same words.
     func shows(_ other: ApprovalCard) -> Bool {
-        (tool, who, text, tainted, warnings) == (other.tool, other.who, other.text, other.tainted, other.warnings) && (folder, target, says) == (other.folder, other.target, other.says)
+        (tool, who, text, tainted, warnings) == (other.tool, other.who, other.text, other.tainted, other.warnings) && (folder, target, says, sentence) == (other.folder, other.target, other.says, other.sentence)
     }
 
     /// What Face ID says it is for.

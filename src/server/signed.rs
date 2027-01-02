@@ -62,6 +62,11 @@ struct Card {
     text: String,
     /// What the owner should know before they say yes.
     warnings: Vec<String>,
+    /// The plain sentence Heron's gate makes for this call ([card_sentence]). Never from
+    /// the agent's own words about it.
+    /// Missing on cards from an older Heron, which are written exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sentence: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -417,6 +422,12 @@ fn draw_job(st: &super::ServerState, id: i64) -> std::result::Result<Drawn, supe
     Ok(Drawn { call, now, row: String::new(), folder: shown, target: None, who: crate::agents::main_agent_name(&st.app.store), says: None, text, warnings })
 }
 
+/// The gate's plain sentence for the card, from the call as it is now.
+fn sentence_of(drawn: &Drawn) -> String {
+    let target = drawn.now.target.as_deref();
+    crate::card_sentence::sentence(&drawn.who, &crate::card_sentence::Facts { tool: &drawn.call.tool, effect: drawn.now.effect, target, folder: Some(&drawn.now.folder), args: &drawn.call.args })
+}
+
 /// Heron's own words about a tool's call: the longer text of the Mac's card, and the short one when the longer one
 /// does not hold it. None when they are only the call's one argument over again.
 fn says(call: &AskedCall) -> Option<String> {
@@ -588,6 +599,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| anyhow::anyhow!("this computer gave no random numbers"))?;
     let nonce = BASE64.encode(nonce);
     let until = now + CARD_SECS;
+    let sentence = sentence_of(&drawn);
     let card = Card {
         v: 2,
         computer,
@@ -610,6 +622,7 @@ pub(super) async fn ask_yes(State(st): super::S, axum::Extension(phone): axum::E
         says: drawn.says.clone(),
         text: drawn.text,
         warnings: drawn.warnings,
+        sentence: Some(sentence),
     };
     let bytes = serde_json::to_vec(&card)?;
     let answer = json!({"card": BASE64.encode(&bytes)});
@@ -640,6 +653,12 @@ pub(super) async fn yes(State(st): super::S, axum::Extension(phone): axum::Exten
     let drawn = draw(&st, &card.about)?;
     if drawn.now != card.now || drawn.says != card.says || drawn.row != card.row {
         return Err(changed());
+    }
+    // The sentence the owner saw is part of what was signed.
+    if let Ok(shown) = serde_json::from_slice::<Card>(&card.bytes) {
+        if shown.sentence.is_some_and(|shown| shown != sentence_of(&drawn)) {
+            return Err(changed());
+        }
     }
     if !cards(&st).count(&phone.id, now) {
         return Err(super::ApiError(StatusCode::TOO_MANY_REQUESTS, format!("This phone allowed {MAX_AN_HOUR} things in the last hour. Answer this one at the Mac.")));

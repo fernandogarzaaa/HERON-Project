@@ -1194,7 +1194,13 @@ struct LakeHome: View {
     private var quests: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 9) {
-                ForEach(waiting, id: \.id) { one in quest("\(one.name) has a question", one.about) { openAsk(one.id) } }
+                ForEach(waiting, id: \.id) { one in
+                    QuestionPreview(need: one.need, who: one.name, action: "Review") { Buzz.tap(); openAsk(one.id) }
+                        .frame(width: 280, alignment: .leading)
+                        .padding(12)
+                        .background(Look.window, in: .rect(cornerRadius: 18))
+                        .disabled(model.sending != nil)
+                }
                 if !model.kept.isEmpty { keptQuest }
                 quest("Practice", "Interview, pitch or hard talk") { page = .practice }
                 if let heron = model.workers.first(where: { $0.id == "heron" }), heron.isBusy, model.needs(of: "heron").isEmpty {
@@ -1268,8 +1274,8 @@ struct LakeHome: View {
         quest(model.kept.count == 1 ? "1 thing you shared waits" : "\(model.kept.count) things you shared wait", "Send or remove") { page = .kept }
     }
 
-    private var waiting: [(id: String, name: String, about: String)] {
-        (["heron"] + bots.map(\.id)).compactMap { id in model.needs(of: id).first.map { (id, model.name(of: id), $0.summary) } }
+    private var waiting: [(id: String, name: String, need: Need)] {
+        (["heron"] + bots.map(\.id)).compactMap { id in model.needs(of: id).first.map { (id, model.name(of: id), $0) } }
     }
 
     private func quest(_ title: String, _ more: String, action: @escaping () -> Void) -> some View {

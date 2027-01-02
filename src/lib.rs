@@ -15,6 +15,7 @@ pub mod bot_channel;
 pub mod brief;
 pub mod calls;
 pub mod capability_gate;
+pub mod card_sentence;
 pub mod browser;
 pub mod browser_wait;
 pub mod channel;
