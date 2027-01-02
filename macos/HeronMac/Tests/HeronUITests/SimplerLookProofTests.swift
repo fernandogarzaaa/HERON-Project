@@ -42,7 +42,7 @@ final class SimplerLookProofTests: XCTestCase {
             let preferences = DisplayPreferences(defaults: TestDefaults.make())
             let model = try await makeModel(preferences)
             let end = dark ? "dark" : "light"
-            for page in [Destination.today, .chat, .projects, .agents, .jobs, .office, .settings, .bills] {
+            for page in [Destination.today, .chat, .projects, .agents, .jobs, .office, .settings, .bills, .inbox, .schedules, .evolution] {
                 model.go(page)
                 try await write(window(model), preferences, dir.appendingPathComponent("look-\(page)-\(end).png"), CGSize(width: 1200, height: 800), dark)
             }

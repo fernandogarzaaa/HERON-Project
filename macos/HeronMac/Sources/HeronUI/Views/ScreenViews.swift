@@ -183,29 +183,35 @@ struct InboxView: View {
             } else {
                 if inbox.showsWaiting && (inbox.approvals.waitingCount > 0 || !inbox.waitingWork.isEmpty) {
                     Section {
-                        ForEach(inbox.approvals.live) { entryRow(.live($0)).tag(InboxStore.Selection.live($0.id)) }
-                        ForEach(inbox.approvals.parked) { entryRow(.parked($0)).tag(InboxStore.Selection.parked($0.id)) }
-                        ForEach(inbox.waitingWork) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        rows(inbox.approvals.live.map(InboxEntry.live))
+                        rows(inbox.approvals.parked.map(InboxEntry.parked))
+                        rows(inbox.waitingWork.map(InboxEntry.suggestion))
                     } header: { SectionLabel("Waiting for you") }
                 }
                 if inbox.showsDelivered && !inbox.habits.isEmpty {
                     Section {
-                        ForEach(inbox.habits) { entryRow(.habit($0)).tag(InboxStore.Selection.habit($0.id)) }
+                        rows(inbox.habits.map(InboxEntry.habit))
                     } header: { SectionLabel("Schedule suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.offers.isEmpty {
                     Section {
-                        ForEach(inbox.offers) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        rows(inbox.offers.map(InboxEntry.suggestion))
                     } header: { SectionLabel("Suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.items.isEmpty {
                     Section {
-                        ForEach(inbox.items) { entryRow(.delivered($0)).tag(InboxStore.Selection.delivered($0.id)) }
+                        rows(inbox.items.map(InboxEntry.delivered))
                     } header: { SectionLabel("Delivered") }
                 }
             }
         }
         .listStyle(.inset).scrollContentBackground(.hidden)
+    }
+
+    /// Each row goes by its kind and number. Steps, suggestions and results are all numbered from 1, and with the number
+    /// alone a list this long drew the waiting step again where a result with the same number belonged.
+    private func rows(_ entries: [InboxEntry]) -> some View {
+        ForEach(entries) { entryRow($0).tag($0.id) }
     }
 
     private func entryRow(_ entry: InboxEntry) -> some View {
