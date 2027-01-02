@@ -7,11 +7,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    strategy: { fail-fast: false, max-parallel: 1, matrix: { os: [macos-15] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-15-intel] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - if: matrix.os == 'macos-15'
         run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-      - run: swiftc -swift-version 5 -target arm64-apple-macosx14.0 shared/HeronText/Sources/HeronText/*.swift probe/main.swift -o probe-app && perl -e 'alarm 200; exec "./probe-app"'
+      - run: swiftc -swift-version 5 -target $(uname -m)-apple-macosx14.0 shared/HeronText/Sources/HeronText/*.swift probe/main.swift -o probe-app && perl -e 'alarm 200; exec "./probe-app"'

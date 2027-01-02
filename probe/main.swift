@@ -20,8 +20,21 @@ struct Maybe: View {
     var body: some View { HPicker("Title here", selection: $box.maybe) { Text("Nobody").tag(Int?.none); Text("Plain tag").tag(3); Text("Optional tag").tag(Optional(4)) } }
 }
 struct Faced<S: PrimitiveButtonStyle>: View { let box: Box; let style: S; var body: some View { Menu("More") { Button("One") { box.pressed += 1 } }.menuStyle(.button).buttonStyle(style) } }
+struct Under<Face: View, Native: View>: View {
+    let symbol: String
+    @ViewBuilder let native: Native
+    @ViewBuilder let face: Face
+    var body: some View {
+        HStack(spacing: 6) { face; Image(systemName: symbol) }.font(HeronText.body).padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
+            .overlay { native.frame(maxWidth: .infinity, maxHeight: .infinity).opacity(0.02) }
+    }
+}
+struct RadioRep: View { let box: Box; var body: some View { PopupOf(box: box).labelsHidden().accessibilityRepresentation { PopupOf(box: box).labelsHidden() } } }
 @MainActor func cases() -> [Case] {
     [
+        Case(name: "under menu") { b in AnyView(Under(symbol: "chevron.down") { Menu("More of this") { Button("One") { b.pressed += 1 } } } face: { Text("More of this") }) },
+        Case(name: "under popup") { b in AnyView(Under(symbol: "chevron.down") { Picker("Title here", selection: Binding(get: { b.value }, set: { b.value = $0 })) { Text(words).tag(1); Text("Second").tag(2) }.labelsHidden() } face: { Text(words) }) },
         Case(name: "HPicker hidden") { b in AnyView(PopupOf(box: b).labelsHidden()) },
         Case(name: "HMenu") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }) },
         Case(name: "plain") { b in AnyView(Faced(box: b, style: .plain)) },
@@ -102,16 +115,16 @@ func onBackground(_ work: @escaping () -> Void) {
                     if press.isRunning { press.terminate() }
                 }
             }
-            if false {
+            if scale > 1 { for x in [14.0, fit.width - 14.0] {
                 opened = ""
-                let at = NSPoint(x: fit.width - 30, y: fit.height / 2)
+                let at = NSPoint(x: x, y: fit.height / 2 + 9)
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
                 }
                 let end = Date().addingTimeInterval(1.5)
                 while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
-                line += "  opened [\(opened)] value \(box.value) maybe \(String(describing: box.maybe)) pressed \(box.pressed)"
-                if c.name.hasPrefix("popup") { picture("_after") }
+                line += "  click [\(opened)] value \(box.value) pressed \(box.pressed)"
+            }
             }
             window.orderOut(nil)
         }
