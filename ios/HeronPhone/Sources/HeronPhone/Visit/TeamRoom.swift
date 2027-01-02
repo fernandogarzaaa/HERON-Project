@@ -51,7 +51,7 @@ enum TeamRoom {
 extension PhoneModel {
     /// Reads how the office is arranged. A computer too old to say leaves the room as it is known here.
     func loadOfficePlan() async {
-        guard let link, let chosen, let data = try? await link.officeRoom(), isCurrent(link), !Task.isCancelled else { return }
+        guard let link = line, let chosen, let data = try? await link.officeRoom(), isCurrent(link), !Task.isCancelled else { return }
         TeamRoom.save(data, computer: chosen, settings: settings)
         let next = OfficePlanner.shared.read(data)
         if next != officePlan { officePlan = next }
