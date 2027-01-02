@@ -524,6 +524,7 @@ pub struct OAuthAccountWire {
     pub label: Option<String>,
     pub connected: bool,
     pub needs_sign_in: bool,
+    pub sign_in_reason: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
