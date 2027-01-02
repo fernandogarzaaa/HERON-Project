@@ -78,7 +78,7 @@ struct BillsView: View {
 
     private var note: String? {
         let list = store.list
-        if !list.canReadMail { return "Connect your mail in Settings › Connections first." }
+        if !list.canReadMail { return "Connect your mail in Settings › Connectors first." }
         if !list.on { return nil }
         if !list.note.isEmpty { return list.note }
         guard list.lookedAt > 0 else { return "The first mail check starts within a few minutes." }

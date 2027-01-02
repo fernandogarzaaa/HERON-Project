@@ -75,12 +75,11 @@ public enum MenuBarIcon {
 public struct MenuBarContent: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
 
     public init(model: AppModel) { self.model = model }
 
     public var body: some View {
-        HeronThemed(preferences: model.preferences) { Panel(model: model, openMain: openMain, openSettings: { openSettings() }) }
+        HeronThemed(preferences: model.preferences) { Panel(model: model, openMain: openMain, openSettings: { model.openSettingsList(); openMain() }) }
             .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
             .environment(\.agentFaces, model.looks.shown)
     }
@@ -188,7 +187,7 @@ private struct Panel: View {
                     Text("Finish practice to start another conversation.")
                         .font(HeronFont.foot).foregroundStyle(theme.ink2)
                 } else {
-                    action("Prep my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
+                    action("Plan my day", symbol: "sun.max") { Task { await model.prepMyDay() }; openMain() }
                     action("New conversation", symbol: "square.and.pencil", shortcut: "⌘N") { model.newConversation(); openMain() }
                     if !model.show.isShowing { action("Show \(model.agentName) a task", symbol: "hand.point.up.left") { model.go(.shown); openMain() } }
                 }

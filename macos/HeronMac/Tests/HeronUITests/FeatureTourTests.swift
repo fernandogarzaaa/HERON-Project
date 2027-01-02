@@ -283,7 +283,7 @@ final class FeatureTourTests: XCTestCase {
         let before = client.filesRequests
         let page = tour.page(.files)
         XCTAssertNil(page.readings.last?.value)
-        XCTAssertTrue(page.choice.contains("In Connections, check Search across this Mac"))
+        XCTAssertTrue(page.choice.contains("In Connectors, check Search across this Mac"))
         XCTAssertEqual(client.filesRequests, before)
     }
 
@@ -338,15 +338,16 @@ final class FeatureTourTests: XCTestCase {
     func testControlLinksSelectTheRequestedTabAndNeverBypassSetup() {
         let model = makeModel()
         var tabs: [SettingsTab] = []
-        let capture = { tabs.append(model.settingsTab) }
         let page = TourLink.page(.sessions)
         model.firstRun.step = .risks
-        page.open(on: model, settings: capture, window: { _ in XCTFail("Skipped the risk notice") })
+        page.open(on: model, window: { _ in XCTFail("Skipped the risk notice") })
         XCTAssertEqual(model.firstRun.step, .risks)
         model.firstRun.step = .next
-        XCTAssertEqual(page.actionTitle(in: model), "Finish setup and open AI sessions")
+        XCTAssertEqual(page.actionTitle(in: model), "Finish setup and open Coding tools")
         for tab in [SettingsTab.connections, .permissions, .voice, .usage] {
-            TourLink.settings(tab).open(on: model, settings: capture, window: { _ in XCTFail("Opened the main window") })
+            model.settingsOverSetup = false
+            TourLink.settings(tab).open(on: model, window: { _ in XCTFail("Opened the main window") })
+            if model.settingsOverSetup { tabs.append(model.settingsTab) }
         }
         XCTAssertEqual(tabs, [.connections, .permissions, .voice, .usage])
         XCTAssertTrue(model.showsSetup)
@@ -365,7 +366,7 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertTrue(model.recap.isOpen)
         let link = TourLink.page(.sessions)
         XCTAssertNotNil(link.unavailableReason(in: model))
-        link.open(on: model, settings: {}, window: { _ in XCTFail("Covered by recap") })
+        link.open(on: model, window: { _ in XCTFail("Covered by recap") })
         XCTAssertEqual(model.selection, .debugger)
         XCTAssertNil(TourLink.settings(.connections).unavailableReason(in: model))
     }

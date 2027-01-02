@@ -37,6 +37,21 @@ struct OfficeView: View {
         })
     }
 
+    /// The two rooms next door: calls with other people, and rehearsals.
+    private var doors: some View {
+        HStack(spacing: Spacing.s1) {
+            Button { model.go(.calls) } label: { Label("Meeting room", systemImage: Destination.calls.symbol) }
+                .help("Send an agent to a Meet, Teams or Zoom call")
+            Button { model.go(.practice) } label: { Label("Practice room", systemImage: Destination.practice.symbol) }
+                .help("Rehearse an interview, a pitch or a hard talk")
+        }
+        .buttonStyle(ScenePillStyle())
+        .padding(4)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+        .fixedSize()
+    }
+
     private var editButton: some View {
         Button { store.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
             .buttonStyle(ScenePillStyle())
@@ -62,7 +77,12 @@ struct OfficeView: View {
                 CornerPair(spacing: Spacing.s2) {
                     MacVisitControls(store: store.visit)
                         .frame(maxWidth: 720)
-                    if room.plan != nil, store.pickedID == nil { editButton }
+                    if store.pickedID == nil {
+                        HStack(spacing: Spacing.s2) {
+                            doors
+                            if room.plan != nil { editButton }
+                        }
+                    }
                 }
                     .padding(Spacing.s4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

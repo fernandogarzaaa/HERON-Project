@@ -191,10 +191,8 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertEqual(saved, "Three")
     }
 
-    func test_thePageIsInTheSidebarWithoutMovingAShortcut() async {
-        XCTAssertTrue(Destination.everyday.contains(.artifacts))
-        XCTAssertNil(Destination.artifacts.shortcutDigit)
-        XCTAssertEqual(Destination.inbox.shortcutDigit, 3)
+    func test_thePageIsBesideTheProjects() async {
+        XCTAssertTrue(Place.projects.segments.contains(.artifacts))
         let kept = Kept(Self.table)
         let client = PreviewCoreClient()
         client.interceptArtifacts { try await kept.answer($0) }

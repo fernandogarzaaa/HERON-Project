@@ -1,7 +1,7 @@
 import Foundation
 import HeronCore
 
-/// The spending limits as the owner types them, in Settings › Usage.
+/// The spending limits as the owner types them, in Settings › Usage and limits.
 struct SpendingDraft: Equatable {
     struct Price: Equatable {
         var input = ""

@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: Telegram
 
-/// Settings › Phone: writing to Heron from any phone, through a bot in Telegram.
+/// Settings › iPhone: writing to Heron from any phone, through a bot in Telegram.
 struct TelegramSection: View {
     @Bindable var store: TelegramStore
     @State private var disconnecting = false
@@ -152,7 +152,7 @@ struct TelegramSheet: View {
 
 // MARK: Models on this Mac
 
-/// Ollama and LM Studio with their models, and Use. In Settings › Model and in the first-run guide.
+/// Ollama and LM Studio with their models, and Use. In Settings › AI accounts and in the first-run guide.
 struct LocalModelsSection: View {
     let store: LocalModelsStore
     /// The guide says nothing while neither app runs. Settings says how to get one.

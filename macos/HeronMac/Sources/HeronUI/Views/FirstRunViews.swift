@@ -229,7 +229,7 @@ struct ProviderRows: View {
     }
 }
 
-/// Avatar style, theme and accent pickers (Settings › Appearance).
+/// Avatar style, theme and accent pickers (Settings › Look).
 struct AppearancePickers: View {
     @Bindable var preferences: DisplayPreferences
     let agentName: String

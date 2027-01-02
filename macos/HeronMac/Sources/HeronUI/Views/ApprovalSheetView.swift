@@ -87,7 +87,7 @@ public enum ApprovalCopy {
                     Impact(symbol: "1.circle", text: r.canAlways ? "Covers this sign-in only, unless you choose “Always allow”." : "Covers this sign-in only. Heron asks again next time.")]
         }
         if r.tool == "create_artifact" || r.tool == "update_artifact" {
-            return [Impact(symbol: "square.on.square", text: "Heron keeps it under Artifacts. No file is changed."),
+            return [Impact(symbol: "square.on.square", text: "Heron keeps it under Everything made. No file is changed."),
                     Impact(symbol: "arrow.uturn.backward", text: r.tool == "create_artifact" ? "You can delete it afterwards." : "The version from before this run is kept, and you can restore it.")]
         }
         switch r.risk {

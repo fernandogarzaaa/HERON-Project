@@ -72,7 +72,7 @@ struct OwnColour: View {
     }
 }
 
-/// Heron's own look in Settings › Appearance: the character beside everything that changes it.
+/// Heron's own look in Settings › Look: the character beside everything that changes it.
 struct HeronLookSection: View {
     @Bindable var model: AppModel
 

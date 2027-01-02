@@ -420,7 +420,7 @@ public final class PluginsStore {
                 if !needsUpdate(update) { return }
             }
             if let self, !Task.isCancelled, self.turn == mine, !self.isWorking, self.error == nil {
-                self.error = "Still waiting for the lookup. Reopen this app in Plugins to check its status."
+                self.error = "Still waiting for the lookup. Reopen this app in Apps and plugins to check its status."
             }
         }
     }
@@ -580,7 +580,7 @@ public final class PluginsStore {
         } else if let known = matchingApp(app) {
             startConnecting(known)
         } else {
-            error = "The saved service and the plugin address do not match. Check both addresses in Plugins before connecting."
+            error = "The saved service and the plugin address do not match. Check both addresses in Apps and plugins before connecting."
         }
     }
 

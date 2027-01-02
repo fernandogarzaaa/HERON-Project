@@ -6,21 +6,30 @@ import HeronCore
 import HeronPlaces
 import HeronPractice
 
+/// The pages. Their names are the routes that links, notifications and the office use; `Place` says where each one lives.
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, projects, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords
+    case today, chat, projects, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords, settings
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .sessions: "AI sessions"
-        case .shown: "Show Heron"
-        case .followUps: "Follow-ups"
-        case .debugger: "Debugger"
+        case .today: "Home"
+        case .artifacts: "Everything made"
+        case .tasks: "To-dos"
+        case .schedules: "On a schedule"
+        case .followUps: "Waiting on others"
+        case .bills: "Money"
+        case .sessions: "Coding tools"
+        case .shown: "Taught by showing"
+        case .evolution: "Improving itself"
+        case .calls: "Meeting room"
+        case .practice: "Practice room"
+        case .plugins: "Apps and plugins"
         default: rawValue.capitalized
         }
     }
     public var symbol: String {
         switch self {
-        case .today: "sun.max"
+        case .today: "house"
         case .chat: "bubble.left"
         case .projects: "folder"
         case .artifacts: "square.on.square"
@@ -43,61 +52,8 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .practice: "person.wave.2"
         case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
+        case .settings: "gearshape"
         }
-    }
-    /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .projects, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
-    public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
-    /// The sidebar's headings. Together they hold every page once, in the order of `allCases`.
-    public enum Group: String, CaseIterable, Identifiable, Sendable {
-        case main, track, team, automation, tools
-        public var id: String { rawValue }
-        public var pages: [Destination] {
-            switch self {
-            case .main: [.today, .chat, .projects, .artifacts, .inbox, .memory]
-            case .track: [.tasks, .schedules, .followUps, .bills]
-            case .team: [.activity, .agents, .office, .sessions, .shown]
-            case .automation: [.jobs, .runs, .evolution, .debugger]
-            case .tools: [.calls, .practice, .plugins, .passwords]
-            }
-        }
-        /// The first group has no heading and never folds.
-        public func title(agent: String) -> String? {
-            switch self {
-            case .main: nil
-            case .track: "Keeping track"
-            case .team: "\(agent)'s team"
-            case .automation: "Automation"
-            case .tools: "Tools"
-            }
-        }
-        /// Folded until the owner opens it: the pages most people open least.
-        public var startsFolded: Bool { self == .automation || self == .tools }
-        /// What `folded` holds before the owner has folded or opened anything.
-        public static let foldedAtFirst = allCases.filter(\.startsFolded).map(\.rawValue).joined(separator: ",")
-
-        /// The rows to show. A folded group still shows the page that is open, so the sidebar always says where you are.
-        public func rows(folded: String, selection: Destination) -> [Destination] {
-            guard title(agent: "") != nil, Self.isFolded(self, in: folded) else { return pages }
-            return pages.filter { $0 == selection }
-        }
-        public static func isFolded(_ group: Group, in folded: String) -> Bool {
-            folded.split(separator: ",").contains(Substring(group.rawValue))
-        }
-        /// `folded` with this group folded or opened.
-        public static func toggled(_ group: Group, in folded: String) -> String {
-            var names = folded.split(separator: ",").map(String.init)
-            if let at = names.firstIndex(of: group.rawValue) { names.remove(at: at) } else { names.append(group.rawValue) }
-            return names.joined(separator: ",")
-        }
-    }
-    /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.projects, .artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
-    /// ⌘1 to ⌘9 for nine of the pages.
-    public var shortcutDigit: Int? {
-        guard !Self.unnumbered.contains(self) else { return nil }
-        let numbered = Self.allCases.filter { !Self.unnumbered.contains($0) }
-        return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
 
@@ -178,9 +134,9 @@ public final class AppModel {
     /// Settings › General › Crash reports.
     public let crashReports: CrashReportsStore
     public let phones: PhonesStore
-    /// Settings › Phone: Heron's bot in Telegram.
+    /// Settings › iPhone: Heron's bot in Telegram.
     public let telegram: TelegramStore
-    /// Settings › Model and the first-run guide: models that run on this Mac.
+    /// Settings › AI accounts and the first-run guide: models that run on this Mac.
     public let localModels: LocalModelsStore
     /// Settings › General: what Heron says without being asked.
     public let headsUps: HeadsUpsStore
@@ -241,6 +197,14 @@ public final class AppModel {
         }
     }
     public var settingsTab: SettingsTab = .general
+    /// In Simple, one page of settings is open instead of the list.
+    public var settingsTabIsOpen = false
+    /// Settings over the setup steps, which cover the pages.
+    public var settingsOverSetup = false
+    /// Brings Heron's window to the front, opening it when it is closed. The app sets it.
+    @ObservationIgnored public var bringForward: (() -> Void)?
+    /// The search over the window.
+    @ObservationIgnored private(set) lazy var search = SearchStore(model: self)
     public private(set) var state: CoreState?
     public private(set) var unrestrictedCheckFailed = false
     @ObservationIgnored private var unrestrictedAlarm: Task<Void, Never>?
@@ -651,7 +615,7 @@ public final class AppModel {
         today.userFirstName = name
     }
 
-    /// Saves the name given to the main bot in the guide, through the same setting as Settings › Heron
+    /// Saves the name given to the main bot in the guide, through the same setting as Settings › Name and character
     /// (`POST /api/persona`), so it shows everywhere the bot's name does, on the paired iPhone too.
     /// An empty field keeps the saved name. False, with the reason in the guide, when the name was not saved.
     public func keepBotName() async -> Bool {
@@ -980,7 +944,7 @@ public final class AppModel {
         case .runEnd, .approvalParked:
             chat.handle(event)
             approvals.handle(event)
-            Task { await refreshState(); await today.load(); await artifacts.refresh(); await refreshVisibleProjects() }
+            Task { await refreshState(); await today.load(); await runs.load(); await artifacts.refresh(); await refreshVisibleProjects() }
         default:
             chat.handle(event)
             approvals.handle(event)
@@ -1337,6 +1301,11 @@ public final class AppModel {
             await followUps.load()
         case .passwords: await passwords.load()
         case .plugins: await plugins.load()
+        case .settings:
+            await settings.load()
+            await persona.load()
+            await headsUps.load()
+            await keepWorking.load()
         }
     }
 
@@ -1654,7 +1623,7 @@ public final class AppModel {
                 guard endpoint == client.endpoint, let evidence = snapshot.evidence,
                       let revision = snapshot.settingsRevision, !revision.isEmpty,
                       abs(Date().timeIntervalSince1970 - Double(evidence.asOf)) <= 90 else {
-                    actionError = "Check Awareness in Connections before resuming background work."
+                    actionError = "Check Awareness in Connectors before resuming background work."
                     return
                 }
                 if evidence.paused {
@@ -1668,7 +1637,7 @@ public final class AppModel {
         } catch {
             guard request == pauseRequest else { return }
             actionError = paused ? "Heron couldn't be paused. \(describe(error))"
-                : "Heron couldn't verify the resume. Check Awareness in Connections and try again."
+                : "Heron couldn't verify the resume. Check Awareness in Connectors and try again."
         }
         await refreshState()
         await today.load()
@@ -1776,7 +1745,18 @@ public final class AppModel {
         }
     }
 
-    public func openSettings(_ tab: SettingsTab) { settingsTab = tab }
+    /// Opens one page of Settings, in the window.
+    public func openSettings(_ tab: SettingsTab) {
+        settingsTab = tab
+        if showsSetup {
+            settingsOverSetup = true
+        } else {
+            guard !practice.isActive else { return }
+            settingsTabIsOpen = true
+            go(.settings)
+        }
+        bringForward?()
+    }
 
     /// Accept from the sheet shown after an update raised the register's version.
     public func acceptUpdatedRiskNotice() async {

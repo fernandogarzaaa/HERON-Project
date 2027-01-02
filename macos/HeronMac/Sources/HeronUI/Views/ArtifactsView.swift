@@ -36,17 +36,26 @@ struct ArtifactsView: View {
                     filter("All", nil)
                     ForEach([Artifact.Kind.document, .tracker, .page], id: \.self) { filter($0.plural, $0) }
                     Spacer()
-                    TextField("Search", text: Bindable(store).search).textFieldStyle(.roundedBorder).frame(maxWidth: 220).accessibilityLabel("Search artifacts")
+                    TextField("Search", text: Bindable(store).search).textFieldStyle(.roundedBorder).frame(maxWidth: 220).accessibilityLabel("Search what was made")
                 }
                 if let error = store.listError { Text(error).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
+                let pinned = store.shown.filter(\.pinned), rest = store.shown.filter { !$0.pinned }
                 if store.shown.isEmpty {
                     Text("Nothing matches.").foregroundStyle(theme.ink3)
+                } else if pinned.isEmpty {
+                    grid(rest)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 220), spacing: Spacing.s4)], alignment: .leading, spacing: Spacing.s5) {
-                        ForEach(store.shown) { card($0) }
-                    }
+                    SectionLabel("Pinned")
+                    grid(pinned)
+                    if !rest.isEmpty { SectionLabel("Everything else"); grid(rest) }
                 }
             }
+        }
+    }
+
+    private func grid(_ artifacts: [Artifact]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: HeronText.room(220), maximum: HeronText.room(220)), spacing: Spacing.s4)], alignment: .leading, spacing: Spacing.s5) {
+            ForEach(artifacts) { card($0) }
         }
     }
 
@@ -112,7 +121,7 @@ private struct ArtifactReader: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             HStack(spacing: Spacing.s2) {
                 Button { Task { if fromProject == nil { await store.close() } else { await model.backToProject() } } } label: {
-                    Label(fromProject?.name ?? "Artifacts", systemImage: "chevron.left").lineLimit(1)
+                    Label(fromProject?.name ?? Destination.artifacts.title, systemImage: "chevron.left").lineLimit(1)
                 }
                 .buttonStyle(.plain).foregroundStyle(theme.accent)
                 Spacer()
@@ -155,7 +164,7 @@ private struct ArtifactReader: View {
             Button { Task { await store.setPinned(artifact.id, !artifact.pinned) } } label: {
                 Image(systemName: artifact.pinned ? "pin.fill" : "pin")
             }
-            .buttonStyle(HButtonStyle(.secondary)).help(artifact.pinned ? "Unpin" : "Pin in the sidebar").accessibilityLabel(artifact.pinned ? "Unpin" : "Pin")
+            .buttonStyle(HButtonStyle(.secondary)).help(artifact.pinned ? "Unpin" : "Keep it first in the list").accessibilityLabel(artifact.pinned ? "Unpin" : "Pin")
             versions
             more
         }

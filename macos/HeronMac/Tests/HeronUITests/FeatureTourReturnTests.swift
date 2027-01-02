@@ -26,7 +26,9 @@ final class FeatureTourReturnTests: XCTestCase {
         let suggestions = try XCTUnwrap(tour.page(.suggestions).links.first { $0 == .settings(.connections) })
         var tabs: [SettingsTab] = []
         func visit(_ link: TourLink) async {
-            link.open(on: model, settings: { tabs.append(model.settingsTab) }, window: { _ in XCTFail("Left setup") })
+            model.settingsOverSetup = false
+            link.open(on: model, window: { _ in XCTFail("Left setup") })
+            if model.settingsOverSetup { tabs.append(model.settingsTab) }
             await model.settings.load()
         }
 
@@ -74,12 +76,10 @@ final class FeatureTourReturnTests: XCTestCase {
                                       tainted: false, outsideSource: nil, reason: nil, sessionID: "review")
         model.chat.handle(CoreEvent(sessionID: "review", runID: "r", kind: .approval(request)))
         XCTAssertEqual(model.chat.liveApproval?.id, request.id)
-        var tabs: [SettingsTab] = []
         for link in [connections, inbox] {
             XCTAssertNotNil(link.unavailableReason(in: model))
-            link.open(on: model, settings: { tabs.append(model.settingsTab) }, window: { _ in XCTFail("Left review") })
+            link.open(on: model, window: { _ in XCTFail("Left review") })
         }
-        XCTAssertTrue(tabs.isEmpty)
         XCTAssertEqual(model.settingsTab, previousTab)
         XCTAssertEqual(model.selection, .chat)
         XCTAssertEqual(model.chat.currentSessionID, "review")
@@ -91,8 +91,9 @@ final class FeatureTourReturnTests: XCTestCase {
 
         model.chat.handle(CoreEvent(sessionID: "review", runID: "r", kind: .approvalResolved(id: request.id, decision: "deny")))
         XCTAssertNil(model.chat.liveApproval)
-        connections.open(on: model, settings: { tabs.append(model.settingsTab) }, window: { _ in XCTFail("Expected Settings") })
-        XCTAssertEqual(tabs, [.connections])
+        connections.open(on: model, window: { _ in XCTFail("Expected Settings") })
+        XCTAssertEqual(model.selection, .settings)
+        XCTAssertEqual(model.settingsTab, .connections)
         XCTAssertNil(inbox.unavailableReason(in: model))
         XCTAssertTrue(client.oauthStartRequests.isEmpty)
         XCTAssertTrue(client.sourceRequests.isEmpty)
@@ -135,9 +136,9 @@ final class FeatureTourReturnTests: XCTestCase {
         model.chat.composer = "Check these notes"
         let links = FeatureTour(model: model).page(.appearance).links
         let heron = try XCTUnwrap(links.first { $0 == .settings(.heron) })
-        var tabs: [SettingsTab] = []
-        heron.open(on: model, settings: { tabs.append(model.settingsTab) }, window: { _ in XCTFail("Expected Settings") })
-        XCTAssertEqual(tabs, [.heron])
+        heron.open(on: model, window: { _ in XCTFail("Expected Settings") })
+        XCTAssertEqual(model.selection, .settings)
+        XCTAssertEqual(model.settingsTab, .heron)
         XCTAssertEqual(model.chat.currentSessionID, "existing")
         XCTAssertEqual(model.chat.composer, "Check these notes")
         XCTAssertEqual(model.chat.attachments, [attachment])

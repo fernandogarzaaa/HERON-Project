@@ -6,7 +6,6 @@ import HeronCore
 /// Projects: everything that belongs together in one place. The cards, or the one that is open.
 struct ProjectsView: View {
     @Bindable var model: AppModel
-    @State private var creating = false
     @State private var showsArchived = false
     @Environment(\.heronTheme) private var theme
 
@@ -27,23 +26,17 @@ struct ProjectsView: View {
                 list
             }
         }
-        .sheet(isPresented: $creating) { NewProjectSheet(model: model) { creating = false } }
+        .sheet(isPresented: Bindable(store).isCreating) { NewProjectSheet(model: model) { store.isCreating = false } }
     }
 
     private var list: some View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.finding == nil, empty: EmptyView()) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
-                HStack(spacing: Spacing.s2) {
-                    Text("Projects").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    options
-                    Button { creating = true } label: { Label("New project", systemImage: "plus") }.buttonStyle(HButtonStyle(.primary))
-                }
                 notices
                 if store.active.isEmpty {
                     EmptyStateView(title: "Keep what belongs together in one place",
                                    text: "A project holds its chats, what was made in them, and what \(model.agentName) should keep in mind.",
-                                   actionTitle: "New project") { creating = true }
+                                   actionTitle: "New project") { store.isCreating = true }
                         .frame(maxWidth: .infinity).padding(.vertical, Spacing.s8)
                 } else {
                     cards(store.active)
@@ -66,17 +59,6 @@ struct ProjectsView: View {
         }
     }
 
-    /// Only for an owner who lets Heron look at other AI tools. The others are offered that in the notices.
-    @ViewBuilder private var options: some View {
-        if let finding = store.finding, finding.allowed {
-            Menu {
-                Toggle("Make projects from my AI sessions", isOn: Binding(get: { finding.on }, set: { on in Task { await store.setFinding(on: on) } }))
-                Toggle("Let \(model.agentName)'s AI name and match them", isOn: Binding(get: { finding.ai }, set: { on in Task { await store.setAI(on) } })).disabled(!finding.on)
-            } label: { Image(systemName: "ellipsis").frame(width: 16, height: 16) }
-                .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize().disabled(store.busy).help("How projects are found").accessibilityLabel("How projects are found")
-        }
-    }
-
     // MARK: What Heron found
 
     @ViewBuilder private var notices: some View {
@@ -94,7 +76,7 @@ struct ProjectsView: View {
             RowGroup {
                 if !finding.allowed {
                     notice("Work in Claude Code, Codex and other AI tools can show up here too. \(model.agentName) makes a project for each folder or repository.") {
-                        Button("Turn it on in AI sessions") { model.go(.sessions) }
+                        Button("Turn it on in Coding tools") { model.go(.sessions) }
                     }
                 } else if store.offersAI {
                     notice("\(model.agentName)'s AI can name these projects and match the ones that belong together. It reads folder names and session titles.") {
@@ -616,7 +598,7 @@ private struct ChatPicker: View {
                 ForEach(chats) { s in
                     if s.id != chats.first?.id { RowDivider() }
                     HStack {
-                        HCheckbox(isOn: Binding(get: { ticked.contains(s.id) }, set: { if $0 { ticked.insert(s.id) } else { ticked.remove(s.id) } }), label: SidebarView.title(s)).lineLimit(1)
+                        HCheckbox(isOn: Binding(get: { ticked.contains(s.id) }, set: { if $0 { ticked.insert(s.id) } else { ticked.remove(s.id) } }), label: ChatHistory.title(s)).lineLimit(1)
                         Spacer(minLength: Spacing.s2)
                         WhenText(date: s.updatedAt)
                     }
@@ -720,6 +702,22 @@ private struct EditProjectSheet: View {
         ProjectSheet(title: "Change project", action: "Save", canAct: !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.busy, error: store.error, close: close,
                      act: { Task { if await store.save(project, name: name, purpose: purpose) { close() } } }) {
             ProjectFields(name: $name, purpose: $purpose)
+        }
+    }
+}
+
+/// Only for an owner who lets Heron look at other AI tools. The others are offered that in the notices.
+struct ProjectFindingMenu: View {
+    let model: AppModel
+    private var store: ProjectsStore { model.projects }
+
+    var body: some View {
+        if let finding = store.finding, finding.allowed {
+            Menu {
+                Toggle("Make projects from my AI sessions", isOn: Binding(get: { finding.on }, set: { on in Task { await store.setFinding(on: on) } }))
+                Toggle("Let \(model.agentName)'s AI name and match them", isOn: Binding(get: { finding.ai }, set: { on in Task { await store.setAI(on) } })).disabled(!finding.on)
+            } label: { Image(systemName: "ellipsis").frame(width: 16, height: 16) }
+                .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize().disabled(store.busy).help("How projects are found").accessibilityLabel("How projects are found")
         }
     }
 }

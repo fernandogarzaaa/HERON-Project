@@ -19,6 +19,8 @@ public final class ProjectsStore {
     /// A model is naming and matching what was found.
     public private(set) var isSorting = false
 
+    /// The sheet for a new project is open.
+    public var isCreating = false
     /// The project that is open, or being opened.
     public private(set) var openID: Int?
     public private(set) var page: ProjectPage?

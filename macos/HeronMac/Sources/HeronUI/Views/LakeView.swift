@@ -154,6 +154,8 @@ struct LakeView: View {
     var day: LakeDay?
     /// The owner's Heron, which wades in the 3D lake.
     var look = AgentLook()
+    /// Across the whole top of the page, without corners of its own.
+    var edgeToEdge = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
@@ -166,13 +168,13 @@ struct LakeView: View {
     var body: some View {
         // A wide window gives it more height, so filling the width doesn't cut off the heron's head.
         Color.clear
-            .aspectRatio(4.4, contentMode: .fit)
-            .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 300)
+            .aspectRatio(edgeToEdge ? 5 : 4.4, contentMode: .fit)
+            .frame(maxWidth: .infinity, minHeight: edgeToEdge ? 150 : 180, maxHeight: edgeToEdge ? 250 : 300)
             // A picture of the page can't hold the live 3D view, and some computers can't draw it: both keep the painting.
             .overlay {
                 if !snapshotMode, LakeStage3D.canShow { place } else { picture }
             }
-            .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: edgeToEdge ? 0 : Radius.sheet, style: .continuous))
             .accessibilityHidden(true)
     }
 

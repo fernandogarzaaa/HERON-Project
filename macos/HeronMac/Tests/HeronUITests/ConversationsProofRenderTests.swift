@@ -49,7 +49,7 @@ final class ConversationsProofRenderTests: XCTestCase {
         let order = model.chat.selectableIDs
         model.chat.select(order[1], extend: .toggle)
         model.chat.select(order[3], extend: .toggle)
-        try write(SidebarView(model: model), "1-sidebar-two-selected", size: CGSize(width: 260, height: 780), to: dir)
+        try write(ChatHistory(model: model), "1-sidebar-two-selected", size: CGSize(width: 260, height: 780), to: dir)
 
         model.chat.select(order[2], extend: .toggle)
         let plan = try XCTUnwrap(model.chat.bulkDeletePlan)

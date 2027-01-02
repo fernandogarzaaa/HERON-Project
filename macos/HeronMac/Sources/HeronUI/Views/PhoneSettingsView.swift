@@ -4,7 +4,7 @@ import CoreImage.CIFilterBuiltins
 import HeronCore
 import SwiftUI
 
-/// Settings › Phone: pair an iPhone with a code, remove one that is lost or no longer used, and connect Telegram.
+/// Settings › iPhone: pair an iPhone with a code, remove one that is lost or no longer used, and connect Telegram.
 struct PhoneTab: View {
     let store: PhonesStore
     /// Left out of the first-run guide, which pairs an iPhone.

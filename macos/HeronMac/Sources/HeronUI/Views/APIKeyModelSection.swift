@@ -1,7 +1,7 @@
 import SwiftUI
 import HeronCore
 
-/// Settings › Model › API key: OpenAI or Anthropic on the user's own API key.
+/// Settings › AI accounts › API key: OpenAI or Anthropic on the user's own API key.
 ///
 /// The key field is write-only. It starts empty every time, the saved key is never read back (the core does not send
 /// it), and the section shows only "Saved" or "Not set". The key is sent to the core, which keeps it in its secret store.

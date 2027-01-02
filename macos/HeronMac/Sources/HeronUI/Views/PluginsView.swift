@@ -648,7 +648,7 @@ private struct ReportMonthForm: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text(verbatim: app.url).font(HeronFont.mono).textSelection(.enabled)
             if expired {
-                Text("This request expired. Check the current lookup in Plugins.")
+                Text("This request expired. Check the current lookup in Apps and plugins.")
             } else {
                 Text("Only the month will be added to this lookup. It grants no new permissions.")
                     .fixedSize(horizontal: false, vertical: true)

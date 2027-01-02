@@ -11,7 +11,7 @@ final class SidebarLayoutTests: XCTestCase {
                                        now: Date(timeIntervalSince1970: 1_795_003_200))
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         await model.refreshState()
-        // Shorter than the list of pages, like a small window.
+        // The smallest window.
         let size = CGSize(width: 260, height: 600)
         let theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
         let view = SidebarView(model: model).environment(\.heronTheme, theme).frame(width: size.width, height: size.height)

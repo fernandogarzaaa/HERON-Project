@@ -11,7 +11,6 @@ struct AgentProfileRows: View {
     @State private var open: Set<Part> = []
     @State private var workNote: String?
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
 
     private var store: AgentsStore { model.agents }
     private var desktop: PermissionMode { model.state?.mode ?? .ask }
@@ -223,7 +222,6 @@ struct AgentProfileRows: View {
     private func openPersona() {
         model.desk.sheet = nil
         model.openSettings(.heron)
-        openSettings()
     }
 
     private func label(_ text: String) -> some View {

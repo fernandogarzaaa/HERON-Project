@@ -64,7 +64,7 @@ private struct StatementMailCard: View {
     @Environment(\.heronTheme) private var theme
 
     private var status: String? {
-        if !mail.ready { return "Connect your mail in Settings › Connections first. The Mail app alone is not enough, because Heron can’t see its attached files." }
+        if !mail.ready { return "Connect your mail in Settings › Connectors first. The Mail app alone is not enough, because Heron can’t see its attached files." }
         if let note = store.mailNote { return note }
         guard mail.on else { return nil }
         if !mail.note.isEmpty { return mail.note }

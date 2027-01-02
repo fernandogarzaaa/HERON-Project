@@ -3,30 +3,6 @@ import AppKit
 import HeronCore
 import HeronText
 
-/// The standard Settings scene: the settings tabs, 780 pt wide.
-public struct SettingsView: View {
-    @Bindable var model: AppModel
-
-    public init(model: AppModel) { self.model = model }
-
-    public var body: some View {
-        HeronThemed(preferences: model.preferences) {
-            TabView(selection: $model.settingsTab) {
-                ForEach(SettingsTab.allCases) { tab in
-                    SettingsTabContent(model: model, tab: tab)
-                        .tabItem { Label(tab.title, systemImage: tab.symbol) }
-                        .tag(tab)
-                }
-            }
-            .frame(width: min(HeronText.room(780), 960), height: 600)
-            .task { await model.settings.load(); await model.persona.load() }
-        }
-        .environment(\.heronURLOpener, model.urlOpener)
-        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
-        .environment(\.agentFaces, model.looks.shown)
-    }
-}
-
 /// One settings tab inside the page's one scroll container (heron-v1.md item 41b).
 struct SettingsTabContent: View {
     @Bindable var model: AppModel
@@ -57,6 +33,7 @@ struct SettingsTabContent: View {
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .agentLink: AgentLinkTab(model: model)
+                case .headsUps: HeadsUpsTab(model: model)
                 case .virtualMachine: VMSectionView(workspace: model.state?.workspace ?? "")
                 }
             }
@@ -163,13 +140,7 @@ private struct GeneralTab: View {
                     .help(model.keepWorking.isOn ? "Shown while “Keep working while I'm away” is on." : "")
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
-            HeadsUpsSettings(store: model.headsUps)
             QuickSettings(quick: model.quick)
-            group("While you were away") {
-                Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
-                Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Today instead.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
-            }
             group("Conversation memory") {
                 let settings = model.settings
                 if let current = settings.automaticMemory {
@@ -276,7 +247,7 @@ private struct GeneralTab: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schedules, and teams after a restart, wait for you when they use a subscription login.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                Button("Allow in Model…") { model.openSettings(.model) }.buttonStyle(HButtonStyle(.link))
+                Button("Allow in AI accounts…") { model.openSettings(.model) }.buttonStyle(HButtonStyle(.link))
             }
         }
     }
@@ -293,6 +264,24 @@ private struct GeneralTab: View {
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s2) { SectionLabel(title); content() }
+    }
+}
+
+/// What Heron says without being asked, and when it keeps quiet.
+private struct HeadsUpsTab: View {
+    let model: AppModel
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s5) {
+            HeadsUpsSettings(store: model.headsUps)
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("While you were away")
+                Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
+                Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Home instead.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

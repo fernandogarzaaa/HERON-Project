@@ -154,8 +154,8 @@ struct FeatureTour {
         case .ask:
             return TourPage(
                 heading: "Start with a question",
-                choice: "Ask \(name) in Today or Chat. Try “Turn these notes into a checklist.” For help with selected text in another app, enable Quick Ask in General.",
-                boundary: "Leave Quick Ask off if you prefer to paste text yourself. Using the shortcut can send selected text to your model. Exclude apps in Connections.",
+                choice: "Ask \(name) on Home or in Chat. Try “Turn these notes into a checklist.” For help with selected text in another app, enable Quick Ask in General.",
+                boundary: "Leave Quick Ask off if you prefer to paste text yourself. Using the shortcut can send selected text to your model. Exclude apps in Connectors.",
                 readings: [TourReading("Quick Ask shortcut", model.quick.shortcutStatus)],
                 links: [.page(.chat), .settings(.general)]
             )
@@ -183,7 +183,7 @@ struct FeatureTour {
         case .appearance:
             return TourPage(
                 heading: "Make \(name) feel familiar",
-                choice: "Change the name and instructions in Settings › Heron. Open Appearance to choose the character, colors and text size you prefer.",
+                choice: "Change the name and instructions in Settings › Name and character. Open Look to choose the character, colors and text size you prefer.",
                 boundary: "Keep personal details out of the instructions unless you want your AI provider to receive them with your requests.",
                 readings: [TourReading("Main bot", name)],
                 links: [.settings(.heron), .settings(.appearance)]
@@ -203,9 +203,9 @@ struct FeatureTour {
             let wideSearch = settings == nil ? nil : model.settings.library.status?.enabled
             let control = "Search across this Mac and connected accounts"
             let choice = switch wideSearch {
-            case .some(true): "For narrower coverage, turn off \(control) in Connections."
-            case .some(false): "For wider coverage, turn on \(control) in Connections."
-            case nil: "In Connections, check \(control) to see whether it’s on and what it can find."
+            case .some(true): "For narrower coverage, turn off \(control) in Connectors."
+            case .some(false): "For wider coverage, turn on \(control) in Connectors."
+            case nil: "In Connectors, check \(control) to see whether it’s on and what it can find."
             }
             return TourPage(
                 heading: "Choose where to search",
@@ -228,8 +228,8 @@ struct FeatureTour {
             }
             return TourPage(
                 heading: "Use an app you already work in",
-                choice: "Browse apps in Connections for documents, customer records or developer guides. Add only the services you need. Check the provider and address before signing in.",
-                boundary: "A service can see what you send. Keep automatic lookups off to review each request. In Plugins you can turn off a tool or disconnect the app.",
+                choice: "Browse apps in Connectors for documents, customer records or developer guides. Add only the services you need. Check the provider and address before signing in.",
+                boundary: "A service can see what you send. Keep automatic lookups off to review each request. In Apps and plugins you can turn off a tool or disconnect the app.",
                 readings: [
                     TourReading("Apps added", added.map { String($0.count) }),
                     TourReading("Apps with automatic lookups", enabled)
@@ -241,8 +241,8 @@ struct FeatureTour {
             let bills = model.bills
             return TourPage(
                 heading: "Catch missed replies and renewals",
-                choice: "After connecting mail, turn on mail checks separately in Follow-ups for promises or Bills for renewals. Leave both off if you only want to ask about email yourself.",
-                boundary: "Follow-ups sends relevant correspondence to your model. Bills sends lines about money. Turn off a check to stop it, then use that page’s removal control to clear previous results.",
+                choice: "After connecting mail, turn on mail checks separately in Waiting on others for promises or Money for renewals. Leave both off if you only want to ask about email yourself.",
+                boundary: "Waiting on others sends relevant correspondence to your model. Money sends lines about money. Turn off a check to stop it, then use that page’s removal control to clear previous results.",
                 readings: [
                     TourReading("Mail for follow-ups", enabled: follow.hasLoaded && follow.loadError == nil ? follow.list.mail : nil),
                     TourReading("Mail for bills", enabled: bills.hasLoaded && bills.loadError == nil ? bills.list.on : nil)
@@ -279,8 +279,8 @@ struct FeatureTour {
             let learned = show.loadState == .loaded && show.error == nil ? String(show.learned.count) : nil
             return TourPage(
                 heading: "Teach \(name) a repeatable task",
-                choice: "Use Show Heron only for a task you want to repeat. Start showing, demonstrate the steps, then Stop and check. Remove sensitive lines before asking your model to write the steps. Discard a recording or forget a saved task there.",
-                boundary: "Accessibility and Input Monitoring let \(name) follow clicks, typing and window names during a demonstration. Privacy filters can miss sensitive details. Evolution lets you review proposed skills and roll back revisions.",
+                choice: "Use Taught by showing only for a task you want to repeat. Start showing, demonstrate the steps, then Stop and check. Remove sensitive lines before asking your model to write the steps. Discard a recording or forget a saved task there.",
+                boundary: "Accessibility and Input Monitoring let \(name) follow clicks, typing and window names during a demonstration. Privacy filters can miss sensitive details. Improving itself lets you review proposed skills and roll back revisions.",
                 readings: [TourReading("Showing a task", enabled: show.isShowing), TourReading("Learned tasks", learned)],
                 links: [.page(.shown), .page(.evolution)]
             )
@@ -290,9 +290,9 @@ struct FeatureTour {
             let awareness = flag(.awareness)
             let choice: String
             if legacy, let summary = model.offers.summary(agentName: name, awareness: awareness, sessionsEnabled: model.offerSessionAccess) {
-                choice = "\(summary) In Connections, turn off Legacy work to stop it, or choose a source to switch to suggestions you approve."
+                choice = "\(summary) In Connectors, turn off Legacy work to stop it, or choose a source to switch to suggestions you approve."
             } else {
-                choice = "In Connections, choose a source to start suggestions. Use Bring me tasks to approve to pause or resume them. AI sessions also need session discovery."
+                choice = "In Connectors, choose a source to start suggestions. Use Bring me tasks to approve to pause or resume them. AI sessions also need session discovery."
             }
             return TourPage(
                 heading: legacy ? "Choose how work starts" : "Get offers of work to review",
@@ -308,7 +308,7 @@ struct FeatureTour {
             let schedules = model.schedules
             return TourPage(
                 heading: "Repeat work on a schedule",
-                choice: "Use Schedules for recurring jobs. Confirming a schedule suggestion in the Inbox saves it switched off. Enable it when ready, or dismiss the suggestion to stop seeing it for that request.",
+                choice: "Use On a schedule for recurring jobs. Confirming a schedule suggestion in the Inbox saves it switched off. Enable it when ready, or dismiss the suggestion to stop seeing it for that request.",
                 boundary: "Keep working while I’m away helps a plugged-in Mac stay awake. Sleeping or quitting interrupts work. Leave subscription access off unless you want schedules to use that login on their own and your provider allows it.",
                 readings: [
                     TourReading("Active schedules", schedules.loadState == .loaded ? String(schedules.active.count) : nil),
@@ -322,7 +322,7 @@ struct FeatureTour {
             let count = roster.loadState == .loaded ? String(roster.agents.filter { !$0.isDefault }.count) : nil
             return TourPage(
                 heading: "Give a separate agent a job",
-                choice: "Use Agents for a dedicated role or a team. Choose its instructions and model account. Stay with the main chat for a one-off request. Open Artifacts to review documents and trackers your agents produce.",
+                choice: "Use Agents for a dedicated role or a team. Choose its instructions and model account. Stay with the main chat for a one-off request. Open Everything made to review documents and trackers your agents produce.",
                 boundary: "Each agent’s model can receive the work you give it and may charge for use. Check the account before sharing private details.",
                 readings: [TourReading("Additional agents", count)],
                 links: [.page(.agents), .page(.artifacts)]

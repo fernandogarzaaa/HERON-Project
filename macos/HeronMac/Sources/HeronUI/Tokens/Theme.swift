@@ -31,7 +31,7 @@ public enum AvatarStyle: String, CaseIterable, Sendable, Identifiable {
     public var title: String { self == .figure ? "3D" : rawValue.capitalized }
 }
 
-/// Settings › Appearance › Text size (S, M, L, XL).
+/// Settings › Look › Text size (S, M, L, XL).
 public enum TextSizeChoice: String, CaseIterable, Sendable, Identifiable {
     case s, m, l, xl
     public var id: String { rawValue }
@@ -221,7 +221,7 @@ public struct HeronThemed<Content: View>: View {
 
 // MARK: Type
 
-/// The type tokens of heron-mac-visual.md. SF Pro in the sizes of `HeronText`, which grow with Settings › Appearance › Text size; the serif (New York) only for the
+/// The type tokens of heron-mac-visual.md. SF Pro in the sizes of `HeronText`, which grow with Settings › Look › Text size; the serif (New York) only for the
 /// Today greeting, first-run headings and empty-state titles.
 public enum HeronFont {
     public static var large: Font { HeronText.font(.largeTitle, design: .serif, weight: .semibold) }

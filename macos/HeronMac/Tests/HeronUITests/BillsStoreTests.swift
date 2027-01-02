@@ -25,8 +25,8 @@ final class BillsStoreTests: XCTestCase {
         XCTAssertEqual(BillRequest.mark("a/b", .notMine).wire.path, "/bills/a%2Fb/mark")
         XCTAssertEqual(BillRequest.mark("a", .askedToCancel).wire.body, .object(["said": .string("asked_to_cancel")]))
         XCTAssertEqual(BillRequest.settings(on: true, days: nil).wire.body, .object(["on": .bool(true)]), "only what changed is sent")
-        XCTAssertEqual(Destination.bills.title, "Bills")
-        XCTAssertNil(Destination.bills.shortcutDigit)
+        XCTAssertEqual(Destination.bills.title, "Money")
+        XCTAssertEqual(Destination.bills.parent, .today)
     }
 
     func test_whatNeedsALookComesFirstAndAnUnknownSenderStandsApart() async {

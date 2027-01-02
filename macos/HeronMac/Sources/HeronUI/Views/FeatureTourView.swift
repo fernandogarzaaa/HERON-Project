@@ -34,12 +34,11 @@ extension TourLink {
     }
 
     @MainActor
-    func open(on model: AppModel, settings: () -> Void, window: (String) -> Void) {
+    func open(on model: AppModel, window: (String) -> Void) {
         guard unavailableReason(in: model) == nil else { return }
         switch self {
         case .settings(let tab):
             model.openSettings(tab)
-            settings()
         case .page(let page):
             SettingsMainAction.tour(page).perform(on: model, open: window)
         }
@@ -64,7 +63,6 @@ struct FeatureTourButton: View {
 struct FeatureTourSheet: ViewModifier {
     let model: AppModel
     @Binding var showing: Bool
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @State private var target: TourLink?
 
@@ -87,7 +85,7 @@ struct FeatureTourSheet: ViewModifier {
     private func openTarget() {
         guard let target else { return }
         self.target = nil
-        target.open(on: model, settings: { openSettings() }, window: { openWindow(id: $0) })
+        target.open(on: model, window: { openWindow(id: $0) })
     }
 }
 

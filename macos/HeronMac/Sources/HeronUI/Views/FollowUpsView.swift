@@ -69,7 +69,7 @@ struct FollowUpsView: View {
 
     private var note: String? {
         let list = store.list
-        if !list.canReadMail { return "Connect Google, Microsoft or a mailbox in Settings › Connections first. The Mac's Mail app shares its inbox only, so it can't help here yet." }
+        if !list.canReadMail { return "Connect Google, Microsoft or a mailbox in Settings › Connectors first. The Mac's Mail app shares its inbox only, so it can't help here yet." }
         if !list.mail { return nil }
         if !list.note.isEmpty { return list.note }
         guard list.lookedAt > 0 else { return "The first mail check starts within a few minutes." }

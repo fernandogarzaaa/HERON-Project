@@ -104,6 +104,10 @@ struct HeronApp: App {
         showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
         ShortcutBridge.panel = quickPanel
+        model.bringForward = { [quickPanel] in
+            NSApp.activate(ignoringOtherApps: true)
+            quickPanel.openWindow?()
+        }
         poster?.onQuestion = { [quickPanel] id in
             NSApp.activate(ignoringOtherApps: true)
             quickPanel.openWindow?()
@@ -126,10 +130,6 @@ struct HeronApp: App {
         .commands {
             HeronCommands(model: model)
             UpdateCommands(updates: updates)
-        }
-
-        Settings {
-            SettingsView(model: model)
         }
 
         MenuBarExtra(isInserted: menuBarShown) {

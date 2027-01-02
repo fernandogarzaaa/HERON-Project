@@ -157,7 +157,7 @@ public struct FirstRunView: View {
                             .accessibilityAddTraits(picked ? .isSelected : [])
                     }
                 }
-                Text("The app is still called Heron. You can change my name later in Settings › Heron.")
+                Text("The app is still called Heron. You can change my name later in Settings › Name and character.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 if let problem = store.botNameValidation ?? store.botNameProblem { self.problem(problem) }
             }
@@ -249,7 +249,7 @@ public struct FirstRunView: View {
         }, titled: false)
         .task { await model.teams.load() }
         if model.hasWorkingKey {
-            Text("You can limit what Heron spends in Settings › Usage.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            Text("You can limit what Heron spends in Settings › Usage and limits.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
         }
         HStack {
@@ -402,7 +402,7 @@ public struct FirstRunView: View {
                     heading("Finish setup", "Choose Go to Heron to try saving again.")
                 } else {
                     heading(store.ownerName.isEmpty ? "You're all set" : "You're all set, \(store.ownerName)",
-                            "Talk to \(model.agentName) whenever you like. These steps stay on Today until you want them.")
+                            "Talk to \(model.agentName) whenever you like. These steps stay on Home until you want them.")
                 }
                 VStack(spacing: Spacing.s2) {
                     GuideRow(symbol: "rectangle.stack", title: "Import past AI sessions", about: "Continue work from Claude Code, Codex, Cursor and other tools") {
@@ -528,11 +528,10 @@ struct CaughtFile: View {
     private static let paper = HeronTheme.resolve(theme: .dusk, accent: .slate, isDark: false)
 }
 
-/// On Today: the guide's optional steps that are still open, until they are done or put away.
+/// On Home: the guide's optional steps that are still open, until they are done or put away.
 struct SetupLeftoversPanel: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let left = model.preferences.setupLeftovers
@@ -562,8 +561,7 @@ struct SetupLeftoversPanel: View {
         case .sources: model.openSettings(.connections)
         case .phone: model.openSettings(.phone)
         case .look: model.openSettings(.appearance)
-        case .team: model.selection = .agents; return
+        case .team: model.go(.agents)
         }
-        openSettings()
     }
 }

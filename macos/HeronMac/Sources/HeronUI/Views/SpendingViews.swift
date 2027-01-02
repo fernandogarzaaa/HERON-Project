@@ -3,7 +3,7 @@ import HeronText
 import HeronCore
 import HeronInspector
 
-/// Settings › Usage: what the models cost this month, and the owner's limits, per bot and in total.
+/// Settings › Usage and limits: what the models cost this month, and the owner's limits, per bot and in total.
 struct SpendingSection: View {
     let store: SettingsStore
     let spending: Spending
