@@ -1,4 +1,5 @@
 import AppKit
+import HeronText
 import CoreImage.CIFilterBuiltins
 import HeronCore
 import SwiftUI
@@ -110,7 +111,7 @@ private struct PhoneNumbersField: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Type the six numbers on your iPhone").foregroundStyle(theme.ink)
             HStack {
-                TextField("Six numbers", text: $digits).textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 120)
+                TextField("Six numbers", text: $digits).textFieldStyle(.roundedBorder).monospacedDigit().frame(width: HeronText.room(120))
                     .accessibilityLabel("The six numbers on \(phone.name)").onSubmit(confirm)
                 Button("Confirm", action: confirm).buttonStyle(HButtonStyle(.primary)).disabled(!ready)
             }

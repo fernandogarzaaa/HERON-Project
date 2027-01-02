@@ -123,17 +123,17 @@ struct QuickCard: View {
             AvatarView(style: model.preferences.avatarStyle, state: quick.mood, name: model.agentName, size: 32,
                        image: model.preferences.avatarStyle == .image ? DisplayPreferences.avatarImage() : nil)
             TextField(placeholder, text: Bindable(chat).composer, axis: .vertical)
-                .textFieldStyle(.plain).font(.title3).lineLimit(1...4)
+                .textFieldStyle(.plain).font(HeronFont.plain(.title3)).lineLimit(1...4)
                 .focused($isTyping)
                 .disabled(chat.liveApproval != nil)
                 .onSubmit { Task { await quick.askTyped() } }
                 .accessibilityLabel(placeholder)
             if chat.isRunning {
-                Button { Task { await chat.stop() } } label: { Image(systemName: "stop.circle.fill").font(.title2) }
+                Button { Task { await chat.stop() } } label: { Image(systemName: "stop.circle.fill").font(HeronFont.plain(.title2)) }
                     .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent).disabled(chat.isStopping)
                     .help("Stop").accessibilityLabel("Stop \(model.agentName)")
             } else {
-                Button { Task { await quick.askTyped() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                Button { Task { await quick.askTyped() } } label: { Image(systemName: "arrow.up.circle.fill").font(HeronFont.plain(.title2)) }
                     .buttonStyle(.plain).foregroundStyle(quick.canAsk ? theme.accent : theme.ink3).disabled(!quick.canAsk)
                     .help("Send (Return)").accessibilityLabel("Send")
             }

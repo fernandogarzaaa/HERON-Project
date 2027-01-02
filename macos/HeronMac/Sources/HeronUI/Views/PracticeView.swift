@@ -21,9 +21,9 @@ struct PracticeView: View {
                 Button("Restart the core", action: restart)
             }
             if model.practice.isVoice {
-                if let warning = model.voice.echoLine { Text(warning).font(.callout) }
+                if let warning = model.voice.echoLine { Text(warning).font(HeronFont.callout) }
                 if model.audio.fallbackReason != nil {
-                    Label("Using the Mac’s voice for this line.", systemImage: "speaker.wave.2").font(.callout)
+                    Label("Using the Mac’s voice for this line.", systemImage: "speaker.wave.2").font(HeronFont.callout)
                 }
             }
             if !model.practice.isActive && !snapshotMode {

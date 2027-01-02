@@ -11,7 +11,7 @@ struct OrganismContinuityBar: View {
             HStack(spacing: Spacing.s3) {
                 ContextPressureMeter(utilization: store.continuity.utilization, threshold: store.continuity.threshold)
                 Text(store.continuity.pressureLabel)
-                    .font(.caption)
+                    .font(HeronFont.caption)
                     .foregroundStyle(theme.ink2)
                 Spacer(minLength: Spacing.s2)
                 let runID = store.continuity.runID
@@ -26,7 +26,7 @@ struct OrganismContinuityBar: View {
                 .disabled(store.isChanging)
             }
             if let error = store.commandError {
-                Text(error).font(.caption).foregroundStyle(theme.danger)
+                Text(error).font(HeronFont.caption).foregroundStyle(theme.danger)
             }
             if !store.continuity.handoffs.isEmpty {
                 SessionHandoffBanner(chain: store.continuity.chainLabel, reason: store.continuity.lastReason,
@@ -80,10 +80,10 @@ struct SessionHandoffBanner: View {
                 HStack(spacing: Spacing.s2) {
                     Image(systemName: "arrow.triangle.branch")
                     Text(chain.isEmpty ? "Session handoff" : chain)
-                        .font(.caption.weight(.semibold))
+                        .font(HeronFont.caption.weight(.semibold))
                     if tainted {
                         Text("Outside")
-                            .font(.caption2.weight(.semibold))
+                            .font(HeronFont.caption.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(theme.outsideSoft))
@@ -91,18 +91,18 @@ struct SessionHandoffBanner: View {
                     }
                     Spacer(minLength: 0)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2)
+                        .font(HeronFont.caption)
                 }
             }
             .buttonStyle(.plain)
             .foregroundStyle(theme.ink)
             if expanded {
                 Text(reason.isEmpty ? "Handed off" : reason)
-                    .font(.caption)
+                    .font(HeronFont.caption)
                     .foregroundStyle(theme.ink2)
                 if !summary.isEmpty {
                     Text(summary)
-                        .font(.caption2)
+                        .font(HeronFont.caption)
                         .foregroundStyle(theme.ink3)
                         .textSelection(.enabled)
                 }
@@ -128,16 +128,16 @@ struct FeedbackLoopStatus: View {
                 .fill(verdict == "error" ? theme.danger : verdict == "success" ? theme.ok : theme.waiting)
                 .frame(width: 8, height: 8)
             Text(iteration == 0 ? "Feedback" : "Loop \(iteration)")
-                .font(.caption)
+                .font(HeronFont.caption)
                 .foregroundStyle(theme.ink)
             if !verdict.isEmpty {
                 Text(verdict)
-                    .font(.caption2)
+                    .font(HeronFont.caption)
                     .foregroundStyle(theme.ink3)
             }
             if canChange {
                 Button(paused ? "Resume" : "Pause", action: change)
-                    .font(.caption.weight(.semibold))
+                    .font(HeronFont.caption.weight(.semibold))
                     .buttonStyle(.plain)
                     .foregroundStyle(theme.accent)
             }

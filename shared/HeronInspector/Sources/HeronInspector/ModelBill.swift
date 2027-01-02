@@ -101,6 +101,7 @@ public struct ModelChange: Decodable, Equatable, Sendable {
 }
 
 #if os(iOS) || os(macOS)
+import HeronText
 import SwiftUI
 
 public struct ModelChangeNotice: View {
@@ -110,9 +111,9 @@ public struct ModelChangeNotice: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("Model change", systemImage: "arrow.triangle.branch").font(.headline)
+            Label("Model change", systemImage: "arrow.triangle.branch").font(HeronText.headline)
             Text(verbatim: change.summary)
-            Text(verbatim: change.quote).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            Text(verbatim: change.quote).font(HeronText.callout).foregroundStyle(.secondary).monospacedDigit()
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
@@ -129,7 +130,7 @@ public struct ModelBillView: View {
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Estimates use local prices at the time of each attempt. Your provider determines the final charge.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(HeronText.footnote).foregroundStyle(.secondary)
                     ForEach(bill.attempts.indices, id: \.self) { index in
                         Divider()
                         receipt(bill.attempts[index], number: index + 1)
@@ -138,18 +139,18 @@ public struct ModelBillView: View {
                 .padding(.vertical, 8)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Model cost", systemImage: "receipt").font(.headline)
+                    Label("Model cost", systemImage: "receipt").font(HeronText.headline)
                     Text(verbatim: bill.estimate).monospacedDigit()
                 }
             }
         } else {
-            Text("This run has no model cost details.").font(.footnote).foregroundStyle(.secondary)
+            Text("This run has no model cost details.").font(HeronText.footnote).foregroundStyle(.secondary)
         }
     }
 
     private func receipt(_ attempt: DebuggerModelAttempt, number: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: "\(number). \(attempt.provider)").font(.headline)
+            Text(verbatim: "\(number). \(attempt.provider)").font(HeronText.headline)
             Text(verbatim: "\(attempt.costLabel) · \(attempt.elapsedMs.formatted()) ms").monospacedDigit()
             detail("Requested", attempt.requested)
             detail("Reported", attempt.reported)
@@ -163,7 +164,7 @@ public struct ModelBillView: View {
                     detail("Unpriced tokens", count.formatted())
                 }
             } else {
-                Text("Full token counts unavailable").font(.caption).foregroundStyle(.secondary)
+                Text("Full token counts unavailable").font(HeronText.caption).foregroundStyle(.secondary)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -181,7 +182,7 @@ public struct ModelBillView: View {
             }
             VStack(alignment: .leading, spacing: 1) { heading; data }
         }
-        .font(.callout)
+        .font(HeronText.callout)
         .accessibilityElement(children: .combine)
     }
 }

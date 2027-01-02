@@ -14,7 +14,7 @@ struct IntelligenceProjectsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Projects").font(.title2)
+                Text("Projects").font(HeronFont.plain(.title2))
                 Spacer()
                 Button("Done") { dismiss() }
             }
@@ -35,7 +35,7 @@ struct IntelligenceProjectsView: View {
                         }
                     }
                     Divider()
-                    Text(editingID == nil ? "New project" : "Edit project").font(.headline)
+                    Text(editingID == nil ? "New project" : "Edit project").font(HeronFont.headline)
                     TextField("Name", text: $name)
                     TextField("Purpose and background", text: $summary, axis: .vertical).lineLimit(2...5)
                     HStack {
@@ -45,12 +45,12 @@ struct IntelligenceProjectsView: View {
                     }
                     if let id = editingID {
                         Divider()
-                        Text("Project context").font(.headline)
+                        Text("Project context").font(HeronFont.headline)
                         ForEach(store.context.filter { $0.project_id == id }) { entry in
                             VStack(alignment: .leading) {
-                                Text(entry.kind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized).font(.caption)
+                                Text(entry.kind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized).font(HeronFont.caption)
                                 Text(entry.content).textSelection(.enabled)
-                                if let ref = entry.source_ref { Text(ref).font(.caption).foregroundStyle(.secondary) }
+                                if let ref = entry.source_ref { Text(ref).font(HeronFont.caption).foregroundStyle(.secondary) }
                                 Button("Remove") { Task { await store.deleteContext(project: id, entry: entry.id) } }.disabled(store.busy)
                             }
                         }

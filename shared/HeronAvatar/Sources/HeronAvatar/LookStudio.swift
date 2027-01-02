@@ -1,4 +1,5 @@
 import Accessibility
+import HeronText
 import SwiftUI
 
 #if os(iOS)
@@ -151,10 +152,10 @@ public struct LookStudio: View {
             }.controlSize(.large)
         }
         if !message.isEmpty {
-            Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text(message).font(HeronText.callout).fixedSize(horizontal: false, vertical: true)
         }
         if draft.dirty && !saving {
-            Text("Unsaved changes").font(.callout).foregroundStyle(.secondary)
+            Text("Unsaved changes").font(HeronText.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -179,7 +180,7 @@ public struct LookStudio: View {
                 customColour(part)
             }
             if part == .outfit {
-                Text("Clothes and accessories share this colour.").font(.footnote)
+                Text("Clothes and accessories share this colour.").font(HeronText.footnote)
                 if look.wear == "none" {
                     Button("Add a scarf to see the colour") {
                         var next = look
@@ -189,9 +190,9 @@ public struct LookStudio: View {
                     }.buttonStyle(.bordered)
                 }
             } else if part == .color && look.body == "person" && look.hair == "bald" {
-                Text("Choose a hairstyle to see this colour.").font(.footnote)
+                Text("Choose a hairstyle to see this colour.").font(HeronText.footnote)
             } else if part == .desk {
-                Text("Shown on the desk in the Mac office.").font(.footnote)
+                Text("Shown on the desk in the Mac office.").font(HeronText.footnote)
             }
         }
     }
@@ -225,9 +226,9 @@ public struct LookStudio: View {
                 }
                 HStack(spacing: 4) {
                     if active { Image(systemName: "checkmark.circle.fill") }
-                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(text).font(HeronText.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                if let lock { Text(lock).font(.caption) }
+                if let lock { Text(lock).font(HeronText.caption) }
             }
             .padding(6).frame(maxWidth: .infinity, minHeight: 44)
             .background(active ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))

@@ -12,17 +12,17 @@ struct MemoryExplanationView: View {
     static func historyText(_ item: IntelligenceJSON) -> String { item.text ?? item["content"].text ?? item.formatted }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("Why \(agentName) remembers this").font(.title2); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("Why \(agentName) remembers this").font(HeronFont.plain(.title2)); Spacer(); Button("Done") { dismiss() } }
             if let explanation {
                 Text(explanation["memory"]["content"].text ?? "Memory unavailable").textSelection(.enabled)
                 LabeledContent("Basis", value: explanation["basis"].text?.replacingOccurrences(of: "_", with: " ").capitalized ?? "Unavailable")
                 LabeledContent("Source label", value: explanation["memory"]["source"].text ?? "Unavailable")
-                Text("A source label describes where a memory came from. It is not a link to supporting evidence.").font(.caption).foregroundStyle(.secondary)
+                Text("A source label describes where a memory came from. It is not a link to supporting evidence.").font(HeronFont.caption).foregroundStyle(.secondary)
                 Divider()
-                Text("Evidence").font(.headline)
+                Text("Evidence").font(HeronFont.headline)
                 if explanation["evidence_refs"].values.isEmpty { Text("Supporting evidence unavailable").foregroundStyle(.secondary) }
                 ForEach(Array(explanation["evidence_refs"].values.enumerated()), id: \.offset) { _, reference in Text(reference.text ?? reference.formatted).textSelection(.enabled) }
-                Text("History").font(.headline)
+                Text("History").font(HeronFont.headline)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if explanation["history"].values.isEmpty { Text("No revision history is available.").foregroundStyle(.secondary) }
@@ -31,7 +31,7 @@ struct MemoryExplanationView: View {
                         }
                     }
                 }
-                Text("Use Edit or Confirm on the memory to correct it. Editing does not silently confirm it.").font(.caption)
+                Text("Use Edit or Confirm on the memory to correct it. Editing does not silently confirm it.").font(HeronFont.caption)
             } else if let error { Text(error).foregroundStyle(.red) } else { ProgressView() }
         }
         .padding(24).frame(width: 580, height: 500)
@@ -55,14 +55,14 @@ struct IntelligenceTriggerView: View {
     @State private var busy = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("New event trigger").font(.title2); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("New event trigger").font(HeronFont.plain(.title2)); Spacer(); Button("Done") { dismiss() } }
             Text("Prepare an automation for a matching event. It starts paused. Review its permissions and turn it on in Schedules.").foregroundStyle(.secondary)
             Form {
                 TextField("Name", text: $name)
                 Picker("Event source", selection: $kind) { ForEach(["file", "email", "calendar", "message"], id: \.self) { Text($0.capitalized).tag($0) } }
                 TextField("Matching pattern (optional)", text: $pattern)
                 if kind == "file" {
-                    Text("Leave the pattern blank to match any file in your working folder.").font(.caption).foregroundStyle(.secondary)
+                    Text("Leave the pattern blank to match any file in your working folder.").font(HeronFont.caption).foregroundStyle(.secondary)
                 }
                 TextField("What should \(agentName) do?", text: $prompt, axis: .vertical).lineLimit(3...6)
             }

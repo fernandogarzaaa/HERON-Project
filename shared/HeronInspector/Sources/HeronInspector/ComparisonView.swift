@@ -1,4 +1,5 @@
 #if os(iOS) || os(macOS)
+import HeronText
 import SwiftUI
 
 struct InspectorSection<Content: View>: View {
@@ -60,12 +61,12 @@ public struct DebuggerComparisonView: View {
         pair("Total time", duration(a.latencyMs), duration(b.latencyMs))
         if let first = a.latencyMs, let second = b.latencyMs, first != second {
             Text("Selected run took \(abs(second - first)) ms \(second > first ? "longer" : "less").")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(HeronText.footnote).foregroundStyle(.secondary)
         }
         if a.calls.isEmpty && b.calls.isEmpty {
             Text("Neither run recorded a call.").foregroundStyle(.secondary)
         } else {
-            Text("Calls in recorded order").font(.headline)
+            Text("Calls in recorded order").font(HeronText.headline)
             ForEach(0..<max(a.calls.count, b.calls.count), id: \.self) { index in
                 let left = a.calls.indices.contains(index) ? a.calls[index] : nil
                 let right = b.calls.indices.contains(index) ? b.calls[index] : nil
@@ -80,7 +81,7 @@ public struct DebuggerComparisonView: View {
                 Text(title).fontWeight(.medium)
                 if left != right && title != "Run" {
                     Label("Changed", systemImage: "arrow.left.arrow.right")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(HeronText.caption).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment: .top, spacing: 12) {
@@ -92,8 +93,8 @@ public struct DebuggerComparisonView: View {
 
     private func column(_ label: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(verbatim: text).font(.callout).monospacedDigit()
+            Text(label).font(HeronText.caption).foregroundStyle(.secondary)
+            Text(verbatim: text).font(HeronText.callout).monospacedDigit()
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -144,7 +145,7 @@ public struct DebuggerEvalReplayView: View {
             }
             .disabled(store.evalReplayState == .loading)
             Text("Walk through the recording. No model or tool runs.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(HeronText.footnote).foregroundStyle(.secondary)
             if store.evalReplayState == .loading { ProgressView("Loading scores…") }
             if let error = store.evalReplayState.error { Text(verbatim: error).foregroundStyle(.red) }
             if let replay = store.evalReplay {
@@ -152,7 +153,7 @@ public struct DebuggerEvalReplayView: View {
                     Text("No items were scored.")
                 } else if replay.results.indices.contains(position) {
                     let item = replay.results[position]
-                    Text("Item \(position + 1) of \(replay.results.count)").font(.headline)
+                    Text("Item \(position + 1) of \(replay.results.count)").font(HeronText.headline)
                     Text(verbatim: item.itemId).textSelection(.enabled)
                     Text("\(item.error == nil ? (item.passed ? "Passed" : "Failed") : "Error") · \(item.latencyText)")
                         .monospacedDigit()

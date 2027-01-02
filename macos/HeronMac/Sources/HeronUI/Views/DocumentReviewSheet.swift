@@ -36,7 +36,7 @@ struct DocumentReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Review a document").font(.title2.bold())
+                Text("Review a document").font(HeronFont.title2.bold())
                 Spacer()
                 if store.busy { ProgressView().controlSize(.small).accessibilityLabel("Checking review") }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -47,10 +47,10 @@ struct DocumentReviewSheet: View {
                     draft
                     if let prices = store.prices { comparison(prices) }
                     if let problem = store.problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
-                    if let notice = store.notice { Text(notice).font(.callout.bold()) }
+                    if let notice = store.notice { Text(notice).font(HeronFont.callout.bold()) }
                     Divider()
                     HStack {
-                        Text("Saved on this Mac").font(.headline)
+                        Text("Saved on this Mac").font(HeronFont.headline)
                         Spacer()
                         Button("Reload list") { Task { await store.load() } }.disabled(store.busy)
                     }
@@ -68,7 +68,7 @@ struct DocumentReviewSheet: View {
     private var draft: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextEditor(text: $store.document.text)
-                .font(.body).frame(height: 110).padding(6)
+                .font(HeronFont.body).frame(height: 110).padding(6)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.35)))
                 .accessibilityLabel("Document text")
             if store.document.text.utf8.count > 65536 {
@@ -78,7 +78,7 @@ struct DocumentReviewSheet: View {
             Toggle("This review can wait.", isOn: $store.document.nonurgent)
             Toggle("Strict retention applies. Exclude delayed processing.", isOn: $store.document.strictRetention)
             Button("Compare prices") { Task { await store.compare() } }.disabled(!store.canCompare)
-            Text("Comparing prices stays on this Mac. A paid request starts only when you submit an option.").font(.caption).foregroundStyle(.secondary)
+            Text("Comparing prices stays on this Mac. A paid request starts only when you submit an option.").font(HeronFont.caption).foregroundStyle(.secondary)
         }.disabled(store.busy)
     }
 
@@ -87,14 +87,14 @@ struct DocumentReviewSheet: View {
         if let reason = prices.reason { Text(reason) }
         if let model = prices.model, let expiry = prices.expires {
             let delayed = prices.choices.contains { $0.window != .standard }
-            Text("OpenAI API · \(model)").font(.headline)
+            Text("OpenAI API · \(model)").font(HeronFont.headline)
             if let expected = prices.expectedOutput, let maximum = prices.maxOutput {
-                Text("Estimates assume about four bytes per input token and \(expected) output tokens. The cap reservation allows up to \(maximum) output tokens. Actual charges depend on usage.").font(.callout)
+                Text("Estimates assume about four bytes per input token and \(expected) output tokens. The cap reservation allows up to \(maximum) output tokens. Actual charges depend on usage.").font(HeronFont.callout)
             } else {
-                Text("Output token limits are unavailable. Actual charges depend on usage.").font(.callout)
+                Text("Output token limits are unavailable. Actual charges depend on usage.").font(HeronFont.callout)
             }
-            Text("This Mac saves a receipt and any review that OpenAI returns. The review may quote your document. Both remain available after restart.").font(.callout)
-            Text("Heron asks OpenAI to disable response storage. Heron can’t verify your account’s retention terms. Check them before sending.").font(.callout)
+            Text("This Mac saves a receipt and any review that OpenAI returns. The review may quote your document. Both remain available after restart.").font(HeronFont.callout)
+            Text("Heron asks OpenAI to disable response storage. Heron can’t verify your account’s retention terms. Check them before sending.").font(HeronFont.callout)
             if delayed {
                 Text("Delayed reviews require temporary storage at OpenAI for processing and retrieval. These beta windows are targets. A review may take longer.")
                 Toggle("I agree to temporary provider storage for delayed review.", isOn: $store.storageOK)
@@ -107,19 +107,19 @@ struct DocumentReviewSheet: View {
                         ForEach(prices.choices, id: \.window) { choice in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(choice.window.title).font(.headline)
-                                    if choice.discount > 0 { Text("\(choice.discount)% off token rates").font(.caption) }
+                                    Text(choice.window.title).font(HeronFont.headline)
+                                    if choice.discount > 0 { Text("\(choice.discount)% off token rates").font(HeronFont.caption) }
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 2) {
                                     Text("About \(usd(choice.estimateUsd))").monospacedDigit()
-                                    Text("Reserve \(usd(choice.reservedUsd))").font(.caption).foregroundStyle(.secondary)
+                                    Text("Reserve \(usd(choice.reservedUsd))").font(HeronFont.caption).foregroundStyle(.secondary)
                                 }
                                 Button("Submit") { Task { await store.submit(choice) } }
                                     .disabled(!store.canSubmit(choice, at: clock.date))
                                     .accessibilityLabel("Submit \(choice.window.title) review for about \(usd(choice.estimateUsd))")
                             }
-                            if let reason = choice.blocked { Text(reason).font(.callout).foregroundStyle(.secondary) }
+                            if let reason = choice.blocked { Text(reason).font(HeronFont.callout).foregroundStyle(.secondary) }
                         }
                     }
                 }
@@ -130,7 +130,7 @@ struct DocumentReviewSheet: View {
     private func result(_ review: ReviewReceipt) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(review.status.title).font(.headline)
+                Text(review.status.title).font(HeronFont.headline)
                 Text(review.window.title)
                 Spacer()
                 if review.canCheck {
@@ -138,16 +138,16 @@ struct DocumentReviewSheet: View {
                 }
             }
             let date = Date(timeIntervalSince1970: review.created).formatted(date: .abbreviated, time: .shortened)
-            Text("\(date) · \(review.model)").font(.caption).foregroundStyle(.secondary)
+            Text("\(date) · \(review.model)").font(HeronFont.caption).foregroundStyle(.secondary)
             if let cost = review.chargedUsd {
-                Text("Estimated charge \(usd(cost))").font(.callout)
+                Text("Estimated charge \(usd(cost))").font(HeronFont.callout)
             } else {
-                Text("\(usd(review.reservedUsd)) remains reserved pending confirmed usage.").font(.callout)
+                Text("\(usd(review.reservedUsd)) remains reserved pending confirmed usage.").font(HeronFont.callout)
             }
             if review.status == .unconfirmed {
                 Text("A charge is possible. Check your provider bill. Heron won’t submit this text again while this review is listed.")
             } else if review.canCheck {
-                Text("Check before the provider removes its temporary copy. Checking never sends the document again.").font(.caption)
+                Text("Check before the provider removes its temporary copy. Checking never sends the document again.").font(HeronFont.caption)
             }
             TimelineView(.everyMinute) { clock in
                 if review.canRemove(at: clock.date) { removal(review) }
@@ -164,7 +164,7 @@ struct DocumentReviewSheet: View {
         if review.chargedUsd != nil {
             Button("Remove") { Task { await store.remove(review, charged: true) } }.disabled(store.busy)
         } else if removing == review.id {
-            Text("Did OpenAI charge for this review? Check your provider bill first. If it is still running, you won’t get its answer.").font(.callout)
+            Text("Did OpenAI charge for this review? Check your provider bill first. If it is still running, you won’t get its answer.").font(HeronFont.callout)
             HStack {
                 Button("Charged, remove it") { Task { await store.remove(review, charged: true) } }
                 Button("Not charged, remove it") { Task { await store.remove(review, charged: false) } }

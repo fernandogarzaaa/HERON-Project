@@ -348,7 +348,7 @@ public struct ShowPillView: View {
             Button("Stop") { Task { await store.stop() } }
                 .buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 4).background(Capsule().fill(.white)).foregroundStyle(.black)
         }
-        .font(.system(size: 13, weight: .medium))
+        .font(HeronFont.body.weight(.medium))
         .foregroundStyle(.white)
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(Capsule().fill(Color(white: 0.1)))

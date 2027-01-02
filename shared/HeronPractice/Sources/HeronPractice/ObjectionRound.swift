@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -27,8 +28,8 @@ struct ObjectionRound: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(remaining == 1 ? "1 card left" : "\(remaining) cards left").font(.callout).foregroundStyle(.secondary)
-            Text(card.objection).font(.title2).accessibilityAddTraits(.isHeader)
+            Text(remaining == 1 ? "1 card left" : "\(remaining) cards left").font(HeronText.callout).foregroundStyle(.secondary)
+            Text(card.objection).font(HeronText.title2).accessibilityAddTraits(.isHeader)
             if !card.context.isEmpty {
                 Text(card.context).foregroundStyle(.secondary)
             }
@@ -45,9 +46,9 @@ struct ObjectionRound: View {
                     issue = "The request was sent. Your provider may still charge for it."
                 }
             case .response(let answer, let reply, let live):
-                Text("You").font(.headline)
+                Text("You").font(HeronText.headline)
                 Text(answer).textSelection(.enabled)
-                Text(live ? "Vesper · AI" : "Practice buyer · Scripted").font(.headline)
+                Text(live ? "Vesper · AI" : "Practice buyer · Scripted").font(HeronText.headline)
                 Text(reply).textSelection(.enabled)
                 Button("Try another response") {
                     stage = .drafting
@@ -92,7 +93,7 @@ struct ObjectionRound: View {
         .buttonStyle(.borderedProminent)
         .disabled(text.isEmpty || long)
         Text("The offline buyer uses written prompts. Try asking about cost, timing or proof.")
-            .font(.callout).foregroundStyle(.secondary)
+            .font(HeronText.callout).foregroundStyle(.secondary)
         if store?.canAskAboutCards == true {
             Button("Preview with my AI account…") {
                 typing = false
@@ -104,10 +105,10 @@ struct ObjectionRound: View {
     }
 
     @ViewBuilder private func preview(_ answer: String) -> some View {
-        Text("Your response").font(.headline)
+        Text("Your response").font(HeronText.headline)
         Text(answer).textSelection(.enabled)
         Text("Your Mac sends the objection, its context and this response to your AI provider for one reply. Your provider may charge your account. No credits are included.")
-            .font(.callout)
+            .font(HeronText.callout)
         Button("Back to editing") { stage = .drafting }
         if store?.canAskAboutCards == true {
             Button("Send to my provider") { stage = .waiting(answer) }.buttonStyle(.bordered)

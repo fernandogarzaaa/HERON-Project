@@ -152,7 +152,7 @@ private struct ImportBox: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             if store.importNote != nil || store.leftover != nil { finished }
             VStack(spacing: Spacing.s2) {
-                Image(systemName: "key").font(.title2).foregroundStyle(theme.ink2).accessibilityHidden(true)
+                Image(systemName: "key").font(HeronFont.plain(.title2)).foregroundStyle(theme.ink2).accessibilityHidden(true)
                 Text("Drop a password export here").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                 Text("From Safari, Apple Passwords, Chrome, Edge, Firefox, 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, NordPass or KeePassXC. \(PasswordsCopy.plain)")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).multilineTextAlignment(.center)

@@ -56,6 +56,7 @@ public enum CheckedCitation: Decodable, Equatable, Sendable {
 }
 
 #if os(iOS) || os(macOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -77,7 +78,7 @@ public struct CitationReader: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: name).font(.headline).lineLimit(2).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+            Text(verbatim: name).font(HeronText.headline).lineLimit(2).truncationMode(.middle).accessibilityAddTraits(.isHeader)
             if let result, phase == .active {
                 Label(result.message, systemImage: result.quote == nil ? "exclamationmark.triangle" : "checkmark.circle")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

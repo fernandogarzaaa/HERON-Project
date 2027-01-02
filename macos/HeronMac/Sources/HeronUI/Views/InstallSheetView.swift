@@ -14,7 +14,7 @@ struct InstallSheetView: View {
             if let command = store.command {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     SectionLabel("Command")
-                    Text(command).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    Text(command).font(HeronFont.callout.monospaced()).textSelection(.enabled)
                         .padding(Spacing.s3).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
                         .accessibilityLabel("Command: \(command)")
@@ -50,7 +50,7 @@ struct InstallSheetView: View {
             VStack(alignment: .leading, spacing: 1) {
                 if store.droppedLines { Text("Earlier output was dropped.").font(HeronFont.callout).foregroundStyle(theme.ink2) }
                 ForEach(Array(store.lines.suffix(200).enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.system(.caption, design: .monospaced)).foregroundStyle(theme.ink).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(line).font(HeronFont.caption.monospaced()).foregroundStyle(theme.ink).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.padding(Spacing.s2)
         }

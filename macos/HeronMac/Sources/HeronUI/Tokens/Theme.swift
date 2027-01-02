@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import HeronText
 
 // MARK: Preference values (UserDefaults keys `avatarStyle`, `theme`, `accentColor`)
 
@@ -35,9 +36,9 @@ public enum TextSizeChoice: String, CaseIterable, Sendable, Identifiable {
     case s, m, l, xl
     public var id: String { rawValue }
     public var title: String { rawValue.uppercased() }
-    /// Multiplier for the reading font, which scales explicitly in case `dynamicTypeSize` does nothing on macOS.
+    /// Multiplier for every font of `HeronFont`, because `dynamicTypeSize` changes no text on macOS.
     public var scale: CGFloat {
-        switch self { case .s: 0.92; case .m: 1.0; case .l: 1.12; case .xl: 1.26 }
+        switch self { case .s: 0.92; case .m: 1.0; case .l: 1.16; case .xl: 1.35 }
     }
     public var dynamicTypeSize: DynamicTypeSize {
         switch self { case .s: .small; case .m: .large; case .l: .xLarge; case .xl: .xxLarge }
@@ -209,6 +210,9 @@ public struct HeronThemed<Content: View>: View {
         content
             .environment(\.heronTheme, theme)
             .environment(\.heronTextScale, preferences.textSize.scale)
+            // For words and buttons that name no font of their own.
+            .font(HeronFont.body)
+            .controlSize(preferences.textSize.scale > 1 ? .large : .regular)
             .dynamicTypeSize(preferences.textSize.dynamicTypeSize)
             .preferredColorScheme(preferences.appearance.colorScheme)
             .tint(theme.accent)
@@ -217,22 +221,26 @@ public struct HeronThemed<Content: View>: View {
 
 // MARK: Type
 
-/// The type tokens of heron-mac-visual.md. SF Pro through text styles; the serif (New York) only for the
+/// The type tokens of heron-mac-visual.md. SF Pro in the sizes of `HeronText`, which grow with Settings › Appearance › Text size; the serif (New York) only for the
 /// Today greeting, first-run headings and empty-state titles.
 public enum HeronFont {
-    public static let large = Font.system(.largeTitle, design: .serif, weight: .semibold)
-    public static let title = Font.system(.title, design: .serif, weight: .semibold)
-    public static let title2 = Font.system(.title2, weight: .semibold)
+    public static var large: Font { HeronText.font(.largeTitle, design: .serif, weight: .semibold) }
+    public static var title: Font { HeronText.font(.title, design: .serif, weight: .semibold) }
+    public static var title2: Font { HeronText.font(.title2, weight: .semibold) }
     /// Empty-state titles are `title2` in the serif.
-    public static let emptyTitle = Font.system(.title2, design: .serif, weight: .semibold)
-    public static let title3 = Font.system(.title3, weight: .semibold)
-    public static let body = Font.body
-    public static let callout = Font.callout
-    public static let sub = Font.subheadline
-    public static let subLabel = Font.subheadline.weight(.semibold)
-    public static let foot = Font.footnote
-    public static let mono = Font.body.monospaced()
+    public static var emptyTitle: Font { HeronText.font(.title2, design: .serif, weight: .semibold) }
+    public static var title3: Font { HeronText.font(.title3, weight: .semibold) }
+    /// A large style in its ordinary weight, for symbols and for what is typed.
+    public static func plain(_ style: HeronText.Style) -> Font { HeronText.font(style) }
+    public static var headline: Font { HeronText.headline }
+    public static var body: Font { HeronText.body }
+    public static var callout: Font { HeronText.callout }
+    public static var sub: Font { HeronText.subheadline }
+    public static var subLabel: Font { HeronText.font(.subheadline, weight: .semibold) }
+    public static var foot: Font { HeronText.footnote }
+    public static var caption: Font { HeronText.caption }
+    public static var mono: Font { HeronText.body.monospaced() }
 
-    /// `reading`: 14 pt at the standard size, scaled by the Text size control.
-    public static func reading(scale: CGFloat) -> Font { .system(size: 14 * scale) }
+    /// `reading`: 15 pt at the standard size, scaled by the Text size control.
+    public static func reading(scale: CGFloat) -> Font { .system(size: 15 * scale) }
 }

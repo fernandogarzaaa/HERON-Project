@@ -12,6 +12,7 @@ let package = Package(
     dependencies: [
         .package(path: "../HeronAvatar"),
         .package(path: "../HeronPlaces"),
+        .package(path: "../HeronText"),
     ],
     targets: [
         .target(
@@ -19,6 +20,7 @@ let package = Package(
             dependencies: [
                 .product(name: "HeronAvatar", package: "HeronAvatar"),
                 .product(name: "HeronPlaces", package: "HeronPlaces"),
+                .product(name: "HeronText", package: "HeronText"),
             ],
             resources: [.copy("Assets3D")]
         ),

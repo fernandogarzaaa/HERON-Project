@@ -60,7 +60,7 @@ private struct CrashReportSheet: View {
                 .accessibilityAddTraits(.isHeader)
             Text("This is everything in it.").foregroundStyle(theme.ink2)
             ScrollView {
-                Text(report.text).font(.system(.callout, design: .monospaced)).foregroundStyle(theme.ink).textSelection(.enabled)
+                Text(report.text).font(HeronFont.callout.monospaced()).foregroundStyle(theme.ink).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
             }
             .frame(height: 300)

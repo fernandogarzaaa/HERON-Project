@@ -105,6 +105,8 @@ public struct RootView: View {
         }
         .modifier(PairQuestion(model: model, offered: $offered))
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
+        // Last, so the sheets have it too.
+        .comfortableText()
     }
 
     private func showNeeds(first request: GlanceWire.Question) {

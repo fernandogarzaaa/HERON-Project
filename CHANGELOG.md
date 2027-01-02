@@ -86,6 +86,9 @@
 - With more than twelve agents, the office always shows the ones that wait for you.
 - On Mac, the lake, calls and the office move evenly on every screen, also on one that shows 100 or 144 pictures a second. Today, calls, the office, visits and the recap open without waiting for their 3D place, and a page that lies under a call or the recap stops drawing. A long answer no longer slows down everything that moves while its words arrive.
 - On iPhone, the lake opens and changes its place without standing still: the 3D place is built while you can already tap, and the last one stays until the next is there. The view from the office's windows comes in the same way.
+## Unreleased
+
+- Words are larger everywhere in the Mac app, on the iPhone and in the browser, also the names in the office and on the lake. On the Mac, Settings › Appearance › Text size now changes every word; before, it changed only the replies. The iPhone keeps following the text size in iOS Settings.
 
 ## 0.4.2 — 2027-01-01
 

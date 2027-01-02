@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 extension Artifact.Kind {
@@ -23,7 +24,7 @@ extension Artifact.Kind {
 
 /// A small sheet of paper with the first lines of what a bot made. Plain text only: nothing is opened to draw it.
 struct ArtifactCard: View {
-    static let small = CGSize(width: 168, height: 94)
+    static var small: CGSize { CGSize(width: HeronText.room(190), height: HeronText.room(112)) }
     let artifact: Artifact
     var size = ArtifactCard.small
     let onOpen: () -> Void
@@ -37,12 +38,12 @@ struct ArtifactCard: View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: isSmall ? 3 : Spacing.s2) {
                 HStack(spacing: Spacing.s1) {
-                    Text(artifact.title).font(.system(size: isSmall ? 12 : 15, weight: .semibold, design: .serif)).foregroundStyle(theme.ink).lineLimit(1)
+                    Text(artifact.title).font(.system(size: HeronText.scaled(isSmall ? 13 : 16), weight: .semibold, design: .serif)).foregroundStyle(theme.ink).lineLimit(1)
                     Spacer(minLength: 0)
-                    if artifact.outside { Image(systemName: "globe").font(.system(size: isSmall ? 9 : 11)).foregroundStyle(theme.outside) }
-                    Image(systemName: artifact.kind.symbol).font(.system(size: isSmall ? 9 : 11)).foregroundStyle(theme.ink3)
+                    if artifact.outside { Image(systemName: "globe").font(.system(size: HeronText.scaled(isSmall ? 11 : 12))).foregroundStyle(theme.outside) }
+                    Image(systemName: artifact.kind.symbol).font(.system(size: HeronText.scaled(isSmall ? 11 : 12))).foregroundStyle(theme.ink3)
                 }
-                Text(Fmt.relative(artifact.updated)).font(.system(size: isSmall ? 9 : 11)).foregroundStyle(theme.ink3)
+                Text(Fmt.relative(artifact.updated)).font(.system(size: HeronText.scaled(isSmall ? 11 : 12))).foregroundStyle(theme.ink3)
                 lines
                 Spacer(minLength: 0)
             }
@@ -66,11 +67,11 @@ struct ArtifactCard: View {
         .accessibilityAction { onOpen() }
     }
 
-    private var font: Font { .system(size: isSmall ? 9 : 12) }
+    private var font: Font { .system(size: HeronText.scaled(isSmall ? 11 : 13)) }
 
     /// A tracker's preview has a tab between its cells.
     @ViewBuilder private var lines: some View {
-        let rows = artifact.preview.components(separatedBy: "\n").prefix(isSmall ? 4 : 7)
+        let rows = artifact.preview.components(separatedBy: "\n").prefix(isSmall ? 3 : 6)
         if artifact.kind == .tracker {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { i, row in

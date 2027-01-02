@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import UniformTypeIdentifiers
 import HeronCore
@@ -61,7 +62,7 @@ struct ArtifactsView: View {
 
     private func card(_ a: Artifact) -> some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
-            ArtifactCard(artifact: a, size: CGSize(width: 220, height: 150)) { Task { await model.openArtifact(a.id) } }
+            ArtifactCard(artifact: a, size: CGSize(width: HeronText.room(220), height: HeronText.room(160))) { Task { await model.openArtifact(a.id) } }
             HStack(spacing: Spacing.s1) {
                 if a.pinned { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
                 Text(a.agent.map { "By \($0)" } ?? a.kind.title).lineLimit(1)

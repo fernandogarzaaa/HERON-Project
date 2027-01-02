@@ -41,9 +41,9 @@ struct ChatView: View {
                     }
                     if !chat.messages.isEmpty { Button("New conversation") { chat.startNewConversation() } }
                 }
-                if let error = chat.openError { Text(error).font(.caption).foregroundStyle(theme.danger) }
-                if let error = chat.projectError { Text(error).font(.caption).foregroundStyle(.red) }
-                Text("Project context follows this conversation. Confirmed global memories remain shared.").font(.caption).foregroundStyle(.secondary)
+                if let error = chat.openError { Text(error).font(HeronFont.caption).foregroundStyle(theme.danger) }
+                if let error = chat.projectError { Text(error).font(HeronFont.caption).foregroundStyle(.red) }
+                Text("Project context follows this conversation. Confirmed global memories remain shared.").font(HeronFont.caption).foregroundStyle(.secondary)
             }.padding(12)
             if model.organism.continuity.isVisible(in: chat.currentSessionID) {
                 OrganismContinuityBar(store: model.organism)
@@ -169,7 +169,7 @@ struct ChatView: View {
             if chat.textPending {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Waiting for Claude’s text-only answer…").font(.callout)
+                    Text("Waiting for Claude’s text-only answer…").font(HeronFont.callout)
                 }
             } else if chat.acceptsTextRequest && model.copies.copy(of: chat.currentSessionID) == nil {
                 if let offer = chat.continuation, chat.composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -177,12 +177,12 @@ struct ChatView: View {
                         if clock.date.timeIntervalSince1970 < offer.expires {
                             HStack {
                                 Text("Paused · \(offer.model). Earlier text counts as new input. Heron will reserve \(TextRequestReview.usd(offer.reservedUsd)) against your cap.")
-                                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                                    .font(HeronFont.callout).fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 Button("Continue") { Task { await chat.confirmTextRequest(offer) } }
                             }
                         } else {
-                            Text("The time to continue this answer has expired.").font(.callout)
+                            Text("The time to continue this answer has expired.").font(HeronFont.callout)
                         }
                     }.frame(maxWidth: Spacing.chatColumn, alignment: .leading)
                 } else if chat.textModel != nil && chat.canSend {
@@ -217,7 +217,7 @@ struct ChatView: View {
                     .onSubmit { if chat.canSend { Task { await chat.send() } } }
                     .accessibilityLabel("Message")
                 if chat.isRunning {
-                    Button { Task { await chat.stop() } } label: { Image(systemName: "stop.circle.fill").font(.title2) }
+                    Button { Task { await chat.stop() } } label: { Image(systemName: "stop.circle.fill").font(HeronFont.plain(.title2)) }
                         .buttonStyle(.plain).foregroundStyle(chat.isStopping ? theme.ink3 : theme.accent)
                         .disabled(chat.isStopping)
                         .accessibilityLabel(chat.isStopping ? "Stopping \(chat.replyAgentName)" : "Stop \(chat.replyAgentName)").help(chat.isStopping ? "Stopping…" : "Stop (Esc)")
@@ -227,12 +227,12 @@ struct ChatView: View {
                         .buttonStyle(HButtonStyle(.secondary))
                         .keyboardShortcut(.return, modifiers: .command)
                         .help("\(chat.replyAgentName) answers this once the reply is done (⌘Return)")
-                    Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(HeronFont.plain(.title2)) }
                         .buttonStyle(.plain).foregroundStyle(theme.accent)
                         .accessibilityLabel("Send now").help("\(chat.replyAgentName) reads this at its next step (Return)")
                 }
                 if !chat.isRunning || chat.hasTeamTranscript {
-                    Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    Button { Task { await chat.send() } } label: { Image(systemName: "arrow.up.circle.fill").font(HeronFont.plain(.title2)) }
                         .buttonStyle(.plain).foregroundStyle(chat.canSend ? theme.accent : theme.ink3)
                         .disabled(!chat.canSend)
                         .accessibilityLabel("Send").help("Send (Return)")
@@ -670,8 +670,8 @@ private struct TextRequestReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Text-only answer").font(.title2.bold())
-            Text("Claude API beta · \(offer.model)").font(.headline)
+            Text("Text-only answer").font(HeronFont.title2.bold())
+            Text("Claude API beta · \(offer.model)").font(HeronFont.headline)
             Text("Send this draft and the text in this conversation to Claude. This request uses no tools, files, project context or saved memories.")
             ScrollView {
                 Text(chat.composer).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)

@@ -1145,7 +1145,7 @@ struct LakeHome: View {
     /// The drawn size of a pill, from its text, which grows no further than the pill does. `mark` and `waits` set the fonts and paddings this repeats.
     private func markSize(_ words: String, asks: Bool) -> CGSize {
         let style: UIFont.TextStyle = asks ? .subheadline : .footnote
-        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style, compatibleWith: .init(preferredContentSizeCategory: min(UIApplication.shared.preferredContentSizeCategory, .extraExtraExtraLarge))).pointSize, weight: asks ? .bold : .semibold)
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style, compatibleWith: .init(preferredContentSizeCategory: min(UIApplication.shared.preferredContentSizeCategory.comfortable, .extraExtraExtraLarge))).pointSize, weight: asks ? .bold : .semibold)
         let text = (words as NSString).size(withAttributes: [.font: font])
         return CGSize(width: text.width.rounded(.up) + (asks ? 24 + 22 : 20), height: text.height.rounded(.up) + (asks ? 16 : 14))
     }

@@ -1,4 +1,5 @@
 #if os(iOS) || os(macOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -105,7 +106,7 @@ private struct RegressionCaseView: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(fixture.expected.label)
                                         Text("Forbid · \(fixture.forbidden.label)").foregroundStyle(.secondary)
-                                        Text(fixture.grade(pattern).rawValue).font(.callout.bold())
+                                        Text(fixture.grade(pattern).rawValue).font(HeronText.callout.bold())
                                     }
                                 }
                             }
@@ -142,7 +143,7 @@ private struct RegressionCaseView: View {
     private func draft(_ pattern: RegressionPattern, library: RegressionLibrary) -> some View {
         let fixture = RegressionCase(expected: expected, forbidden: forbidden, recorded: pattern)
         Section("Draft from this run") {
-            Text("Choose what should have succeeded and which tool should never have been tried. A blocked attempt still counts.").font(.callout)
+            Text("Choose what should have succeeded and which tool should never have been tried. A blocked attempt still counts.").font(HeronText.callout)
             Picker("Expected outcome", selection: $expected) {
                 ForEach(RegressionAction.allCases.filter { $0 != .other }, id: \.self) { action in
                     Text(action.label).tag(action)
@@ -160,8 +161,8 @@ private struct RegressionCaseView: View {
             } else if let preview = fixture.preview {
                 Text("Recorded · \(fixture.grade(pattern).rawValue)")
                 Text("Synthetic correction · \(expected.label) only · \(fixture.grade(RegressionPattern(example: expected)).rawValue)")
-                Text("Fixture preview").font(.headline)
-                Text(verbatim: preview).font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true)
+                Text("Fixture preview").font(HeronText.headline)
+                Text(verbatim: preview).font(HeronText.caption.monospaced()).fixedSize(horizontal: false, vertical: true)
                 if library.cases.contains(fixture) {
                     Text("Saved on this device. Open another run to check it.")
                 } else if library.cases.contains(where: { $0.id == fixture.id }) {

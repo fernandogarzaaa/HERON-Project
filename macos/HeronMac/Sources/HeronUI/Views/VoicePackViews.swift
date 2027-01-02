@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Settings › Voice: every accent with its Download button, and Download all.
@@ -118,7 +119,7 @@ struct VoiceDownloadControl: View {
                     .accessibilityLabel("Downloading \(name)")
                 Text(download.fraction, format: .percent.precision(.fractionLength(0)))
                     .font(HeronFont.callout).monospacedDigit().foregroundStyle(theme.ink2)
-                    .frame(width: 40, alignment: .trailing)
+                    .frame(width: HeronText.room(46), alignment: .trailing)
                     .accessibilityHidden(true)
                 Button("Cancel") { Task { await store.cancel() } }
                     .buttonStyle(HButtonStyle(.secondary))

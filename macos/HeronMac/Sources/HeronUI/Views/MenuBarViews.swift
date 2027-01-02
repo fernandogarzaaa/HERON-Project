@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -201,7 +202,7 @@ private struct Panel: View {
                 Text("Quitting stops schedules and the phone connection.").font(HeronFont.foot).foregroundStyle(theme.ink3).padding(.horizontal, Spacing.s3)
             }.padding(Spacing.s2)
         }
-        .frame(width: 320)
+        .frame(width: HeronText.room(340))
         .background(theme.surface)
         .task { await model.today.load(); await model.approvals.load() }
     }

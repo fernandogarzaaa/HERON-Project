@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -58,7 +59,7 @@ private struct DrillShelf: View {
                         ForEach(PracticeDrill.Language.allCases, id: \.self) { Text($0.name).tag($0) }
                     }
                     if language == .other {
-                        Text("You’ll see English prompts and a transcript without scores.").font(.callout)
+                        Text("You’ll see English prompts and a transcript without scores.").font(HeronText.callout)
                     } else {
                         languagePicker($feedback)
                     }
@@ -86,11 +87,11 @@ private struct DrillShelf: View {
                                           @ViewBuilder destination: () -> Destination) -> some View {
         NavigationLink(destination: destination()) {
             HStack(spacing: 12) {
-                Image(systemName: icon).font(.title2).foregroundStyle(Color.accentColor)
+                Image(systemName: icon).font(HeronText.title2).foregroundStyle(Color.accentColor)
                     .frame(width: 32).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                    Text(title).font(HeronText.headline)
+                    Text(subtitle).font(HeronText.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -156,7 +157,7 @@ private struct PracticeDrillView: View {
         ProgressView(value: Double(step + 1), total: Double(drill.questions.count)) {
             Text(language.text("Question \(step + 1) of \(drill.questions.count)", "Pregunta \(step + 1) de \(drill.questions.count)"))
         }
-        Text(prompt).font(.title2.weight(.medium)).accessibilityAddTraits(.isHeader)
+        Text(prompt).font(HeronText.title2.weight(.medium)).accessibilityAddTraits(.isHeader)
         if drill.alternate != nil {
             Button(language.text("Restore original question", "Volver a la pregunta original")) { drill.restoreQuestion() }
         } else if rewriting != nil {
@@ -170,7 +171,7 @@ private struct PracticeDrillView: View {
         } else if fallback {
             Text(language.text("Rephrasing is unavailable. Keep using the original question.",
                                "No se pudo reformular. Sigue con la pregunta original."))
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
         } else if DrillQuestionWriter.available(for: language) {
             Button(language.text("Rephrase on this device", "Reformular en este dispositivo")) { rewriting = UUID() }
                 .disabled(!draft.isEmpty)
@@ -202,16 +203,16 @@ private struct PracticeDrillView: View {
         if let checks = drill.checks {
             let count = checks.filter { $0.evidence != nil }.count
             Text(language.text("Phrases found · \(count) of \(checks.count)", "Frases encontradas · \(count) de \(checks.count)"))
-                .font(.headline).accessibilityAddTraits(.isHeader)
+                .font(HeronText.headline).accessibilityAddTraits(.isHeader)
             Text(language.text("These checks look for phrases. They can miss context.",
                                "Estos indicadores buscan frases y pueden pasar por alto el contexto."))
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
             ForEach(checks) { goal in
                 Label {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(goal.title).font(.headline)
+                        Text(goal.title).font(HeronText.headline)
                         if let words = goal.evidence, let turn = goal.turn {
-                            Text(language.text("Answer \(turn + 1)", "Respuesta \(turn + 1)")).font(.caption)
+                            Text(language.text("Answer \(turn + 1)", "Respuesta \(turn + 1)")).font(HeronText.caption)
                             Text("“\(words)”").textSelection(.enabled)
                         } else {
                             Text(goal.tip).foregroundStyle(.secondary)
@@ -232,7 +233,7 @@ private struct PracticeDrillView: View {
     @ViewBuilder private var transcript: some View {
         let language = drill.language == .other ? drill.language : drill.feedback
         Divider()
-        Text(language.text("Transcript", "Transcripción")).font(.headline).accessibilityAddTraits(.isHeader)
+        Text(language.text("Transcript", "Transcripción")).font(HeronText.headline).accessibilityAddTraits(.isHeader)
         ForEach(drill.entries) { entry in
             VStack(alignment: .leading, spacing: 5) {
                 Text(entry.prompt).fontWeight(.medium)

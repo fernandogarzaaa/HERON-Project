@@ -182,7 +182,7 @@ struct FeatureTourView: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack(spacing: Spacing.s3) {
                 Image(systemName: goal.symbol)
-                    .font(.title2).foregroundStyle(theme.accent)
+                    .font(HeronFont.plain(.title2)).foregroundStyle(theme.accent)
                     .frame(width: 40, height: 40).background(Circle().fill(theme.accentSoft))
                     .accessibilityHidden(true)
                 Text(page.heading).font(HeronFont.title2).accessibilityAddTraits(.isHeader)
