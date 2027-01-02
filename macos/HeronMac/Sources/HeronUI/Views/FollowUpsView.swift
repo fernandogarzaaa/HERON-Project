@@ -131,7 +131,7 @@ struct FollowUpCard: View {
                 }
                 Button("Done") { Task { await store.done(item) } }.buttonStyle(HButtonStyle(.secondary))
                 Button("In a week") { Task { await store.later(item, days: 7) } }.buttonStyle(HButtonStyle(.secondary))
-                Menu(words: "More") {
+                HMenu("More") {
                     Button(item.kind == "reply" ? "No answer needed" : "Not a promise") { Task { await store.drop(item) } }
                     if item.call != nil && !item.maybeMe {
                         Button(item.isMine ? "That wasn't me" : "That was me") { Task { await store.setMe(item, !item.isMine) } }
