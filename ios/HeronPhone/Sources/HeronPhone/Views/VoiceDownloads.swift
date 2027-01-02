@@ -102,6 +102,9 @@ struct DownloadButton: View {
     let model: PhoneModel
     let want: VoicePacks.Want
     let name: String
+    /// The stop mark inside its progress ring, 9 points at the standard text size. It grows with the ring.
+    @ScaledMetric(relativeTo: .title3) private var stopSize: CGFloat = 9
+    @ScaledMetric(relativeTo: .title3) private var ringSize: CGFloat = 24
 
     var body: some View {
         let selection = model.linkSelection
@@ -117,9 +120,9 @@ struct DownloadButton: View {
                     ZStack {
                         Circle().stroke(Look.hairline, lineWidth: 3)
                         Circle().trim(from: 0, to: job.part).stroke(Look.accent, style: .init(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
-                        Image(systemName: "stop.fill").font(.system(size: 9))
+                        Image(systemName: "stop.fill").font(.system(size: stopSize))
                     }
-                    .frame(width: 24, height: 24)
+                    .frame(width: ringSize, height: ringSize)
                 } else { Image(systemName: "arrow.down.circle").font(.title3) }
             }
             .foregroundStyle(Look.accent).frame(minWidth: 44, minHeight: 44).contentShape(.rect)

@@ -7,6 +7,8 @@ public struct ShareView: View {
     private let close: () -> Void
     @State private var model = ShareModel()
     @FocusState private var typing: Bool
+    /// The mark at the end of a share, 44 points at the standard text size.
+    @ScaledMetric(relativeTo: .largeTitle) private var endMarkSize: CGFloat = 44
 
     /// `close` takes the sheet away.
     public init(items: [NSExtensionItem], close: @escaping () -> Void) { (self.items, self.close) = (items, close) }
@@ -103,7 +105,7 @@ public struct ShareView: View {
 
     @ViewBuilder
     private func end(_ symbol: String, _ color: Color, _ title: String, _ more: String) -> some View {
-        Image(systemName: symbol).font(.system(size: 44)).foregroundStyle(color).accessibilityHidden(true)
+        Image(systemName: symbol).font(.system(size: endMarkSize)).foregroundStyle(color).accessibilityHidden(true)
         words(title, more)
         Button("Done", action: close).buttonStyle(WideButton(quiet: true))
     }

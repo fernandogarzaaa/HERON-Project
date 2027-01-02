@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronAvatar
 import HeronCore
@@ -42,7 +43,7 @@ public struct AvatarView: View {
             avatar
                 .frame(width: size, height: size)
             if let badge = look.badge {
-                let d = max(10, size * 0.34)
+                let d = max(10, size * 0.34) * max(1, HeronText.scale)
                 Image(systemName: badge)
                     .font(.system(size: d * 0.55, weight: .bold))
                     .foregroundStyle(theme.isDark ? Color.black : Color.white)

@@ -149,6 +149,8 @@ struct ApproveSetup: View {
     let model: PhoneModel
     @State private var working = false
     @Environment(\.dismiss) private var dismiss
+    /// The six numbers grow with the text size, from 46 points at the standard one.
+    @ScaledMetric(relativeTo: .largeTitle) private var digitsSize: CGFloat = 46
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -161,7 +163,7 @@ struct ApproveSetup: View {
             case .waiting where model.digits != nil:
                 Text("Type these at your computer").font(Look.panelTitle)
                 Text("Open \(AppName.text) on \(model.computerName), then Settings, then Phone. The numbers work for five minutes.").foregroundStyle(Look.ink2)
-                Text(spaced).font(.system(size: 46, weight: .semibold, design: .rounded).monospacedDigit()).frame(maxWidth: .infinity).padding(.vertical, 18)
+                Text(spaced).font(.system(size: digitsSize, weight: .semibold, design: .rounded).monospacedDigit()).frame(maxWidth: .infinity).padding(.vertical, 18)
                     .minimumScaleFactor(0.6).lineLimit(1)
                     .accessibilityLabel((model.digits ?? "").map(String.init).joined(separator: " "))
                 Spacer(minLength: 0)

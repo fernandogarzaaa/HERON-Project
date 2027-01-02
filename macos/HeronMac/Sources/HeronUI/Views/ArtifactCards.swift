@@ -38,12 +38,12 @@ struct ArtifactCard: View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: isSmall ? 3 : Spacing.s2) {
                 HStack(spacing: Spacing.s1) {
-                    Text(artifact.title).font(.system(size: HeronText.scaled(isSmall ? 13 : 16), weight: .semibold, design: .serif)).foregroundStyle(theme.ink).lineLimit(1)
+                    Text(artifact.title).font(HeronText.font(isSmall ? .callout : .title3, design: .serif, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
                     Spacer(minLength: 0)
-                    if artifact.outside { Image(systemName: "globe").font(.system(size: HeronText.scaled(isSmall ? 11 : 12))).foregroundStyle(theme.outside) }
-                    Image(systemName: artifact.kind.symbol).font(.system(size: HeronText.scaled(isSmall ? 11 : 12))).foregroundStyle(theme.ink3)
+                    if artifact.outside { Image(systemName: "globe").font(HeronFont.foot).foregroundStyle(theme.outside) }
+                    Image(systemName: artifact.kind.symbol).font(HeronFont.foot).foregroundStyle(theme.ink3)
                 }
-                Text(Fmt.relative(artifact.updated)).font(.system(size: HeronText.scaled(isSmall ? 11 : 12))).foregroundStyle(theme.ink3)
+                Text(Fmt.relative(artifact.updated)).font(HeronFont.foot).foregroundStyle(theme.ink3)
                 lines
                 Spacer(minLength: 0)
             }
@@ -67,7 +67,7 @@ struct ArtifactCard: View {
         .accessibilityAction { onOpen() }
     }
 
-    private var font: Font { .system(size: HeronText.scaled(isSmall ? 11 : 13)) }
+    private var font: Font { isSmall ? HeronFont.foot : HeronFont.callout }
 
     /// A tracker's preview has a tab between its cells.
     @ViewBuilder private var lines: some View {
