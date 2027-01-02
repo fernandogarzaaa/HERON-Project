@@ -12,13 +12,13 @@ struct DeclineOfferMenu: View {
             Button("Not now") { answer(.dismiss) }.buttonStyle(HButtonStyle(.secondary))
         } else {
             Button("Not now") { answer(.snooze) }.buttonStyle(HButtonStyle(.secondary))
-            Menu(words: "More") {
+            HMenu("More", bare: true) {
                 Button("Not useful") { answer(.dismiss) }
                 Divider()
                 Button("Don't suggest this again") { answer(.neverSource) }
                 Button("Never suggest this kind of work") { answer(.neverKind) }
             }
-            .menuStyle(.borderlessButton).fixedSize()
+            .fixedSize()
         }
     }
 }
