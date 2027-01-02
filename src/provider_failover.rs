@@ -431,7 +431,7 @@ fn client_for(store: &Store, base: &crate::config::Config, hop: &FallbackTarget)
     if let Some(fake) = test_hops::get(&hop.base_url) {
         return Ok(fake);
     }
-    crate::llm::build(&bind_hop(store, base, hop)?)
+    crate::llm::build_with_store(&bind_hop(store, base, hop)?, Some(store))
 }
 
 #[cfg(test)]

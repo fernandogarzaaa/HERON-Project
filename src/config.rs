@@ -43,6 +43,9 @@ pub struct Config {
     /// OpenTelemetry export. Left out of `config.toml` while traces stay on this computer.
     #[serde(skip_serializing_if = "TraceConfig::is_default")]
     pub trace: TraceConfig,
+    /// Model-egress privacy layer (Phase 1 shadow mode by default). Left out of `config.toml` while default.
+    #[serde(skip_serializing_if = "crate::privacy::PrivacyConfig::is_default")]
+    pub privacy: crate::privacy::PrivacyConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -673,6 +676,7 @@ impl Default for Config {
             inherit: InheritConfig::default(),
             axiom: crate::axiom::AxiomConfig::default(),
             trace: TraceConfig::default(),
+            privacy: crate::privacy::PrivacyConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,

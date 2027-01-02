@@ -460,15 +460,16 @@ pub(crate) fn comparison_client(cfg: &Config, approved: Option<&str>) -> Result<
         }
         Ok(())
     };
-    if uses_anthropic(cfg) {
+    let inner: std::sync::Arc<dyn Llm> = if uses_anthropic(cfg) {
         let client = AnthropicLlm::configured(cfg, usage)?;
         verify(client.key())?;
-        Ok(std::sync::Arc::new(client))
+        std::sync::Arc::new(client)
     } else {
         let client = HttpLlm::configured(cfg, usage)?;
         verify(client.key())?;
-        Ok(std::sync::Arc::new(client))
-    }
+        std::sync::Arc::new(client)
+    };
+    Ok(std::sync::Arc::new(crate::privacy::PrivacyLlm::new(inner, cfg.privacy.clone(), None)))
 }
 
 pub fn build(cfg: &Config) -> Result<std::sync::Arc<dyn Llm>> {
@@ -502,12 +503,15 @@ pub fn build_with_store(cfg: &Config, store: Option<&crate::store::Store>) -> Re
     }
     let inner: std::sync::Arc<dyn Llm> = if is_demo(cfg) {
         std::sync::Arc::new(DemoLlm)
-    } else if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) {
-        std::sync::Arc::new(crate::cli_llm::CliLlm::from_config(std::sync::Arc::new(cfg.clone()), store.cloned())?)
-    } else if uses_anthropic(cfg) {
-        std::sync::Arc::new(AnthropicLlm::from_config(cfg)?)
     } else {
-        std::sync::Arc::new(HttpLlm::from_config(cfg)?)
+        let raw: std::sync::Arc<dyn Llm> = if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) {
+            std::sync::Arc::new(crate::cli_llm::CliLlm::from_config(std::sync::Arc::new(cfg.clone()), store.cloned())?)
+        } else if uses_anthropic(cfg) {
+            std::sync::Arc::new(AnthropicLlm::from_config(cfg)?)
+        } else {
+            std::sync::Arc::new(HttpLlm::from_config(cfg)?)
+        };
+        std::sync::Arc::new(crate::privacy::PrivacyLlm::new(raw, cfg.privacy.clone(), store.cloned()))
     };
     Ok(match cassette {
         Some(path) => std::sync::Arc::new(Cassette::record(inner, &path)),
