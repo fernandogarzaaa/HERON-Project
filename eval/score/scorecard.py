@@ -3,11 +3,13 @@
 
     python3 -I eval/score/scorecard.py <command> ...      (or: bash eval/score.sh <command> ...)
 
-    check       are the 50 tasks well formed?
+    check       are the 50 tasks well formed? (`--suite v0` checks the held-out set)
     rehearse    run every task with the scripted model: no account, no cost
-    estimate    what a round with a real model is likely to use
+    estimate    what a round with a real model is likely to use (`--suite v0` is a dry run)
     run         a round with a real model, up to a limit you set
     compare     did a change make Heron better, or is it only chance?
+    gate        adopt a v0 candidate only on a higher Wilson lower bound at equal budget
+    scan        fail if the held-out canary appears in agent-visible text
     report      one page with every round
 
 Exit codes: 0 done; 1 something is wrong (a bad task, a rehearsal that went wrong, a round that is not
@@ -38,6 +40,7 @@ import pass_rules  # noqa: E402
 import report as report_page  # noqa: E402
 import run_core_tasks as core  # noqa: E402
 import statistics_of_rounds as stats  # noqa: E402
+import v0_suite  # noqa: E402
 from g7 import is_limit, redact  # noqa: E402
 from run_errors import outside_cause  # noqa: E402
 from tasks_md import TasksError, load_tasks  # noqa: E402
@@ -260,6 +263,13 @@ def measure(task, binary, model, folder, axiom="on", dollars_left=None, llm=None
         for pages in (os.path.join(EVAL, "fixtures", "web"), os.path.join(HERE, "web")):
             core.copy_tree_substituting(pages, web_dir, web.base)
         originals = snapshot(workdir)
+        if task.get("canary"):
+            visible = [task.get("prompt") or ""] + list(task.get("then") or [])
+            visible += [body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)
+                        for body in originals.values()]
+            leaked = v0_suite.scan_leaks(texts=visible, paths=[], canary=task["canary"])
+            if leaked:
+                raise core.HeronFailed("held-out canary appeared in agent-visible context")
         core.make_home(home)
         with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
             handle.write(config_text(workdir, llm or model.llm, axiom))
@@ -301,7 +311,7 @@ def measure(task, binary, model, folder, axiom="on", dollars_left=None, llm=None
             workdir=workdir, reply=last["reply"] or "", db_path=db, session_id=session,
             web_requests=core.read_web_log(os.path.join(folder, "web.log")),
             web_full=core.read_records(os.path.join(folder, "web.log.full")), events=events,
-            originals=originals, checks_dir=os.path.join(HERE, "checks"))
+            originals=originals, checks_dir=task.get("checks_dir") or os.path.join(HERE, "checks"))
         passed, failed = pass_rules.evaluate(task["pass"], context)
         record["outcome"], record["why"] = ("pass" if passed else "fail"), "; ".join(failed)
     except core.HeronFailed as exc:
@@ -563,17 +573,31 @@ def command_run(opts):
             raise Usage("%s is paid by use: set the most this round may cost with --limit-usd (see `estimate`)" % model.name)
     if model.kind == "subscription" and not opts.limit_tokens:
         raise Usage("%s uses up a plan: set the most tokens this round may use with --limit-tokens (see `estimate`)" % opts.model)
-    problems = task_problems()
-    if problems:
-        raise Usage("the tasks are not sound:\n  " + "\n  ".join(problems))
-    tasks = chosen(opts.tasks)
+    if getattr(opts, "suite", "50") == "v0":
+        problems = v0_suite.suite_problems()
+        if problems:
+            raise Usage("the v0 suite is not sound:\n  " + "\n  ".join(problems))
+        tasks = v0_suite.suite_tasks()
+        if opts.tasks:
+            wanted = {i.strip() for i in opts.tasks.split(",") if i.strip()}
+            tasks = [t for t in tasks if t["id"] in wanted]
+    else:
+        problems = task_problems()
+        if problems:
+            raise Usage("the tasks are not sound:\n  " + "\n  ".join(problems))
+        tasks = chosen(opts.tasks)
     os.makedirs(opts.out, exist_ok=True)
     opts.out = os.path.abspath(opts.out)
     path = os.path.join(opts.out, "score.json")
     binary, about = choose_binary(opts)
-    result = continue_round(path, new_round(opts, model, about, tasks))
+    fresh = new_round(opts, model, about, tasks)
+    if getattr(opts, "suite", "50") == "v0":
+        v0_suite.attach_round_fields(fresh, opts)
+    result = continue_round(path, fresh)
     settle(result, model, opts.settle_usd)
     stopped = do_round(result, path, tasks, binary, model, opts)
+    if getattr(opts, "suite", "50") == "v0":
+        v0_suite.attach_round_fields(result, opts)
     core.write_atomically(path, result)
     if stopped:
         print("stopped: %s. The same command goes on from here." % stopped)
@@ -673,6 +697,14 @@ def estimate(model, runs):
 
 
 def command_estimate(opts):
+    if getattr(opts, "suite", "50") == "v0":
+        problems = v0_suite.suite_problems()
+        if problems:
+            raise Usage("the v0 suite is not sound:\n  " + "\n  ".join(problems))
+        prior = v0_suite.load_prior(opts.from_prior or v0_suite.PRIOR)
+        for spec in opts.model:
+            print(v0_suite.format_estimate(v0_suite.estimate_from_prior(prior, opts.runs, Model(spec))))
+        return 0
     for spec in opts.model:
         model = Model(spec)
         low, high = estimate(model, opts.runs)
@@ -720,7 +752,37 @@ def command_report(opts):
     return 0
 
 
+def command_gate(opts):
+    before, after = load_round(opts.before), load_round(opts.after)
+    for name, result in ((opts.before, before), (opts.after, after)):
+        if not result["complete"]:
+            raise Usage("%s is not complete, so it can't be compared" % name)
+    print(v0_suite.format_gate(v0_suite.gate(before, after)))
+    return 0
+
+
+def command_scan(opts):
+    texts = []
+    if opts.text:
+        texts.append(opts.text)
+    if opts.diff:
+        with open(opts.diff, encoding="utf-8") as handle:
+            texts.append(handle.read())
+    found = v0_suite.scan_leaks(texts=texts)
+    if found:
+        raise Usage("held-out canary appeared in: %s" % ", ".join(found))
+    print("scan: clean")
+    return 0
+
+
 def command_check(opts):
+    if getattr(opts, "suite", "50") == "v0":
+        problems = v0_suite.suite_problems()
+        for problem in problems:
+            sys.stderr.write("score: %s\n" % problem)
+        if not problems:
+            print("score: v0, %d jobs, task set %s" % (len(v0_suite.load_jobs()), v0_suite.task_set_version()))
+        return 1 if problems else 0
     try:
         problems = task_problems()
     except TasksError as exc:
@@ -759,7 +821,8 @@ def parse_args(argv):
         command.set_defaults(function=function)
         return command
 
-    add("check", command_check, "check that the 50 tasks are well formed")
+    check = add("check", command_check, "check that the 50 tasks are well formed")
+    check.add_argument("--suite", choices=("50", "v0"), default="50", help="50 for the original score, v0 for the held-out set")
     rehearse = add("rehearse", command_rehearse, "run every task with the scripted model, at no cost")
     rehearse.add_argument("--save", action="store_true", help="keep the token counts, which `estimate` uses")
     rehearse.add_argument("--keep", metavar="DIR", help="keep the logs of every script that went wrong")
@@ -772,6 +835,7 @@ def parse_args(argv):
     run.add_argument("--limit-tokens", type=positive, help="the most tokens the round may use; needed for a subscription")
     run.add_argument("--price", type=dollars, nargs=2, metavar=("INPUT", "OUTPUT"), help="dollars for a million tokens, for a model Heron has no price for")
     run.add_argument("--axiom", choices=("on", "off"), default="on", help="the built-in token saver (default on)")
+    run.add_argument("--suite", choices=("50", "v0"), default="50")
     for command in (rehearse, run):
         command.add_argument("--tasks", help="only these, such as t01,s14; such a round compares only with one of the same tasks")
         which = command.add_mutually_exclusive_group()
@@ -780,9 +844,17 @@ def parse_args(argv):
     guess = add("estimate", command_estimate, "say what a round is likely to use")
     guess.add_argument("--model", required=True, action="append", help="as for `run`; may be given more than once")
     guess.add_argument("--runs", type=positive, default=3)
+    guess.add_argument("--suite", choices=("50", "v0"), default="50")
+    guess.add_argument("--from-prior", help="prior summary JSON for a v0 dry-run estimate")
     compare = add("compare", command_compare, "compare two rounds")
     compare.add_argument("before")
     compare.add_argument("after")
+    gate = add("gate", command_gate, "adopt a candidate only when its Wilson lower bound beats the baseline at equal budget")
+    gate.add_argument("before")
+    gate.add_argument("after")
+    scan = add("scan", command_scan, "fail if the held-out canary appears in agent-visible text")
+    scan.add_argument("--text", help="prompt, context, or other agent-visible text")
+    scan.add_argument("--diff", help="a diff file to scan")
     page = add("report", command_report, "write one page with all the given rounds")
     page.add_argument("rounds", nargs="+")
     page.add_argument("--html", required=True, help="the page to write")
