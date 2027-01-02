@@ -175,7 +175,7 @@ async fn approvals(h: &Harness, phone: &Paired<'_>, hand: &Hand) {
         calls.push((tool, json!({"amount": "10"})));
     }
     // A long, harmless string takes the high-risk approval path. No command is executed.
-    calls.push(("shell".into(), json!({"command": format!("echo {}", "x".repeat(1_600))})));
+    calls.push(("shell".into(), json!({"command": format!("printf {}", "x".repeat(1_600))})));
     calls.push(("computer_stop".into(), json!({})));
     for (i, (tool, args)) in calls.into_iter().enumerate() {
         let desktop_only = !matches!(tool.as_str(), "shell" | "computer_stop");

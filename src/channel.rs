@@ -570,6 +570,12 @@ impl ChannelStore {
             .is_some())
     }
 
+    /// Whether the queue at `path` holds a message that is being answered.
+    pub(crate) fn is_answering(path: &std::path::Path) -> Result<bool> {
+        let db = crate::test_isolation::open_connection_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM channel_inbox WHERE status='accepted')", [], |r| r.get(0))?)
+    }
+
     /// Refuse unpaired or spoofed senders before writing *any* content.
     /// Returns false for a duplicate provider event; duplicates are scoped
     /// by platform and bot account, not by a global message ID.

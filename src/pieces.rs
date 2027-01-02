@@ -197,6 +197,10 @@ fn asked(args: &Value) -> Result<Vec<Asked>> {
 /// Make the conversations and their copies: all of them, or none.
 fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
     let (store, parent) = (&ctx.store, ctx.session_id.as_str());
+    if ctx.handed.is_some() {
+        // A piece works as the conversation's own agent, which may be allowed more than this one.
+        bail!("only the agent this conversation belongs to can split work here; do your part yourself, or say that it should be split");
+    }
     if of(store, parent)?.is_some() {
         bail!("this conversation is itself a piece of split work, so it can't split its own; do the work here");
     }
@@ -297,6 +301,9 @@ fn piece_named(args: &Value, ctx: &ToolCtx) -> Result<Piece> {
 }
 
 async fn work_message(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    if ctx.handed.is_some() {
+        bail!("only the agent this conversation belongs to can write to its pieces");
+    }
     let piece = piece_named(args, ctx)?;
     let message = arg_str(args, "message")?.trim();
     if message.is_empty() || message.chars().count() > MAX_BRIEF_CHARS {

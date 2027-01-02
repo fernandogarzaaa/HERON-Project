@@ -189,6 +189,9 @@ public final class SharedAudioEngine: @unchecked Sendable {
             switch choice {
             case .echoCancelled: break
             case .unavailable: throw DeskCaptureError("Only a wireless microphone is available, and using it would lower the sound quality of your other apps.")
+            case .lidShut:
+                let shut = VoiceSessionError.lidShut
+                throw use == .desk ? DeskCaptureError(shut.message) : shut
             case .direct(let device):
                 let heard = self.heard
                 let microphone = try DirectMicrophone(device: device) { [handler = next.handler] buffer in
@@ -202,8 +205,8 @@ public final class SharedAudioEngine: @unchecked Sendable {
                 return
             }
         } catch {
-            // A conversation the owner asked for still opens, on the engine.
-            if use == .desk {
+            // A conversation the owner asked for still opens, on the engine. Not with the lid shut: it would hear silence.
+            if use == .desk || choice == .lidShut {
                 lifecycle.unlock()
                 dropped.forEach { $0(false) }
                 throw error

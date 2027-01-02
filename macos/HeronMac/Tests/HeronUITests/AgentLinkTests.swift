@@ -1151,6 +1151,9 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertTrue(CallDetection.inCall([heron, other], ownPID: 10), "anything else capturing audio is")
         let music = AudioProcess(pid: 12, bundleID: "com.apple.Music", runningInput: false, runningOutput: true)
         XCTAssertFalse(CallDetection.inCall([music], ownPID: 10), "music playing is not a call")
+        let meter = AudioProcess(pid: 15, bundleID: "com.apple.MediaRemoteUIService", runningInput: true, runningOutput: false)
+        XCTAssertFalse(CallDetection.inCall([music, meter], ownPID: 10), "macOS's moving bars beside a playing song are not a call")
+        XCTAssertTrue(CallDetection.inCall([meter, other], ownPID: 10), "and they hide no other app that captures audio")
         let zoom = AudioProcess(pid: 13, bundleID: "us.zoom.xos", runningInput: false, runningOutput: true)
         XCTAssertTrue(CallDetection.inCall([zoom], ownPID: 10), "a call app playing audio with its microphone muted is")
         let helper = AudioProcess(pid: 14, bundleID: "com.microsoft.teams2.helper", runningInput: false, runningOutput: true)
@@ -1933,9 +1936,9 @@ final class LinkRig {
     /// - Parameters:
     ///   - detector: stands in for `calls` when a test wants the real call rules over fake processes and window titles.
     ///   - permissions: the fake macOS prompts, when the detector needs the same one for its Screen Recording check.
-    init(preview: PreviewCoreClient, now: Date, detector: (any CallDetecting)? = nil, permissions: FakePermissions = FakePermissions()) {
+    init(preview: PreviewCoreClient, now: Date, detector: (any CallDetecting)? = nil, permissions: FakePermissions = FakePermissions(),
+         clock: ManualClock = ManualClock(1_000), identity: IdentityStore? = nil) {
         let engine = FakePlaybackEngine()
-        let clock = ManualClock(1_000)
         let idle = ManualClock(0)
         let source = FakePresenceSource()
         let capture = FakeDeskCapture()
@@ -1961,7 +1964,7 @@ final class LinkRig {
         self.listener = listener
         self.defaults = defaults
         store = AgentLinkStore(client: preview, observer: observer, listener: listener, audio: audio, permissions: permissions,
-                               watcher: watcher, mac: mac, defaults: defaults, now: { now }, tickEvery: nil)
+                               watcher: watcher, mac: mac, identity: identity, defaults: defaults, now: { now }, tickEvery: nil)
     }
 
     /// The switch on, through the consent sheet and macOS's (fake) prompts, as the owner does it.
@@ -2091,6 +2094,10 @@ final class FakeDeskCapture: DeskCapture, @unchecked Sendable {
             handler = nil
         }
     }
+
+    private var names: [String] = []
+    var expected: [String] { lock.withLock { names } }
+    func expect(names: [String]) { lock.withLock { self.names = names } }
 
     func hear(_ phrase: HeardPhrase) { lock.withLock { handler }?(phrase) }
 

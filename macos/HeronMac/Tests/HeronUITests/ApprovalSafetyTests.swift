@@ -11,6 +11,9 @@ final class ApprovalSafetyTests: XCTestCase {
 
     func testTheTitleSaysWhichFileAndWhere() {
         XCTAssertEqual(ApprovalCopy.title(request("write_file", "write", summary: "notes/plan.md")), "Write “plan.md” in your working folder?")
+        XCTAssertEqual(ApprovalCopy.title(request("shell", "outside", summary: "ls ~/Code")), "Look through a folder outside your working folder?")
+        XCTAssertEqual(ApprovalCopy.impact(request("shell", "outside", summary: "ls ~/Code")).map(\.text), ["Only reads. It changes nothing."])
+        XCTAssertFalse(ApprovalCopy.cannotBeUndone(request("shell", "outside", summary: "ls ~/Code")))
         XCTAssertEqual(ApprovalCopy.title(request("edit_file", "DANGEROUS", summary: "/etc/hosts")), "Change “hosts” outside your working folder?")
         XCTAssertEqual(ApprovalCopy.title(request("edit_file", "sensitive-write", summary: "~/.zshrc")), "Change “.zshrc”, a protected file?")
         XCTAssertEqual(ApprovalCopy.title(request("write_file", "write", summary: String(repeating: "a", count: 300))), "Write a file in your working folder?")

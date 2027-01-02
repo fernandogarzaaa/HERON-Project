@@ -1,7 +1,7 @@
 import Foundation
 
 public enum CloudFilesRequest: Sendable, Equatable {
-    case begin(provider: OAuthProviderID, clientID: String, consent: Bool)
+    case begin(provider: OAuthProviderID, clientID: String, clientSecret: String = "", consent: Bool)
     case status(session: String)
     case search(session: String, revision: Int, query: String)
     case more(session: String, revision: Int, cursor: String)
@@ -11,8 +11,10 @@ public enum CloudFilesRequest: Sendable, Equatable {
 
     var body: [String: Any] {
         switch self {
-        case let .begin(provider, clientID, consent):
-            return ["action": "begin", "provider": provider.rawValue, "client_id": clientID, "consent": consent]
+        case let .begin(provider, clientID, clientSecret, consent):
+            var body: [String: Any] = ["action": "begin", "provider": provider.rawValue, "client_id": clientID, "consent": consent]
+            if !clientSecret.isEmpty { body["client_secret"] = clientSecret }
+            return body
         case let .status(session): return ["action": "status", "session": session]
         case let .search(session, revision, query):
             return ["action": "search", "session": session, "revision": revision, "query": query]

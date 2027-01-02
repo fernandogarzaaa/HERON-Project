@@ -30,6 +30,10 @@ pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub fn only_owner_text() -> String {
     "Only the owner can ask me to look, and only while they are at the desk.".into()
 }
+/// Added for a spoken turn, which can't open the camera: how to ask so that it can.
+const TYPE_IT: &str = " This was spoken: ask them to type it in a chat instead.";
+/// Added when nobody is enrolled, so that nobody can be known as the owner.
+const ENROLL: &str = " Nobody is enrolled yet: they enroll their face and voice in Settings › Agent Link first.";
 /// Said when the model cannot take images.
 pub const NO_VISION: &str = "This model can't see images, so no camera frame was taken.";
 /// Said when the provider refused the image.
@@ -187,11 +191,15 @@ pub fn refusal(ctx: &ToolCtx, now_ms: i64) -> Option<String> {
     if !ctx.cfg.agent.agent_link {
         return Some("Agent Link is off, so Heron has no camera.".into());
     }
-    if matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("talk" | "desk")) || ctx.store.kv_get(&format!("words_outside:{}", ctx.session_id)).is_some() {
+    let enroll = || if super::current_enrollment(&ctx.store, &ctx.cfg.home).is_none() { ENROLL } else { "" };
+    if matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("talk" | "desk")) {
+        return Some(format!("{}{TYPE_IT}{}", only_owner_text(), enroll()));
+    }
+    if ctx.store.kv_get(&format!("words_outside:{}", ctx.session_id)).is_some() {
         return Some(only_owner_text());
     }
     if !broker(&ctx.cfg.home).owner_present(now_ms) {
-        return Some(only_owner_text());
+        return Some(format!("{}{}", only_owner_text(), enroll()));
     }
     if crate::senses::sees(&ctx.cfg) == crate::senses::Can::No {
         return Some(NO_VISION.into());

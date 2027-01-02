@@ -11,8 +11,9 @@ Nothing in this guide is secret. Never paste a client secret, password or token 
 1. In Google Cloud, create a project you own, or open one you already own.
 2. Enable the Gmail API and the Google Calendar API.
 3. On the Google Auth Platform, create an OAuth client of type **Desktop**. Heron sends the browser back to `http://127.0.0.1` with a port it chooses and the path `/oauth/callback/google`.
-4. Copy the client ID. When you build Heron on your Mac, put it in `HERON_GOOGLE_OAUTH_CLIENT_ID` before running `packaging/macos/build-local-with-oauth.sh`. The client ID is public. Do not commit it, and do not put it in CI.
-5. Google's token endpoint can still ask a desktop client for its client secret. Put that secret in the macOS Keychain as a generic password, service `heron-google-oauth-client-secret`, account `heron`, or in `HERON_GOOGLE_OAUTH_CLIENT_SECRET` for that one build. The build script reads it and does not print it. Never commit it, never paste it into this file, and never put it in CI.
+4. Copy the client ID and the client secret. In Heron, open **Settings › Connections › Set up Google sign-in…**, paste both and choose **Save**. Heron keeps them in the Keychain. That is all the downloaded app needs; skip step 5.
+5. Only if you build Heron yourself and want them built in: put the client ID in `HERON_GOOGLE_OAUTH_CLIENT_ID` before running `packaging/macos/build-local-with-oauth.sh`. The client ID is public. Do not commit it, and do not put it in CI.
+   Put the client secret in the macOS Keychain as a generic password, service `heron-google-oauth-client-secret`, account `heron`, or in `HERON_GOOGLE_OAUTH_CLIENT_SECRET` for that one build. The build script reads it and does not print it. Never commit it, never paste it into this file, and never put it in CI.
 
 Until you publish the client, Google keeps it in **Testing** mode. The steps below are for that client.
 
@@ -101,26 +102,26 @@ Do these in order:
 
 If you skip step 1, each account's saved sign-in stays in the Keychain, unused, until you disconnect it in a later new version. It does no harm.
 
-## 6. Microsoft: the plan for when Heron has a Microsoft sign-in
+## 6. Microsoft
 
-Heron has no Microsoft sign-in registered yet, so the Microsoft button stays off. Personal Outlook and Hotmail mail can come in today through **Use your Mac's Mail** instead.
+Heron ships no Microsoft registration, so the Microsoft button stays off until you register an app of your own and enter its application (client) ID in **Settings › Connections › Set up Microsoft sign-in…**. Personal Outlook and Hotmail mail can come in today through **Use your Mac's Mail** instead.
 
-This section is the plan for registering one later. Nothing here is set up yet.
+This section says how to register one. Nobody has tried it with a real Microsoft account yet.
 
 ### Where to register
 
-Microsoft calls a sign-in registration an **app registration**, and it lives in a **tenant** (an organisation's Microsoft directory, also called Entra). Microsoft's guide asks for an Azure account and a tenant first. It isn't confirmed whether a personal Microsoft account with no tenant can register an app at all, or whether registering is free. So it may not be possible at no cost unless a tenant already exists. The likely place is your work tenant, if your organisation lets its users register apps.
+Microsoft calls a sign-in registration an **app registration**, and it lives in a **tenant** (an organisation's Microsoft directory, also called Entra). Since June 2024 every app must be registered in a tenant, so a personal Microsoft account has to create one first, for example by signing up for Azure. It isn't confirmed whether that is free. The likely place is your work tenant, if your organisation lets its users register apps.
 
 ### Settings for one registration that serves both personal and work accounts
 
 In the Microsoft Entra admin center, under **App registrations › New registration**:
 
-* **Supported account types:** "Accounts in any organizational directory and personal Microsoft accounts". Microsoft's code name for this is `AzureADandPersonalMicrosoftAccount`. Heron signs in through Microsoft's shared `/common` address, which needs this choice.
+* **Supported account types:** "Any Entra ID Tenant + Personal Microsoft accounts" (older pages say "Accounts in any organizational directory and personal Microsoft accounts"). Microsoft's code name for this is `AzureADandPersonalMicrosoftAccount`. Heron signs in through Microsoft's shared `/common` address, which needs this choice.
 * **Platform:** "Mobile and desktop applications", with the redirect address `http://localhost/oauth/callback/microsoft`. Leave out the port number: Microsoft ignores the port for `localhost`, and Heron picks its own port each time.
 * **Authentication:** turn on **Allow public client flows**. Don't create a client secret. Heron doesn't need one for Microsoft.
 * **API permissions** (delegated, Microsoft Graph): `openid`, `offline_access`, `User.Read`, `Mail.Read` and `Calendars.Read`.
 
-Then copy the **Application (client) ID**. When you build Heron on your own Mac, put it in the `HERON_MICROSOFT_OAUTH_CLIENT_ID` environment variable before running `packaging/macos/build-local-with-oauth.sh`. Never commit it to the repository or add it to CI.
+Then copy the **Application (client) ID** and enter it in Heron, as above. Or, to build it in, when you build Heron on your own Mac, put it in the `HERON_MICROSOFT_OAUTH_CLIENT_ID` environment variable before running `packaging/macos/build-local-with-oauth.sh`. Never commit it to the repository or add it to CI.
 
 ### If the registration is for one organisation only
 

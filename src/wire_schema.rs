@@ -532,6 +532,8 @@ pub struct OAuthProviderStatusWire {
     pub max_accounts: i64,
     pub upgrade_pending: bool,
     pub accounts: Vec<OAuthAccountWire>,
+    /// The Swift model folds `client_ready` into `client_configured`, so only this field is listed.
+    pub own_client_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]

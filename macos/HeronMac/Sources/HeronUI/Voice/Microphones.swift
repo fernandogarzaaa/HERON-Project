@@ -24,6 +24,8 @@ public enum MicrophoneChoice: Equatable, Sendable {
     case direct(AudioDeviceID)
     /// Only a microphone that would disturb is there.
     case unavailable
+    /// The chosen microphone is the Mac's own, and the shut lid turned it off: it would deliver silence.
+    case lidShut
 }
 
 /// The sound devices as they are now: only what the choice needs.
@@ -32,10 +34,13 @@ public struct SoundSetup: Equatable, Sendable {
         public var id: AudioDeviceID
         /// Opening it changes something the owner notices: a Bluetooth headset drops to call quality, an iPhone wakes up.
         public var disturbs: Bool
+        /// It is the Mac's own, and the lid is shut.
+        public var isShut: Bool
 
-        public init(id: AudioDeviceID, disturbs: Bool) {
+        public init(id: AudioDeviceID, disturbs: Bool, isShut: Bool = false) {
             self.id = id
             self.disturbs = disturbs
+            self.isShut = isShut
         }
     }
 
@@ -56,6 +61,7 @@ public struct SoundSetup: Equatable, Sendable {
     public var chosenDisturbs: Bool { chosen?.disturbs == true }
 
     public func choice(for use: MicrophoneUse) -> MicrophoneChoice {
+        if chosen?.isShut == true { return .lidShut }
         switch use {
         case .desk:
             if let chosen, !chosen.disturbs { return .direct(chosen.id) }
@@ -71,8 +77,9 @@ public struct SoundSetup: Equatable, Sendable {
 enum SoundDevices {
     static func setup() -> SoundSetup {
         let chosen: AudioDeviceID? = value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
-        return SoundSetup(chosen: chosen.flatMap { $0 == kAudioObjectUnknown ? nil : .init(id: $0, disturbs: disturbs($0)) },
-                          builtIn: lidIsShut ? nil : builtInMicrophone(),
+        let shut = lidIsShut
+        return SoundSetup(chosen: chosen.flatMap { $0 == kAudioObjectUnknown ? nil : .init(id: $0, disturbs: disturbs($0), isShut: shut && isBuiltInMicrophone($0)) },
+                          builtIn: shut ? nil : builtInMicrophone(),
                           othersPlay: OtherSound.isPlaying(CoreAudioProcessList().processes() ?? [], ownPID: ProcessInfo.processInfo.processIdentifier))
     }
 
@@ -100,11 +107,23 @@ enum SoundDevices {
         guard AudioObjectGetPropertyDataSize(system, &property, 0, nil, &size) == noErr, size > 0 else { return nil }
         var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(system, &property, 0, nil, &size, &devices) == noErr else { return nil }
-        return devices.first { device in
-            let transport: UInt32? = value(device, kAudioDevicePropertyTransportType)
-            return transport == kAudioDeviceTransportTypeBuiltIn && hasInput(device)
-        }
+        return devices.first { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasInput($0) }
     }
+
+    /// The one in the Mac itself, not a headset in its audio jack, which is built in to Core Audio as well.
+    private static func isBuiltInMicrophone(_ device: AudioDeviceID) -> Bool {
+        var property = address(kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeInput)
+        var source: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard transport(device) == kAudioDeviceTransportTypeBuiltIn,
+              AudioObjectGetPropertyData(device, &property, 0, nil, &size, &source) == noErr else { return false }
+        return source == internalMicrophone
+    }
+
+    /// `'imic'`, Core Audio's data source for the microphone in the Mac. A headset in the jack is `'emic'`.
+    private static let internalMicrophone: UInt32 = 0x696D_6963
+
+    private static func transport(_ device: AudioDeviceID) -> UInt32? { value(device, kAudioDevicePropertyTransportType) }
 
     private static func hasInput(_ device: AudioDeviceID) -> Bool {
         var property = address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
