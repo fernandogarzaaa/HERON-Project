@@ -113,7 +113,7 @@ impl SavedSources {
             let detail = if excluded {
                 "Some saved items are excluded until their connection is verified. Refresh in Connectors."
             } else if failed {
-                "Sync is incomplete. Check Connections for details."
+                "Sync is incomplete. Check Connectors for details."
             } else if pending_mail {
                 "Saved inbox previews may be out of date. Refresh email in Connectors."
             } else {

@@ -12,7 +12,7 @@ async fn mac_library_explicit_off_sources_explain_what_to_connect() {
         assert_eq!(page["matches"], json!([]));
         let issues = page["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 1, "{source}");
-        assert!(issues[0].as_str().unwrap().contains("Connections"), "{source}");
+        assert!(issues[0].as_str().unwrap().contains("Connectors"), "{source}");
     }
     let all = h.json("POST", "/library/search", json!({"query":"summer","source":"all"})).await;
     assert_eq!(all["issues"], json!([]));

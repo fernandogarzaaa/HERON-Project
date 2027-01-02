@@ -216,7 +216,7 @@ pub(super) fn across(
         };
         let page = page.unwrap_or_else(|_| Page {
             limited: true,
-            issues: vec![format!("{label} could not be searched. Check Connections and try again.")],
+            issues: vec![format!("{label} could not be searched. Check Connectors and try again.")],
             ..Page::default()
         });
         if !page.off || query.source != Source::All {
