@@ -265,7 +265,8 @@ final class ThemeTokenTests: XCTestCase {
         for folder in folders {
             let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
             XCTAssertFalse(files.isEmpty, folder.path)
-            for file in files where try String(contentsOf: file, encoding: .utf8).contains(style) {
+            // `HeronText.font(.body)` is the right way, and looks the same from `.font` on.
+            for file in files where try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "HeronText.font(", with: "").contains(style) {
                 XCTFail("\(file.lastPathComponent) has a text style of the system's. Use HeronFont or HeronText.")
             }
         }
