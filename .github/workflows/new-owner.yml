@@ -14,6 +14,9 @@ on:
       ref:
         description: "A commit to build and try in place of a release (unsigned, 40 minutes more)"
         default: ""
+      built:
+        description: "The number of an earlier run whose build to try again, in place of building (optional)"
+        default: ""
       only:
         description: "Only these steps, with commas between (optional)"
         default: ""
@@ -31,6 +34,7 @@ env:
   BEFORE: ${{ inputs.before }}
   ONLY: ${{ inputs.only }}
   REF: ${{ inputs.ref }}
+  BUILT: ${{ inputs.built }}
 jobs:
   download:
     runs-on: ubuntu-latest
@@ -83,6 +87,9 @@ jobs:
     if: ${{ !cancelled() && needs.download.result == 'success' && needs.build.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -94,6 +101,13 @@ jobs:
         with:
           name: built
           path: built
+      - if: env.BUILT != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: built
+          run-id: ${{ env.BUILT }}
+          github-token: ${{ github.token }}
       - name: What this Mac is
         run: sw_vers; csrutil status; system_profiler SPAudioDataType SPDisplaysDataType | head -40; command -v node || true
       - name: The stand-in AI
