@@ -58,6 +58,7 @@ mod followups;
 mod habits;
 mod inherit;
 mod money;
+mod microsoft;
 mod providers;
 mod watchers;
 mod passwords;
@@ -120,6 +121,8 @@ pub struct ServerState {
     /// How the provider is reached: the network, or a test's fake.
     oauth_http: crate::oauth::ProviderHttp,
     cloud: Mutex<Option<cloud::Session>>,
+    /// Sign-ins for the Microsoft apps, apart from those for mail.
+    microsoft: microsoft::SignIns,
     /// Runs in progress, by conversation, with their run id: a run that is finishing can never
     /// clear the entry of the one that followed it. Only `POST /api/cancel` aborts a run.
     running: Mutex<HashMap<String, (String, tokio::task::JoinHandle<()>)>>,
@@ -156,7 +159,7 @@ impl ServerState {
         if let Err(e) = app.store.hold_all_waiting() {
             eprintln!("could not hold the waiting messages: {e:#}");
         }
-        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), sounding: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared_trial: Default::default(), continuations: Default::default(), review_quotes: Default::default(), cloud: Default::default(), shared: Default::default(), phones: Default::default() })
+        Arc::new(ServerState { app, token, loopback_only, listens_on: Default::default(), hooks_running: Default::default(), approvals: Default::default(), oauth_pending: Default::default(), oauth_transition: Default::default(), oauth_http, running: Default::default(), spoken: Default::default(), pieces: Default::default(), forgotten: Default::default(), sounding: Default::default(), installs: crate::install::Installs::real(), voice_packs: Default::default(), studio: Default::default(), logins: Default::default(), skill_checks: Default::default(), opinions: Default::default(), shared_trial: Default::default(), continuations: Default::default(), review_quotes: Default::default(), cloud: Default::default(), microsoft: Default::default(), shared: Default::default(), phones: Default::default() })
     }
 
     /// The run is over: clear its entry. False when a cancel got there first, in which case the
@@ -265,6 +268,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(followups::routes())
         .merge(habits::routes())
         .merge(money::routes())
+        .merge(microsoft::routes())
         .merge(looks::routes())
         .merge(visit::routes())
         .merge(office::routes())

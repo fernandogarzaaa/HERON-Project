@@ -17,7 +17,7 @@ pub fn kind_of(tool: &str) -> &'static str {
         crate::computers::TOOL => "command",
         t if t.starts_with("browser_") => "web",
         t if t.starts_with("computer_") => "app",
-        t if t.starts_with("phone_") => "app",
+        t if t.starts_with("phone_") || t.starts_with("microsoft_") => "app",
         t if t.starts_with("mcp__") => "connected",
         _ => "other",
     }
@@ -73,6 +73,9 @@ pub fn cannot(tool: &str, finished: bool) -> String {
         "vm_exec" | "vm_task" | "vm_gui" => "This happened inside the virtual machine, not on your Mac.".into(),
         t if t.starts_with("browser_") => "This happened on a website, so it can only be reversed there.".into(),
         t if t.starts_with("computer_") => "This happened in another app. That app's own Undo may still work.".into(),
+        t if t.starts_with("microsoft_") && !finished => "This did not finish. Look in the Microsoft app to see what was done.".into(),
+        crate::microsoft::tool::SEND => "Already sent. Heron can't unsend it.".into(),
+        crate::microsoft::tool::ADD => "This was done in your Microsoft apps, so it can only be reversed there.".into(),
         t if t.starts_with("phone_") => "This happened on your iPhone, so it can only be reversed there.".into(),
         t => match connected_app(t) {
             Some((app, _)) if !finished => format!("This did not finish. Look in {} to see what was done.", app_name(&app)),
@@ -128,6 +131,7 @@ pub fn title(tool: &str, summary: &str) -> String {
         "browser_fill_login" => "Signed in on a website".into(),
         t if t.starts_with("browser_") => with("On a website:", "Used a website"),
         t if t.starts_with("computer_") => with("In another app:", "Used another app"),
+        t if t.starts_with("microsoft_") => with("In your Microsoft apps:", "Used your Microsoft apps"),
         t if t.starts_with("phone_") => with("On your iPhone:", "Used your iPhone"),
         t => match connected_app(t) {
             Some((app, action)) => format!("{}: {}", app_name(&app), action.replace(['_', '-'], " ")),

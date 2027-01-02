@@ -605,6 +605,7 @@ private struct ConnectionsTab: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             AppConnections(model: model)
             ConnectionsPanel(store: store)
+            MicrosoftSection(store: model.microsoft, settings: store)
             LibrarySection(model: model)
             OffersSettings(model: model)
             WatchSettingsView(watch: model.watch)

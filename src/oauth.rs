@@ -439,10 +439,10 @@ fn oauth_http() -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?)
 }
-fn random_secret() -> String {
+pub(crate) fn random_secret() -> String {
     format!("{}{}{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
@@ -863,7 +863,7 @@ pub async fn finish_with(cfg: &Config, http: &ProviderHttp, pending: Pending, co
 
 /// Who signed in, from the ID token the token endpoint returned over TLS (OpenID Connect Core
 /// 3.1.3.7 allows skipping the signature check then). It must have been issued to this app.
-fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String, SignInError> {
+pub(crate) fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String, SignInError> {
     let payload = token.get("id_token").and_then(Value::as_str)
         .and_then(|jwt| jwt.split('.').nth(1)).ok_or(SignInError::NoAccount)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).map_err(|_| SignInError::NoAccount)?;
@@ -946,7 +946,7 @@ fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result
 
 /// The address to show for the account (not secret): the ID token's `email`, or Microsoft's
 /// `preferred_username`. It is a label only; which account signed in is decided by `sub`.
-fn account_label(token: &Value) -> Option<String> {
+pub(crate) fn account_label(token: &Value) -> Option<String> {
     let payload = token.get("id_token").and_then(Value::as_str).and_then(|jwt| jwt.split('.').nth(1))?;
     let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()?;
     ["email", "preferred_username"].iter().filter_map(|k| claims[*k].as_str())

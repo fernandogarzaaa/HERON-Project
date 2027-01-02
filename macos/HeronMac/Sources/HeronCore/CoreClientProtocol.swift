@@ -24,6 +24,8 @@ public protocol CoreClientProtocol: Sendable {
     func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// Who owes what (`FollowUpRequest` names the routes).
     func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// Teams and the other Microsoft apps (`MicrosoftRequest` names the routes).
+    func microsoft(_ request: MicrosoftRequest) async throws -> Data
     /// Bills and subscriptions (`BillRequest` names the routes).
     func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
@@ -466,6 +468,10 @@ public extension CoreClientProtocol {
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep follow-ups.")
+    }
+
+    func microsoft(_ request: MicrosoftRequest) async throws -> Data {
+        throw CoreError.failed("This client connects no Microsoft apps.")
     }
 
     func bills(_ request: BillRequest) async throws -> Data {

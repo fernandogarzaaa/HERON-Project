@@ -484,6 +484,8 @@ fn proactive_deny_rules(existing: &[String]) -> Vec<String> {
     deny.push(format!("{}:*", crate::connect::tool::NAME));
     // The owner's iPhone answers to the owner's own questions only.
     deny.extend(crate::reach::TOOLS.iter().map(|tool| format!("{tool}:*")));
+    // So do their Microsoft apps.
+    deny.extend(crate::microsoft::tool::TOOLS.iter().map(|tool| format!("{tool}:*")));
     deny
 }
 
@@ -575,7 +577,7 @@ fn peek_permissions(path: &std::path::Path) -> Result<SavedPermissions> {
 /// the copy was made does not go back: present now, it is copied over; absent now, it is removed from
 /// the copy. Those in [`STRICTER_KV`] are the exception: the copy's own value counts as well, so a
 /// restore never loosens them (see [`write_current_into`]).
-const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned', 'allow_rules_since')";
+const KEPT_KV: &str = "k GLOB 'grants:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'phones:*' OR k GLOB 'microsoft:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'spending_limits', 'deny_rules_damaged', 'paused', 'telegram_chat', 'telegram_code', 'telegram_code_expires', 'telegram_wrong', 'telegram_session', 'telegram_locked', 'telegram_ever_paired', 'telegram_rebind_chat', 'telegram_rebind_expires', 'telegram_rebind_announce', 'telegram_mute_until', 'telegram_catchup', 'show_learned', 'allow_rules_since')";
 
 /// The entries of [`KEPT_KV`] that take the stricter of the current database's value and the copy's:
 /// the pause, the pairing lock, the spending limits, the record of damaged "never" rules, and the list
@@ -3146,6 +3148,9 @@ impl App {
         }
         if let Err(e) = self.money_tick().await {
             eprintln!("heron: the bills could not be looked at: {e:#}");
+        }
+        if let Err(e) = self.microsoft_tick().await {
+            eprintln!("heron: Teams could not be asked for unread chats: {e:#}");
         }
     }
 

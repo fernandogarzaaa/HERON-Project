@@ -120,6 +120,7 @@ fn private(call: &Call, workspace: &std::path::Path) -> Option<(String, String)>
         "session_search" | "recent_activity" => ("conversations", "your other conversations and recent work"),
         "search_knowledge" | "read_my_file" | "upcoming_events" | "read_meeting" | "list_bills" | "list_follow_ups" => ("sources", "your mail, calendar, calls, bills and documents"),
         "list_artifacts" | "read_artifact" => ("artifacts", "the documents and pages your bots made"),
+        crate::microsoft::tool::LOOK => ("microsoft", "your Teams messages and your other Microsoft apps"),
         crate::reach::LOOK => ("phone", "your iPhone's calendar, reminders, contacts and location"),
         _ => return None,
     };
