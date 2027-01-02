@@ -16,6 +16,7 @@
 - Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.
 - On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
 - Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks. Pictures, recordings and documents you send along reach the agent too, and the office shows who is working.
+- With a Claude API key, a reply no longer fails with "Invalid signature in thinking block" after Heron loads a tool it needs in the middle of a conversation. Heron sends the step again and Claude answers.
 
 ## 0.4.2 — 2027-01-01
 

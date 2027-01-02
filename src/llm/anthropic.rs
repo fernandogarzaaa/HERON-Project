@@ -211,6 +211,42 @@ fn conversation(messages: &[Message], include_thinking: bool) -> Vec<Value> {
 
 /// The JSON body of `POST /v1/messages`, with no network and no API key.
 pub fn request_json(model: &str, req: &ChatRequest, max_tokens: u32, thinking: bool) -> Value {
+    request_json_bound(model, req, max_tokens, thinking, Replay::Checked)
+}
+
+/// How earlier thinking blocks are sent back. The API ties a thinking block to the conversation that
+/// produced it, the tool list included, and refuses a request whose earlier part has changed since.
+/// Heron's tool list grows when a tool is loaded on demand, so a refused turn is sent again with
+/// `Drop`, and with `Leave` where the server does not know that setting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Replay {
+    /// Send the blocks back and let the API refuse a mismatch.
+    Checked = 0,
+    /// Send them back and ask the API to drop the ones that no longer fit.
+    Drop = 1,
+    /// Send none back. The model still thinks on this step.
+    Leave = 2,
+}
+
+impl Replay {
+    fn of(n: u8) -> Replay {
+        match n {
+            0 => Replay::Checked,
+            1 => Replay::Drop,
+            _ => Replay::Leave,
+        }
+    }
+}
+
+const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+/// Whether a refused request was refused for a thinking block that no longer fits its conversation.
+fn is_binding_refusal(status: u16, text: &str) -> bool {
+    status == 400 && text.contains("thinking") && text.contains("signature") && (text.contains("bound to a different conversation") || text.contains("prefix_mismatch_behavior"))
+}
+
+pub fn request_json_bound(model: &str, req: &ChatRequest, max_tokens: u32, thinking: bool, replay: Replay) -> Value {
     let mut body = json!({
         "model": anthropic_model_id(model),
         "max_tokens": max_tokens.max(MIN_REPLY_TOKENS),
@@ -224,9 +260,12 @@ pub fn request_json(model: &str, req: &ChatRequest, max_tokens: u32, thinking: b
         let last = req.tools.len() - 1;
         body["tools"] = Value::Array(req.tools.iter().enumerate().map(|(i, tool)| anthropic_tool(tool, i == last)).collect());
     }
-    body["messages"] = Value::Array(conversation(&req.messages, thinking));
+    body["messages"] = Value::Array(conversation(&req.messages, thinking && replay != Replay::Leave));
     if thinking {
         body["thinking"] = json!({"type": "adaptive"});
+        if replay == Replay::Drop {
+            body["thinking"]["block_binding"] = json!({"prefix_mismatch_behavior": "drop_block"});
+        }
     }
     body
 }
@@ -263,6 +302,9 @@ pub struct AnthropicLlm {
     max_tokens: u32,
     max_retries: u32,
     thinking: bool,
+    /// A [`Replay`], raised once a request was refused for a thinking block and kept for later requests,
+    /// so a conversation that hit the refusal does not pay for it on every step.
+    replay: std::sync::atomic::AtomicU8,
 }
 
 impl AnthropicLlm {
@@ -279,7 +321,7 @@ impl AnthropicLlm {
         let max_tokens = cfg.llm.max_tokens;
         let max_retries = cfg.llm.max_retries;
         let base_url = cfg.llm.base_url.clone();
-        Ok(AnthropicLlm { client, use_for, base_url, cfg, api_key: std::sync::OnceLock::new(), models, max_tokens, max_retries, thinking })
+        Ok(AnthropicLlm { client, use_for, base_url, cfg, api_key: std::sync::OnceLock::new(), models, max_tokens, max_retries, thinking, replay: Default::default() })
     }
 
     pub(super) fn key(&self) -> Option<&str> {
@@ -304,16 +346,36 @@ impl AnthropicLlm {
 
     async fn chat_once(&self, model: &str, req: &ChatRequest, on_delta: DeltaFn<'_>, acc: &mut AnthropicAccumulator) -> Result<(), CallError> {
         super::cut::clear();
-        let body = self.request_body(model, req);
-        let request = self.post().await.map_err(|e| CallError::retryable(e.to_string()))?;
-        let resp = request.json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
-        let status = resp.status();
-        if !status.is_success() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let resp = loop {
+            let replay = Replay::of(self.replay.load(SeqCst));
+            let body = request_json_bound(model, req, req.max_tokens.unwrap_or(self.max_tokens), self.thinking, replay);
+            let mut request = self.post().await.map_err(|e| CallError::retryable(e.to_string()))?;
+            if self.thinking && replay == Replay::Drop {
+                request = request.header("anthropic-beta", BINDING_BETA);
+            }
+            let resp = request.json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
+            let status = resp.status();
+            if status.is_success() {
+                break resp;
+            }
             let retry_after = retry_after_header(resp.headers());
             let text = resp.text().await.unwrap_or_default();
+            // Nothing was shown or run yet, so the same step can be sent again. Dropping is tried first
+            // because it keeps the thinking that still fits; a server that refuses the setting itself
+            // gets the step without earlier thinking.
+            let next = match replay {
+                Replay::Checked if is_binding_refusal(status.as_u16(), &text) => Some(Replay::Drop),
+                Replay::Drop if status.as_u16() == 400 && (is_binding_refusal(400, &text) || text.contains("block_binding") || text.contains("anthropic-beta")) => Some(Replay::Leave),
+                _ => None,
+            };
+            if let (true, Some(next)) = (self.thinking, next) {
+                self.replay.store(next as u8, SeqCst);
+                continue;
+            }
             let msg = format!("{} from {}: {}", status, self.base_url, crate::util::preview(&text, 400));
             return Err(if status_is_retryable(status) { CallError { retry_after, ..CallError::retryable(msg) } } else { CallError::fatal(msg, status.as_u16()) });
-        }
+        };
         let plain_json = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map(|c| c.to_lowercase().contains("application/json") && !c.to_lowercase().contains("event-stream")).unwrap_or(false);
         let mut stream = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
@@ -976,6 +1038,109 @@ mod tests {
         assert!(body.get("thinking").is_none(), "{body}");
         let assistant = &body["messages"][1]["content"];
         assert!(assistant.as_array().unwrap().iter().all(|b| b["type"] != "thinking"), "{assistant}");
+    }
+
+    /// A stand-in for the API that refuses replayed thinking the way the real one does once the tool
+    /// list has changed. `knows_drop` false is a server that does not know the setting.
+    async fn binding_server(knows_drop: bool) -> (String, std::sync::Arc<std::sync::Mutex<Vec<(bool, Value)>>>) {
+        use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse, routing::post, Json, Router};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let reply = move |headers: HeaderMap, Json(body): Json<Value>| {
+            let log = log.clone();
+            async move {
+                let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()) == Some(BINDING_BETA);
+                log.lock().unwrap().push((beta, body.clone()));
+                let replays = body["messages"].to_string().contains("\"type\":\"thinking\"");
+                let drops = body["thinking"]["block_binding"]["prefix_mismatch_behavior"] == "drop_block";
+                if drops && !(beta && knows_drop) {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"type":"error","error":{"type":"invalid_request_error","message":"thinking.adaptive.block_binding: Extra inputs are not permitted"}}))).into_response();
+                }
+                if replays && !drops {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\". The `tools` list differs"}}))).into_response();
+                }
+                Json(json!({"type":"message","model":"m","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":4},"content":[{"type":"text","text":"Done."}]})).into_response()
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, Router::new().route("/v1/messages", post(reply))).await });
+        (endpoint, seen)
+    }
+
+    fn step_after_a_tool_was_loaded() -> ChatRequest {
+        let mut result = Message::user("");
+        result.role = "tool".into();
+        result.content = Some("a.txt: hello".into());
+        result.tool_call_id = Some("toolu_1".into());
+        // The tool list at this step is not the one the thinking block was made under.
+        let tools = vec![json!({"type":"function","function":{"name":"read_file","description":"Read a file.","parameters":{"type":"object"}}}), json!({"type":"function","function":{"name":"forget","description":"Loaded on demand.","parameters":{"type":"object"}}})];
+        ChatRequest { messages: vec![user("Forget my old address."), assistant_with_tool("Load the tool first.", "sig-old-tools"), result], tools, ..Default::default() }
+    }
+
+    fn llm_at(endpoint: &str) -> (AnthropicLlm, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = Config { home: home.path().to_owned(), ..Default::default() };
+        cfg.enroll_test_vault();
+        cfg.llm.provider = "anthropic".into();
+        cfg.llm.api_key_env = "HERON_TRIAL_FIXTURE_UNUSED".into();
+        cfg.llm.base_url = endpoint.into();
+        (AnthropicLlm::from_config(&cfg).unwrap(), home)
+    }
+
+    #[tokio::test]
+    async fn a_step_refused_for_old_thinking_is_sent_again_and_answered() {
+        let (endpoint, seen) = binding_server(true).await;
+        let (llm, _home) = llm_at(&endpoint);
+        let req = step_after_a_tool_was_loaded();
+        let mut acc = AnthropicAccumulator::default();
+        llm.chat_once("m", &req, &|_| {}, &mut acc).await.expect("the refused step must be sent again");
+        assert_eq!(acc.finish("m").message.content.as_deref(), Some("Done."));
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "one refusal, one answer");
+            assert!(!seen[0].0 && seen[0].1["thinking"].get("block_binding").is_none(), "the first try is the ordinary request");
+            assert!(seen[1].0, "the second try names the beta");
+            assert_eq!(seen[1].1["thinking"], json!({"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}));
+            assert_eq!(seen[1].1["messages"][1]["content"][0]["signature"], "sig-old-tools", "the block is still sent, the API drops what no longer fits");
+        }
+        // The next step of that conversation does not pay for the refusal again.
+        let mut acc = AnthropicAccumulator::default();
+        llm.chat_once("m", &req, &|_| {}, &mut acc).await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_server_without_the_setting_gets_the_step_without_old_thinking() {
+        let (endpoint, seen) = binding_server(false).await;
+        let (llm, _home) = llm_at(&endpoint);
+        let mut acc = AnthropicAccumulator::default();
+        llm.chat_once("m", &step_after_a_tool_was_loaded(), &|_| {}, &mut acc).await.expect("the step must still be answered");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        let last = &seen[2].1;
+        assert!(!seen[2].0 && last["thinking"] == json!({"type": "adaptive"}), "thinking stays on, without the setting: {last}");
+        assert!(!last["messages"].to_string().contains("sig-old-tools"), "the old block is left out: {last}");
+        assert_eq!(last["messages"][1]["content"][1]["type"], "tool_use", "the tool call is still there: {last}");
+    }
+
+    #[tokio::test]
+    async fn another_refusal_is_not_sent_again() {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let reply = move || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { (StatusCode::BAD_REQUEST, Json(json!({"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}}))) }
+        };
+        tokio::spawn(async move { axum::serve(listener, Router::new().route("/v1/messages", post(reply))).await });
+        let (llm, _home) = llm_at(&endpoint);
+        let mut acc = AnthropicAccumulator::default();
+        let Err(err) = llm.chat_once("m", &step_after_a_tool_was_loaded(), &|_| {}, &mut acc).await else { panic!("a refusal was answered") };
+        assert!(err.msg.contains("max_tokens"), "{}", err.msg);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
