@@ -42,6 +42,7 @@ from graph import (
     is_global_invalidation_path,
 )
 from merkle import MerkleTree, build_merkle_tree
+from func_library import select_affected_tests as select_stage2a_tests
 
 
 @dataclass
@@ -119,6 +120,7 @@ def make_plan(
     base_ref: Optional[str] = None,
     tool_versions_override: Optional[Dict[str, str]] = None,
     env_override: Optional[Dict[str, str]] = None,
+    func_lib_dir: Optional[Path] = None,
 ) -> Tuple[ExecutionPlan, MerkleTree, RepoGraph]:
     tree = build_merkle_tree(repo_root)
     graph = build_repo_graph(repo_root, tree)
@@ -217,7 +219,40 @@ def make_plan(
         if up.unit_id.startswith("rust:test:") and (fallback_full_ci or up.action != "CACHE_HIT")
     ]
 
+    # Stage 2a: function-level narrowing for rust:lib (fail-closed)
+    rust_lib_narrowed = "false"
+    rust_lib_filters = ""
+    stage2a_reasons: List[str] = []
+    run_rust_lib_flag = _any_run(lambda u: u.unit_id == "rust:lib") == "true"
+    if run_rust_lib_flag and not fallback_full_ci and func_lib_dir is not None and (func_lib_dir / "manifest.json").exists():
+        # Verify no non-.rs input of rust:lib (e.g., include_str!/include_bytes! assets) changed
+        non_rs_changed = False
+        if base_ref:
+            changed = _git_changed_files(repo_root, base_ref) or []
+            rust_lib_unit = graph.units.get("rust:lib")
+            rust_inputs = set(rust_lib_unit.input_paths) if rust_lib_unit else set()
+            for ch in changed:
+                if ch in rust_inputs and not ch.endswith(".rs"):
+                    non_rs_changed = True
+                    stage2a_reasons.append(f"non_rs_rust_input:{ch}")
+                    break
+        if not non_rs_changed:
+            sel = select_stage2a_tests(repo_root, func_lib_dir)
+            if not sel["fallback_full_crate"]:
+                sel_lib = sel["selected_lib_tests"]
+                tot_lib = max(1, sel["total_lib_tests"])
+                if len(sel_lib) <= int(tot_lib * 0.5):
+                    rust_lib_narrowed = "true"
+                    filters = list(sel["always_run_lib_prefixes"]) + list(sel_lib)
+                    rust_lib_filters = " ".join(filters)
+                else:
+                    stage2a_reasons.append(f"too_many_selected:{len(sel_lib)}/{tot_lib}")
+            else:
+                stage2a_reasons.extend(sel["fallback_reasons"][:3])
+
     gh_outputs = {
+        "rust_lib_narrowed": rust_lib_narrowed,
+        "rust_lib_filters": rust_lib_filters,
         "fallback_full_ci": "true" if fallback_full_ci else "false",
         "merkle_root": tree.root_hash,
         "run_rust_lib": _any_run(lambda u: u.unit_id == "rust:lib"),
@@ -277,6 +312,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         cache_dir=Path(args.cache_dir),
         os_name=args.os,
         base_ref=args.base_ref,
+        func_lib_dir=Path(args.func_lib) if getattr(args, "func_lib", None) else None,
     )
     if args.github_output:
         _write_github_output(plan.github_outputs, args.github_output)
@@ -401,6 +437,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan = sub.add_parser("plan", help="Compute Merkle tree, affected units, and cache hits")
     p_plan.add_argument("--repo", default=".", help="Path to repo root")
     p_plan.add_argument("--cache-dir", default=".ci-verdict-cache", help="Path to verdict cache directory")
+    p_plan.add_argument("--func-lib", default=None, help="Optional Stage 2a .anchor/library directory")
     p_plan.add_argument("--os", choices=["linux", "macos", "windows"], default=None)
     p_plan.add_argument("--base-ref", default=None, help="Optional git base ref for global invalidation check")
     p_plan.add_argument("--github-output", default=None, help="Path to $GITHUB_OUTPUT file")
