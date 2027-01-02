@@ -69,6 +69,7 @@ const HINTS: &[(&str, &[&str])] = &[
     ("page_watch", &["watch", "monitor", "track", "change", "price", "notify", "alert"]),
     ("recent_activity", &["recently", "lately", "working", "activity", "yesterday", "continue", "resume"]),
     ("session_search", &["earlier", "previous", "before", "last", "conversation", "chat", "discussed", "talked", "said"]),
+    ("read_project", &["project", "together", "overview", "summary", "stands", "progress", "status", "open", "decided", "chats", "results"]),
     ("read_meeting", &["meeting", "transcript", "minutes", "call"]),
     ("list_follow_ups", &["owe", "owes", "owed", "promise", "promised", "promises", "waiting", "nudge", "replied", "answered", "follow"]),
     ("list_bills", &["bill", "bills", "subscription", "subscriptions", "renew", "renews", "renewal", "trial", "paying", "spend", "spending", "cost"]),

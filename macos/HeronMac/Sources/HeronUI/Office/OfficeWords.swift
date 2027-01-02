@@ -76,6 +76,7 @@ enum OfficeWords {
         case "web_search": return "Searching the web"
         case "remember": return "Making a note"
         case "recall": return "Checking memory"
+        case "read_project": return "Looking through the project"
         case "delegate": return "Working with a helper"
         case "schedule_add": return "Setting a reminder"
         case "use_skill": return "Using a skill"

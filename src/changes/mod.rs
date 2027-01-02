@@ -271,6 +271,22 @@ pub fn list(cfg: &Config, store: &Store, ask: &Ask) -> Result<Page> {
     }
 }
 
+/// The files these conversations made or changed, each once, the last changed first.
+pub fn files_of(cfg: &Config, store: &Store, sessions: &[String], limit: usize) -> Result<Vec<Change>> {
+    let (mut seen, mut out) = (std::collections::HashSet::new(), Vec::new());
+    for row in store.change_rows_of(sessions, MAX_SCAN)? {
+        // One that was taken back is no result.
+        let Some(change) = describe(cfg, store, row)?.filter(|c| c.row.state == "done" && !matches!(c.state, State::Undone(_))) else { continue };
+        if change.path.as_ref().is_some_and(|p| seen.insert(p.clone())) {
+            out.push(change);
+            if out.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One change, or None when the journal has no such row or the call changed nothing.
 pub fn get(cfg: &Config, store: &Store, id: i64) -> Result<Option<Change>> {
     match store.change_row(id)? {
