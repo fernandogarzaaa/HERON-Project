@@ -43,9 +43,10 @@ public final class TodayStore {
     }
 
     /// "Tuesday 18 November. Three events, two tasks due, and one thing waiting for you."
-    public func subtitle(now: Date) -> String {
+    /// `waiting` is what the page itself lists: the summary may be older than that list, and doesn't count what is asked right now.
+    public func subtitle(now: Date, waiting: Int? = nil) -> String {
         guard let s = summary else { return Self.format("EEEE d MMMM", now) + "." }
-        return Self.format("EEEE d MMMM", now) + ". " + Self.summarySentence(events: s.events.count, dueTasks: s.dueTasks.count, waiting: s.waiting)
+        return Self.format("EEEE d MMMM", now) + ". " + Self.summarySentence(events: s.events.count, dueTasks: s.dueTasks.count, waiting: waiting ?? s.waiting)
     }
 
     static func summarySentence(events: Int, dueTasks: Int, waiting: Int) -> String {

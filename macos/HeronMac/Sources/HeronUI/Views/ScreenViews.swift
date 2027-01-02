@@ -80,7 +80,7 @@ struct TodayView: View {
                          day: model.lake.day, look: model.looks.shown.heron)
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-                    Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
+                    Text(today.subtitle(now: now, waiting: model.approvals.waitingCount)).foregroundStyle(theme.ink2)
                 }
                 if let progress = today.summary?.mailProgress, !progress.isEmpty {
                     VStack(alignment: .leading, spacing: Spacing.s2) {

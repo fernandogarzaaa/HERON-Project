@@ -96,6 +96,7 @@ struct KeyConnectForm: View {
                     ForEach(store.keyPresets) { Text($0.name).tag($0.id) }
                 }
                 .fixedSize()
+                .accessibilityLabel("Provider")
                 if let page = store.keyPresets.first(where: { $0.id == store.keyProvider }).flatMap({ URL(string: $0.keyPage) }) { Link("Get a key", destination: page) }
             }
             SecureField("API key", text: $store.key).textFieldStyle(.roundedBorder).accessibilityLabel("API key to connect")

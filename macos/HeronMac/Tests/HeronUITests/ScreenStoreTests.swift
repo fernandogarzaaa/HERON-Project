@@ -530,6 +530,8 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(store.summary?.dueTasks.filter(\.overdue).count, 1)
         XCTAssertEqual(store.summary?.waiting, 1)
         XCTAssertTrue(store.subtitle(now: now).hasSuffix("Three events, two tasks due, and one thing waiting for you."))
+        // The list under it is newer than the summary: the two never disagree.
+        XCTAssertTrue(store.subtitle(now: now, waiting: 2).hasSuffix("Three events, two tasks due, and two things waiting for you."))
         XCTAssertTrue(TodayStore.prepPrompt.hasPrefix("Prep my day."))
         XCTAssertTrue(TodayStore.prepPrompt.hasSuffix("Never send, delete or schedule anything."))
         XCTAssertEqual(TodayStore.prepTitle(now: now), "Prep · Wed 18 Nov")
