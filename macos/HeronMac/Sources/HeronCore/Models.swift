@@ -973,7 +973,7 @@ public struct ScheduleItem: Sendable, Equatable, Identifiable {
     public var id: Int
     public var name: String
     public var prompt: String
-    /// "Every day at 07:30" (from `describe_trigger`) or the cron expression.
+    /// "Every day at 07:30" (from `describe_trigger`) or the cron expression in words (`CronWords`).
     public var trigger: String
     public var enabled: Bool
     public var nextRun: Date?
@@ -1365,7 +1365,7 @@ public enum SourceConnection: Sendable, Equatable, CustomStringConvertible {
 
 /// "1 item", "2 items": the count with its noun in the right number.
 public func countPhrase(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
-    "\(count) \(count == 1 ? singular : (plural ?? singular + "s"))"
+    "\(count.formatted()) \(count == 1 ? singular : (plural ?? singular + "s"))"
 }
 
 /// One event read from the Mac's Calendar app, as `POST /api/sources/calendar_local` takes it.

@@ -228,15 +228,15 @@ public final class EvolutionStore {
     }
 
     public func runIdlePass() async {
-        await perform(.idlePass, busy: "idle-pass", note: "Idle pass finished.", progress: "Working…")
+        await perform(.idlePass, busy: "idle-pass", note: "Finished. Anything found waits below.", progress: "Working…")
     }
 
     public func runConsolidate() async {
-        await perform(.consolidate, busy: "consolidate", note: "Consolidation finished.", progress: "Working…")
+        await perform(.consolidate, busy: "consolidate", note: "Memories checked. Anything found waits below.", progress: "Working…")
     }
 
     public func runDistill() async {
-        await perform(.distill, busy: "distill", note: "Distillation finished.", progress: "Working…")
+        await perform(.distill, busy: "distill", note: "Skills checked. Anything found waits below.", progress: "Working…")
     }
 
     public func startOrganismRun() async {

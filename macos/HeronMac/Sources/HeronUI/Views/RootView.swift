@@ -287,7 +287,10 @@ struct MainView: View {
                 if model.state?.unrestricted == true {
                     Label(UnrestrictedCopy.title, systemImage: "exclamationmark.shield.fill").foregroundStyle(theme.danger)
                 } else {
-                    Label(model.state?.mode.title ?? "Ask first", systemImage: "hand.raised")
+                    // VoiceOver would otherwise read the symbol's own name, "Block".
+                    Label { Text(model.state?.mode.title ?? "Ask first") } icon: {
+                        Image(systemName: "hand.raised").accessibilityLabel("Permission mode: \(model.state?.mode.title ?? "Ask first")")
+                    }
                 }
             }
                 .help("Permission mode: \(model.state?.unrestricted == true ? UnrestrictedCopy.off : model.state?.mode.sentence ?? "")")
@@ -405,6 +408,9 @@ public struct HeronCommands: Commands {
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Conversation") { model.newConversation() }.keyboardShortcut("n", modifiers: .command).disabled(model.practice.isActive)
+        }
+        CommandGroup(before: .windowList) {
+            Button("Main Window") { model.bringForward?() }.keyboardShortcut("0", modifiers: .command)
         }
         CommandGroup(before: .help) {
             Button("Find Your Way Around") { model.showsWayAround = true }.disabled(!model.canShowHelp)

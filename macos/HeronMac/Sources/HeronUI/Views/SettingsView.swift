@@ -517,7 +517,7 @@ private struct PermissionsTab: View {
                     if store.sandboxOn && store.unrestricted {
                         Text("Off for commands in conversations you type here, because unrestricted mode is on. Everything else still runs in it.")
                     } else if store.sandboxOn {
-                        Text("On (macOS sandbox). Commands and CLI models can read \(store.settings?.workspace ?? "~/Work") and the folders you allow below. Everything else asks first, and secrets are always refused.")
+                        Text("On (macOS sandbox). Commands and CLI models can read \(store.settings?.workspace ?? "~/Work") and the folders you allow below. Everything else asks first. Commands can never open files that hold passwords or keys, and Heron asks before it reads one itself.")
                     } else {
                         Text("Off. The macOS sandbox didn't start, so Heron won't run shell commands or CLI models. Chat with an API-key model still works.")
                     }

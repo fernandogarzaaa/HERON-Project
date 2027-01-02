@@ -212,16 +212,16 @@ struct InboxView: View {
         VStack(alignment: .leading, spacing: 1) {
             switch entry {
             case .live(let r):
-                row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
+                row(title: PlainLine.command(r.summary), summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
             case .parked(let p):
-                row(title: p.summary, summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
+                row(title: PlainLine.command(p.summary), summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
                 row(title: s.title, summary: s.isWaiting ? "A step needs your approval" : s.why, time: Fmt.relative(s.timestamp),
                     dot: s.isWaiting ? theme.waitingMark : s.status == "new" ? theme.accent : nil)
             case .habit(let proposal):
                 row(title: proposal.title, summary: proposal.prompt, time: nil, dot: theme.accent)
             case .delivered(let i):
-                row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
+                row(title: PlainLine.markdown(i.title), summary: PlainLine.markdown(i.body), time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
             case .followUp(let f):
                 row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.accent : nil, tainted: true)
             }
@@ -269,8 +269,8 @@ struct InboxView: View {
             if let i = inbox.items.first(where: { $0.id == id }) {
                 HScroll {
                     VStack(alignment: .leading, spacing: Spacing.s3) {
-                        Text(i.title).font(HeronFont.title2).foregroundStyle(theme.ink)
-                        Text(i.body).foregroundStyle(theme.ink)
+                        Text(PlainLine.markdown(i.title)).font(HeronFont.title2).foregroundStyle(theme.ink)
+                        MarkdownText(markdown: i.body).foregroundStyle(theme.ink)
                     }.padding(Spacing.s6).textSelection(.enabled)
                 }
             } else { placeholder }

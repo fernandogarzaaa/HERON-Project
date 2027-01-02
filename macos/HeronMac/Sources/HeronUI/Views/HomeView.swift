@@ -101,6 +101,8 @@ struct HomeView: View {
 
     /// What runs is read again every few seconds while Home is open: the core says when work ends, not when it begins.
     private func keepFresh() async {
+        // A step that is offered under "When you have time" goes when it is done: an iPhone is paired in Settings or the guide.
+        if model.preferences.setupLeftovers.contains(.phone) { await model.phones.load() }
         await model.followUps.load()
         await model.bills.load()
         await model.crypto.load()
@@ -176,10 +178,10 @@ struct HomeView: View {
         return VStack(alignment: .leading, spacing: Spacing.s2) {
             heading("Needs you", "Inbox") { model.go(.inbox) }
             ForEach(live) { r in
-                need(r.summary, r.reason ?? r.detail, session: r.sessionID, outside: r.tainted) { model.review(live: r) }
+                need(PlainLine.command(r.summary), r.reason ?? r.detail, session: r.sessionID, outside: r.tainted) { model.review(live: r) }
             }
             ForEach(parked.prefix(max(0, 5 - live.count))) { p in
-                need(p.summary, ParkedCopy.from(p), session: p.sessionID, outside: p.tainted) { model.review(parked: p.id) }
+                need(PlainLine.command(p.summary), ParkedCopy.from(p), session: p.sessionID, outside: p.tainted) { model.review(parked: p.id) }
             }
             ForEach(work.prefix(max(0, 5 - live.count - parked.count))) { s in
                 need(s.title, "A step needs your yes", session: s.sessionID, outside: false) { model.review(suggestion: s.id) }
@@ -236,7 +238,7 @@ struct HomeView: View {
             } else {
                 RowGroup {
                     if let newest = unread.first {
-                        HomeRow(title: unread.count == 1 ? newest.title : "\(unread.count) new results to read", text: unread.count == 1 ? "New in your Inbox" : newest.title, end: HomeWords.moment(newest.timestamp)) {
+                        HomeRow(title: unread.count == 1 ? PlainLine.markdown(newest.title) : "\(unread.count) new results to read", text: unread.count == 1 ? "New in your Inbox" : PlainLine.markdown(newest.title), end: HomeWords.moment(newest.timestamp)) {
                             if unread.count == 1 { model.inbox.selection = .delivered(newest.id) }
                             model.go(.inbox)
                         } icon: { mark("envelope", theme.accent) }

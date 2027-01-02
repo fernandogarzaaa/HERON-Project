@@ -244,8 +244,14 @@ struct AppearancePickers: View {
                         let selected = preferences.avatarStyle == style
                         Button { preferences.avatarStyle = style } label: {
                             VStack(spacing: Spacing.s2) {
-                                AvatarView(style: style, state: .idle, name: agentName.isEmpty ? "Heron" : agentName, size: 44,
-                                           image: style == .image ? DisplayPreferences.avatarImage() : nil)
+                                let image = style == .image ? DisplayPreferences.avatarImage() : nil
+                                if style == .image, image == nil {
+                                    // No picture chosen yet. The avatar itself falls back to Ripple, which would look like two of the same.
+                                    Image(systemName: "photo").font(HeronFont.title2).foregroundStyle(theme.ink2)
+                                        .frame(width: 44, height: 44).background(Circle().fill(theme.raised)).accessibilityHidden(true)
+                                } else {
+                                    AvatarView(style: style, state: .idle, name: agentName.isEmpty ? "Heron" : agentName, size: 44, image: image)
+                                }
                                 Text(style.title).font(HeronFont.sub).foregroundStyle(theme.ink)
                             }
                             .padding(Spacing.s3).frame(width: HeronText.room(88))

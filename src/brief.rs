@@ -453,7 +453,8 @@ fn push_brief(out: &mut Vec<Notice>, store: &Store, agent: &AgentConfig, clock: 
         let unit = if mail.len() == 1 { "mail preview" } else { "mail previews" };
         format!("{} {unit} from the past 24 hours", mail.len())
     } else {
-        format!("Mail summary pending. {}", progress.join(" "))
+        // The brief has no Refresh button of its own, so it says where one is.
+        format!("Mail summary pending. {} Refresh is in Settings › Connectors on the Mac.", progress.join(" "))
     };
     let mut lines = vec![
         format!("Open tasks: {}", tasks.len()),

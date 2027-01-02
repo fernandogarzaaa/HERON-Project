@@ -534,7 +534,7 @@ struct SetupLeftoversPanel: View {
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        let left = model.preferences.setupLeftovers
+        let left = model.preferences.setupLeftovers.filter { !model.isDone($0) }
         if !left.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 HStack {
