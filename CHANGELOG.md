@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Heron keeps short [lessons from finished jobs](docs/features/lessons.md): what failed, what worked, what to skip next time. A new lesson waits under To check in Memories, and only the ones you confirm are used. Conversations with outside content teach nothing.
+- Heron thinks harder on hard questions: a hard request you typed is sent to Claude at high effort, and a short opening question at low effort. Outside content can never raise it. See docs/features/thinking-effort.md.
 
 ## 0.4.3 — 2027-01-02
 
@@ -20,7 +21,6 @@
 - Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.
 - On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
 - Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks. Pictures, recordings and documents you send along reach the agent too, and the office shows who is working.
-- Heron thinks harder on hard questions: a hard request you typed is sent to Claude at high effort, and a short opening question at low effort. Outside content can never raise it. See docs/features/thinking-effort.md.
 
 - With a Claude API key, a reply no longer fails with "Invalid signature in thinking block" after Heron loads a tool it needs in the middle of a conversation. Heron sends the step again and Claude answers.
 - Opened from Finder or started at login, Heron now finds `node`, `npx`, Homebrew and similar tools, so Codex, Gemini CLI, MCP servers and shell commands that need them run.
