@@ -1217,6 +1217,7 @@ public final class AppModel {
         case .projects:
             await projects.load()
             await looks.load()
+            if agents.agents.isEmpty { await agents.load() }
         case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
@@ -1364,6 +1365,7 @@ public final class AppModel {
         selection = .projects
         await projects.open(id)
         if looks.look(of: NamedAgent.defaultID) == nil { await looks.load() }
+        if agents.agents.isEmpty { await agents.load() }
     }
 
     /// Opens something a project made. The reader then leads back to the project.

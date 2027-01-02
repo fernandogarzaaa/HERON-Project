@@ -73,7 +73,7 @@ struct ProjectsView: View {
                 Toggle("Make projects from my AI sessions", isOn: Binding(get: { finding.on }, set: { on in Task { await store.setFinding(on: on) } }))
                 Toggle("Let \(model.agentName)'s AI name and match them", isOn: Binding(get: { finding.ai }, set: { on in Task { await store.setAI(on) } })).disabled(!finding.on)
             } label: { Image(systemName: "ellipsis") }
-                .menuIndicator(.hidden).fixedSize().disabled(store.busy).help("How projects are found").accessibilityLabel("How projects are found")
+                .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize().disabled(store.busy).help("How projects are found").accessibilityLabel("How projects are found")
         }
     }
 
@@ -89,23 +89,27 @@ struct ProjectsView: View {
                 Text("Naming and matching your projects").foregroundStyle(theme.ink2)
             }
         }
-        if let finding = store.finding {
-            if !finding.allowed {
-                notice("Work in Claude Code, Codex and other AI tools can show up here too. \(model.agentName) makes a project for each folder or repository.") {
-                    Button("Turn it on in AI sessions") { model.go(.sessions) }
+        // One card for everything Heron asks here, so the projects stay in view.
+        if let finding = store.finding, !finding.allowed || store.offersAI || !finding.asks.isEmpty {
+            RowGroup {
+                if !finding.allowed {
+                    notice("Work in Claude Code, Codex and other AI tools can show up here too. \(model.agentName) makes a project for each folder or repository.") {
+                        Button("Turn it on in AI sessions") { model.go(.sessions) }
+                    }
+                } else if store.offersAI {
+                    notice("\(model.agentName)'s AI can name these projects and match the ones that belong together. It reads folder names and session titles.") {
+                        Button("Not now") { store.hideOffer() }
+                        Button("Let it sort them") { Task { await store.setAI(true) } }.disabled(store.busy)
+                    }
                 }
-            } else if store.offersAI {
-                notice("\(model.agentName)'s AI can give these projects good names and match the ones that belong together. It reads folder names and session titles.") {
-                    Button("Not now") { store.hideOffer() }
-                    Button("Let it sort them") { Task { await store.setAI(true) } }.disabled(store.busy)
+                ForEach(finding.asks) { ask in
+                    if ask.id != finding.asks.first?.id || !finding.allowed || store.offersAI { RowDivider() }
+                    notice(Self.question(ask)) {
+                        Button("No") { Task { await store.answer(ask, yes: false) } }
+                        Button("Yes") { Task { await store.answer(ask, yes: true) } }
+                    }
+                    .disabled(store.busy)
                 }
-            }
-            ForEach(finding.asks) { ask in
-                notice(Self.question(ask)) {
-                    Button("No") { Task { await store.answer(ask, yes: false) } }
-                    Button("Yes") { Task { await store.answer(ask, yes: true) } }
-                }
-                .disabled(store.busy)
             }
         }
     }
@@ -120,8 +124,7 @@ struct ProjectsView: View {
             Spacer(minLength: Spacing.s3)
             actions().buttonStyle(HButtonStyle(.secondary)).fixedSize()
         }
-        .padding(Spacing.s4)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.raised))
+        .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
     }
 }
 
@@ -317,7 +320,7 @@ private struct ProjectPageView: View {
                 Task { if await store.save(project, archived: !project.archived), !project.archived { store.close() } }
             }
         } label: { Image(systemName: "ellipsis") }
-            .menuIndicator(.hidden).fixedSize().disabled(store.busy).help("More").accessibilityLabel("More")
+            .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize().disabled(store.busy).help("More").accessibilityLabel("More")
     }
 
     private var archivedNote: some View {
@@ -416,7 +419,7 @@ private struct ProjectPageView: View {
     private func needs(_ w: ProjectPage.Waiting) -> some View {
         HStack(spacing: Spacing.s3) {
             ProjectFace(model: model, agent: w.agent, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("\(w.agent.name) needs your yes").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                 Text(w.summary.isEmpty ? w.sessionTitle : w.summary).foregroundStyle(theme.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 if w.outside { HTag("Outside content", tone: .outside, symbol: "globe") }

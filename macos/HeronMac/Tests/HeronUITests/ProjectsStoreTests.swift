@@ -28,7 +28,7 @@ final class ProjectsStoreTests: XCTestCase {
             default: return nil
             }
         }
-        func count(_ r: IntelligenceRequest) -> Int { asked.filter { $0 == r }.count }
+        func count(_ r: IntelligenceRequest) -> Int { asked.filter { String(describing: $0) == String(describing: r) }.count }
     }
 
     nonisolated static func list(result: Int = 1_795_000_000, ai: Bool = false, allowed: Bool = true) -> String {
