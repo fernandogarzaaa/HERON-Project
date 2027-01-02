@@ -174,6 +174,7 @@ final class OfficeCanvas: NSView {
 
     override func layout() {
         super.layout()
+        guard bounds.width >= 1, bounds.height >= 1 else { return }
         picture.frame = bounds
         stage.resize(bounds.size)
         if pickedID != nil { stage.select(pickedID, card: cardWidth / max(1, bounds.width)) }

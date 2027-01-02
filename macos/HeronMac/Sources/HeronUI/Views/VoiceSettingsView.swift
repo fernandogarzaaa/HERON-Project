@@ -115,6 +115,9 @@ struct VoicePickers: View {
             .accessibilityLabel("Voice engine")
             HStack(spacing: Spacing.s2) {
                 HPicker("Voice", selection: Binding(get: { voice.voiceID }, set: { voice.voiceID = $0 })) {
+                    if voice.voiceID.isEmpty, options.missing(voice) == nil {
+                        Text("Default").tag("")
+                    }
                     if let missing = options.missing(voice) {
                         Text("\(missing.name), not on this Mac").tag(missing.id).selectionDisabled()
                     }

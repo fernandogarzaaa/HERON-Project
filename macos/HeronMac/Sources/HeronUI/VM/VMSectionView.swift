@@ -116,11 +116,12 @@ struct VMSectionView: View {
     private var controls: some View {
         HStack {
             Button("Create") { Task { await store.create() } }.buttonStyle(HButtonStyle(.primary)).disabled(!store.canCreate)
-            Button("Boot") { Task { await store.boot() } }.buttonStyle(HButtonStyle(.secondary))
-            Button("Pause") { Task { await store.pause() } }.buttonStyle(HButtonStyle(.secondary))
-            Button("Resume") { Task { await store.resume() } }.buttonStyle(HButtonStyle(.secondary))
-            Button("Stop") { Task { await store.stop() } }.buttonStyle(HButtonStyle(.secondary))
-            Button("Reset") { Task { await store.reset() } }.buttonStyle(HButtonStyle(.secondary))
+            let power = store.selected?.power
+            Button("Boot") { Task { await store.boot() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .stopped && power != .error)
+            Button("Pause") { Task { await store.pause() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .running)
+            Button("Resume") { Task { await store.resume() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .paused)
+            Button("Stop") { Task { await store.stop() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .running && power != .paused)
+            Button("Reset") { Task { await store.reset() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power == nil)
         }
     }
 

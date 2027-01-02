@@ -283,7 +283,7 @@ private struct HeadsUpsTab: View {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("While you were away")
                 Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
-                Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Home instead.")
+                Text("After half an hour away, Heron shows what ended and what waits for you. When off, it appears as a summary line on Home instead.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
