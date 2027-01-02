@@ -7,6 +7,7 @@
 #   sudo ./setup.sh link                     print the private link to open it
 #   sudo ./setup.sh signin                   sign in to Claude on the server, for Heron
 #   sudo ./setup.sh phone                    show the code that pairs your iPhone
+#   sudo ./setup.sh timezone Europe/Berlin   the time zone for "every day at 8" and quiet hours
 #   sudo ./setup.sh backup                   save a copy of Heron's data
 #   sudo ./setup.sh logs                     what it is doing
 #   sudo ./setup.sh remove                   remove the program; your data stays
@@ -20,6 +21,8 @@ KEY_DIR=/etc/heron
 KEY="$KEY_DIR/vault.key"
 DATA=/var/lib/heron
 UNIT=/etc/systemd/system/heron.service
+# Kept apart from the unit, so that an update leaves it alone.
+ZONE_FILE="$UNIT.d/timezone.conf"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 say() { printf '%s\n' "$*"; }
@@ -77,7 +80,7 @@ install_heron() {
 
   say "Installing what Heron needs..."
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap git ca-certificates openssl >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap git ca-certificates openssl tzdata >/dev/null
 
   id heron >/dev/null 2>&1 || useradd --system --create-home --home-dir "$DATA" --shell /usr/sbin/nologin heron
   chmod 700 "$DATA"
@@ -116,6 +119,9 @@ install_heron() {
       say "Heron is running, and starts again by itself after a restart of the server."
       say "Keep a copy of $KEY somewhere safe. Without it, Heron's data cannot be read."
       say ""
+      say "\"Every day at 8\", the morning brief and quiet hours use the time zone $(zone_in_use)."
+      say "To use another one: sudo ./setup.sh timezone Europe/Berlin"
+      say ""
       as_heron "$BIN" link
       return
     fi
@@ -123,6 +129,28 @@ install_heron() {
   done
   journalctl -u heron -n 20 --no-pager >&2 || true
   die "Heron did not start. Its last messages are above."
+}
+
+# The zone Heron was given here, or the server's own, which is usually UTC.
+zone_in_use() {
+  local zone=""
+  [ ! -s "$ZONE_FILE" ] || zone="$(sed -n 's/^Environment=TZ=//p' "$ZONE_FILE")"
+  [ -n "$zone" ] || zone="$(readlink -f /etc/localtime 2>/dev/null | sed -n 's#^.*/zoneinfo/##p')"
+  printf '%s' "${zone:-UTC}"
+}
+
+set_zone() {
+  local zone="$1"
+  need_install
+  [ -n "$zone" ] || { say "Heron uses the time zone $(zone_in_use). To change it, add a name such as Europe/Berlin or America/New_York."; return; }
+  # Only a name from the system's own list goes into the service.
+  [[ "$zone" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9][A-Za-z0-9_+-]*)*$ ]] && [ -f "/usr/share/zoneinfo/$zone" ] && [ "$(head -c 4 "/usr/share/zoneinfo/$zone")" = TZif ] ||
+    die "There is no time zone called $zone. Names look like Europe/Berlin; timedatectl list-timezones prints them all."
+  mkdir -p "$(dirname "$ZONE_FILE")"
+  printf '[Service]\nEnvironment=TZ=%s\n' "$zone" > "$ZONE_FILE"
+  systemctl daemon-reload
+  systemctl restart heron
+  say "Heron now uses the time zone $zone. A job that is already planned runs once more at its old time, and then at the new one."
 }
 
 signin() {
@@ -133,7 +161,8 @@ signin() {
 
 remove() {
   systemctl disable --now heron 2>/dev/null || true
-  rm -f "$UNIT" "$BIN"
+  rm -f "$UNIT" "$BIN" "$ZONE_FILE"
+  rmdir "$UNIT.d" 2>/dev/null || true
   systemctl daemon-reload
   say "Heron is removed. Your data is still in $DATA and its key in $KEY_DIR. Delete both to erase everything."
 }
@@ -143,9 +172,10 @@ case "${1:-}" in
   link) need_install; as_heron "$BIN" link ;;
   signin) signin ;;
   phone) need_install; as_heron "$BIN" phone pair ;;
+  timezone) set_zone "${2:-}" ;;
   backup) need_install; as_heron "$BIN" backup ;;
   logs) journalctl -u heron -n 200 --no-pager ;;
   remove) remove ;;
-  "" | -h | --help) sed -n '2,18s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" ;;
+  "" | -h | --help) sed -n '2,19s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" ;;
   *) install_heron "$1" ;;
 esac

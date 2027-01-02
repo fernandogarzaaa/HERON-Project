@@ -26,7 +26,7 @@ pub const RING_SECS: i64 = 30;
 pub const LATE_SECS: i64 = 10 * 60;
 /// "In 10 minutes", and when a missed morning call rings once more.
 pub const AGAIN_SECS: i64 = 10 * 60;
-/// The morning call rings at most this long after its time. Later the morning is over.
+/// The morning call rings at most this long after its time, or after quiet hours that covered it. Later the morning is over.
 pub const MORNING_WINDOW: u16 = 90;
 const MORNING_TRIES: u8 = 2;
 /// A question waits this long before Heron calls about it: a notification came first.
@@ -235,9 +235,30 @@ fn is_weekend(day: &str) -> bool {
     chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok_and(|d| d.weekday().number_from_monday() > 5)
 }
 
+/// When the morning call can ring first: its time, or the end of quiet hours that cover it. None when those
+/// end the next day, so that no call would be left of this morning.
+fn morning_start(agent: &AgentConfig) -> Option<u16> {
+    let at = crate::brief::brief_minutes(&agent.call_morning_at);
+    match alerts::parse_quiet(&agent.quiet_hours).filter(|window| alerts::in_quiet(at, *window)) {
+        Some((_, end)) => (end > at).then_some(end),
+        None => Some(at),
+    }
+}
+
+/// What the owner should know about the time they chose, when quiet hours cover it.
+pub fn morning_note(agent: &AgentConfig) -> Option<String> {
+    let at = crate::brief::brief_minutes(&agent.call_morning_at);
+    let (_, end) = alerts::parse_quiet(&agent.quiet_hours).filter(|window| agent.call_morning && alerts::in_quiet(at, *window))?;
+    let until = format!("{:02}:{:02}", end / 60, end % 60);
+    Some(match morning_start(agent) {
+        Some(_) => format!("This time is in your quiet hours, which last until {until}. The call comes when they end."),
+        None => format!("This time is in your quiet hours, which last until {until} the next day, so this call never comes. Choose another time."),
+    })
+}
+
 /// Whether the morning call is due.
 fn morning_due(log: &Log, agent: &AgentConfig, clock: &Clock) -> bool {
-    let at = crate::brief::brief_minutes(&agent.call_morning_at);
+    let Some(at) = morning_start(agent) else { return false };
     let fresh = log.day != clock.day;
     agent.call_morning
         && (agent.call_weekends || !is_weekend(&clock.day))
@@ -278,7 +299,7 @@ pub fn settings_changed(store: &Store, before: &AgentConfig, now: &AgentConfig, 
     }
     Log::change(store, |log| {
         if m {
-            let passed = clock.minutes >= crate::brief::brief_minutes(&now.call_morning_at);
+            let passed = morning_start(now).is_some_and(|at| clock.minutes >= at);
             (log.day, log.tries, log.morning_done, log.morning_next) = (clock.day.clone(), 0, passed, 0);
         }
         let mail_since = log.mail_since.unwrap_or(log.since);

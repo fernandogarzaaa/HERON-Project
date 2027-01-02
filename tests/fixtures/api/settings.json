@@ -13,6 +13,7 @@
   "call_mail": false,
   "call_morning": false,
   "call_morning_at": "08:00",
+  "call_morning_note": null,
   "call_waiting": false,
   "call_weekends": false,
   "channel_ceilings": {

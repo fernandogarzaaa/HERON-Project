@@ -38,6 +38,8 @@ public struct IncomingCallChoices: Decodable, Equatable, Sendable {
     public var morning = false
     /// `HH:MM`, 24 hours.
     public var morningAt = "08:00"
+    /// What quiet hours do to that time, when they cover it.
+    public var morningNote: String?
     public var weekends = false
     public var waiting = false
     public var mail = false
@@ -45,7 +47,7 @@ public struct IncomingCallChoices: Decodable, Equatable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case morning = "callMorning", morningAt = "callMorningAt", weekends = "callWeekends", waiting = "callWaiting", mail = "callMail"
+        case morning = "callMorning", morningAt = "callMorningAt", morningNote = "callMorningNote", weekends = "callWeekends", waiting = "callWaiting", mail = "callMail"
     }
 }
 
