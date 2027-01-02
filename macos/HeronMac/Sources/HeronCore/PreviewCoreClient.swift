@@ -119,6 +119,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
     private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
+    private var cryptoHook: (@Sendable (CryptoRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
     private var sharedHook: (@Sendable (SharedRequest) async throws -> Data?)?
     private var showHook: (@Sendable (ShowRequest) async throws -> Data?)?
@@ -449,6 +450,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { billsHook = hook }
     }
 
+    /// Tests: answers crypto requests before the preview does. Returning nil falls through to it.
+    public func interceptCrypto(_ hook: (@Sendable (CryptoRequest) async throws -> Data?)?) {
+        lock.withLock { cryptoHook = hook }
+    }
+
     /// Tests: answers session-inheritance requests before the preview does. Returning nil falls through to it.
     public func interceptInherit(_ hook: (@Sendable (InheritRequest) async throws -> Data?)?) {
         lock.withLock { inheritHook = hook }
@@ -656,6 +662,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ billsHook }), let data = try await hook(request) { return data }
         guard request == .list else { throw CoreError.failed("The preview has no bills.") }
         return Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":false,"looked_at":0,"note":""}"#.utf8)
+    }
+
+    public func crypto(_ request: CryptoRequest) async throws -> Data {
+        if let hook = lock.withLock({ cryptoHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview has no crypto accounts.") }
+        return Data(#"{"accounts":[],"platforms":[{"id":"binance","name":"Binance","trades":true,"passphrase":false,"standing":"Not licensed in the Philippines."}],"chains":[{"id":"solana","name":"Solana"}],"alerts":[],"trades":[],"practice":[{"coin":"PHP","amount":"100000"}],"practised":false,"spent_today":"0.00","can_keep_keys":true,"in_chat":false,"tell_changes":false,"stopped":false,"per_trade":"20","per_day":"50"}"#.utf8)
     }
 
     public func inherit(_ request: InheritRequest) async throws -> Data {

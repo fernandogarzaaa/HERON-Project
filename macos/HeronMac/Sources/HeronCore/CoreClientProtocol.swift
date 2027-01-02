@@ -26,6 +26,8 @@ public protocol CoreClientProtocol: Sendable {
     func followUps(_ request: FollowUpRequest) async throws -> Data
     /// Bills and subscriptions (`BillRequest` names the routes).
     func bills(_ request: BillRequest) async throws -> Data
+    /// Crypto accounts, alerts and trades (`CryptoRequest` names the routes).
+    func crypto(_ request: CryptoRequest) async throws -> Data
     /// The agents' office and their looks.
     func office(_ request: OfficeRequest) async throws -> Data
     /// The lake on Today: its season, weather and visitors, and Focus together.
@@ -470,6 +472,10 @@ public extension CoreClientProtocol {
 
     func bills(_ request: BillRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep bills.")
+    }
+
+    func crypto(_ request: CryptoRequest) async throws -> Data {
+        throw CoreError.failed("This client has no crypto accounts.")
     }
 
     func inherit(_ request: InheritRequest) async throws -> Data {

@@ -32,6 +32,7 @@ pub mod context_arch;
 pub mod discord_bot;
 mod credential_transaction;
 pub mod crash_reports;
+pub mod crypto;
 pub mod done_check;
 pub mod habits;
 pub mod idle;

@@ -19,6 +19,7 @@ mod clones;
 mod computers;
 mod copies;
 mod crash_reports;
+mod crypto;
 mod look_after;
 mod memory;
 mod answer_context;
@@ -265,6 +266,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(followups::routes())
         .merge(habits::routes())
         .merge(money::routes())
+        .merge(crypto::routes())
         .merge(looks::routes())
         .merge(visit::routes())
         .merge(office::routes())

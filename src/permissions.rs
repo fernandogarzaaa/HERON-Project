@@ -484,9 +484,9 @@ impl Policy {
     }
 
     /// Whether an Ask for this call is once only: an ask rule matches it ([`Policy::once_only_narrowed`])
-    /// or the spoken-turn rule covers it, or a phone's turn asks it. A conversation grant or an "always" rule never answers it.
+    /// or the spoken-turn rule covers it, or a phone's turn asks it, or it places a trade. A conversation grant or an "always" rule never answers it.
     pub fn once_only_call(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
-        self.phone || self.spoken_turn_asks(call.effect) || self.asked_by_rule(call.tool, &rule_keys(call, ctx), narrowing)
+        self.phone || call.tool == crate::crypto::trade::PLACE || self.spoken_turn_asks(call.effect) || self.asked_by_rule(call.tool, &rule_keys(call, ctx), narrowing)
     }
 
     /// Turn the local reviewer on or off. Off is the default, and then `decide` is unchanged.
@@ -555,6 +555,9 @@ impl Policy {
             if path.is_none_or(|p| in_heron_home(&p, &ctx.cfg)) {
                 return Verdict::Deny(format!("Heron's file tools never open {summary}: it holds Heron's own data, or can't be resolved to where it really is."));
             }
+        }
+        if let Some(why) = crate::crypto::trade::refused(tool, ctx) {
+            return Verdict::Deny(why);
         }
         let asks = self.ask.read().unwrap().iter().any(|(_, g)| keys.iter().any(|key| g.is_match(key)))
             || tool == crate::link::look::TOOL
@@ -807,6 +810,10 @@ impl Policy {
         }
         // 4a. A conversation that follows words someone else wrote sets up nothing for later and changes nothing in Heron.
         if let Some(why) = crate::share::refused(tool, ctx) {
+            return Verdict::Deny(why);
+        }
+        //     Nor does anything but the owner's own typed words place a trade.
+        if let Some(why) = crate::crypto::trade::refused(tool, ctx) {
             return Verdict::Deny(why);
         }
         // 4b. An ask rule asks in every mode, Yolo included. It is once only: a conversation
