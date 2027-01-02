@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+- The Mac app has five places instead of a long list: **Home**, **Chat**, **Projects**, **Agents** and **Office**. Every page is still there, inside the place it belongs to. See [Finding your way](docs/features/finding-things.md).
+- One search for everything, with ⌘K: pages, chats, files, people, agents and every setting. It knows the pages by their old names too. It also does small things, such as “remind me to pay the internet on Friday” or “dark mode”. Its last line always asks Heron.
+- **Home** shows what needs you, what runs and what is done today, with your day and a small card for your money beside it. An eye hides the amounts. When work finishes while you look, Heron catches a fish.
+- Settings open in the window, not in one of their own. **Simple** has the ten choices most people need, **Advanced** has everything.
+- In a chat, the top line says who you talk to and which project it belongs to. Your other chats are beside it.
+- Choices side by side look the same on every page, and pages change more smoothly.
 - On Mac, **Projects** in the sidebar keeps what belongs together in one place: what waits for you, the chats, what was made in them, and notes every chat there should know. Start new work from its page, or add chats you already have. **Put it together** writes one page from everything in the project. See [Projects](docs/features/projects.md).
 - Heron makes projects by itself from your sessions in Claude Code, Codex and other AI tools, once AI sessions may find them. Sessions in the same repository or folder come together, and one click removes a project without touching the sessions. If you allow it, Heron's AI names them, joins what is clearly one project and asks when it is not sure.
-- Philippine banks and e-wallets are connected where your other accounts are: on Mac in Settings › Connectors, in the browser on the Plugins page. The switch for statements from your mail, the passwords of locked files and the files Heron did not add moved there. The accounts stay on the Bills page.
-- On the Mac, buttons, menus, pop-ups and the run list now follow Settings › Appearance › Text size as well. Up to size M they look as before.
+- Philippine banks and e-wallets are connected where your other accounts are: on Mac in Settings › Connectors, in the browser on the Plugins page. The switch for statements from your mail, the passwords of locked files and the files Heron did not add moved there. The accounts stay on the Bills page, called **Money** on the Mac.
+- On the Mac, buttons, menus, pop-ups and the run list now follow Settings › Look › Text size as well. Up to size M they look as before.
 - On iPhone, the largest text sizes no longer push signs out of their buttons. The catch book gives its pages and notes more room, and a question's buttons stay within reach.
-- Crypto on the **Bills** page, on Mac and in the browser. Connect Coins.ph, Binance, Kraken, Coinbase, OKX or Bybit with a key that can't withdraw, or a wallet such as Phantom by its public address. See what you have, get price alerts, and ask how a coin has done. Trade at Coins.ph and Binance with practice money first, then with your yes to each trade, limits for a trade and a day, and a switch that stops everything. Heron also prepares swaps on decentralized exchanges, which you sign in your own wallet. See [Crypto](docs/features/crypto.md).
+- Crypto on **Money** on the Mac and on the **Bills** page in the browser. Connect Coins.ph, Binance, Kraken, Coinbase, OKX or Bybit with a key that can't withdraw, or a wallet such as Phantom by its public address. See what you have, get price alerts, and ask how a coin has done. Trade at Coins.ph and Binance with practice money first, then with your yes to each trade, limits for a trade and a day, and a switch that stops everything. Heron also prepares swaps on decentralized exchanges, which you sign in your own wallet. See [Crypto](docs/features/crypto.md).
 
 ## 0.4.4 — 2027-01-02
 

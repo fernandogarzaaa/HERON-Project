@@ -5,7 +5,7 @@ AI use runs on your own provider account. No credits are included.
 
 ## Start on Mac or iPhone
 
-1. On the Mac choose **Practice** in the sidebar. On a paired iPhone open **Practice** from the lake.
+1. On the Mac open **Office** and choose **Practice room**. On a paired iPhone open **Practice** from the lake.
 2. Choose **Interview**, **Pitch** or **Hard talk**. Give the character something specific to respond
    to, such as the job you want or the decision you want your audience to make.
 3. Choose a partner. Maple is patient. Iris stays calm. Quill wants numbers. Basil is in a hurry.

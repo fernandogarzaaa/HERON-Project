@@ -393,7 +393,7 @@ be awake with Heron open for both:
   internet addresses, times and sizes, can't read or change anything, and keeps nothing. A phone paired with an
   older Heron learns this way the next time it is opened at home. Name another relay with `phone_relay` under
   `[server]`, or set it to `""` to use none. The relay is free and carries only so much a day, in total and for
-  each computer. When that is used up, the phone and Settings › Phone on the Mac say so and when it works again,
+  each computer. When that is used up, the phone and Settings › iPhone on the Mac say so and when it works again,
   which is midnight UTC. On your own network, or with Tailscale, the phone still reaches the Mac.
 - **Tailscale.** Install it on both, sign in with the same account, and open Heron on the phone once at home so
   it learns the new address.
@@ -405,7 +405,7 @@ the connected computer. If the connection drops, the app can retry when it retur
 
 Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound, and so does a step that was put aside for you. A question that stops a reply, and urgent news, still sound. Tap a question to open it. See [When Heron needs you](needs-you.md).
 
-Settings on the phone has a Notifications row. It says when iOS doesn't allow them, with a button to change that, or when they could not be set up. Settings › Phone on the Mac names a phone that gets none.
+Settings on the phone has a Notifications row. It says when iOS doesn't allow them, with a button to change that, or when they could not be set up. Settings › iPhone on the Mac names a phone that gets none.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 

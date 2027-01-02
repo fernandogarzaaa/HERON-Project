@@ -23,7 +23,7 @@ how it looks by describing it ([avatars.md](avatars.md)). With Reduce Motion on,
 On the Mac it stands by the lake in 3D, at the hour it is: hills, trees and still water around it, darker at night.
 The character is lit by the place it stands in, so its edges take the sky and ground of that hour.
 
-What was said is in the conversation "Heard at the desk" in the sidebar.
+What was said is in the conversation "Heard at the desk" among your chats.
 
 A call works best with headphones. Heron takes its own voice out of what the microphone hears, and
 says so on the call when the Mac can't do that. With a Bluetooth headset and other sound playing, it

@@ -4,7 +4,7 @@ Three things you can turn on in the Mac app's Settings. All of them are off unti
 
 ## Write to Heron from any phone
 
-Settings › Phone, under **Telegram**, press **Connect…**:
+Settings › iPhone, under **Telegram**, press **Connect…**:
 
 1. Open BotFather in Telegram and send it `/newbot`. It gives you a token. Paste it into Heron.
 2. Scan the code on your Mac with your phone's camera and press **Start** in Telegram.
@@ -19,7 +19,7 @@ Telegram, not the real service.
 ## Use a model that runs on your Mac
 
 Open [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai) (with its local server on). Heron finds it by
-itself: in Settings › Model, and when you first set Heron up. Choose a model and press **Use**. It costs nothing, and
+itself: in Settings › AI accounts, and when you first set Heron up. Choose a model and press **Use**. It costs nothing, and
 what you write is not sent to an AI company.
 
 - Only models that can use tools are listed, because Heron needs them to do things for you. Ollama's cloud models are

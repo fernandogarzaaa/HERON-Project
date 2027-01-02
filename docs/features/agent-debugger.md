@@ -1,6 +1,6 @@
 # Inspect a run or an eval
 
-Open **Debugger** in the Mac sidebar. On a paired iPhone, open **Settings → Heron on your Mac → Agent debugger**. The Mac keeps the recordings. Choosing another computer on the phone clears the open inspector.
+Open **Settings › Advanced › Debugger** on the Mac, or search for it with ⌘K. On a paired iPhone, open **Settings → Heron on your Mac → Agent debugger**. The Mac keeps the recordings. Choosing another computer on the phone clears the open inspector.
 
 ## Follow a run
 
