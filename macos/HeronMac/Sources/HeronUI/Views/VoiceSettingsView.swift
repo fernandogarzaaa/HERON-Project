@@ -126,6 +126,7 @@ struct VoicePickers: View {
                         }
                     }
                 }
+                .accessibilityLabel("Voice")
                 if let onPreview {
                     Button { onPreview(voice) } label: {
                         Label(isSpeaking ? "Speaking" : "Preview", systemImage: "play.fill")

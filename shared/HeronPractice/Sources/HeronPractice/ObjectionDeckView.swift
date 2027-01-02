@@ -145,7 +145,7 @@ struct ObjectionDeckView: View {
             HStack {
                 Text(status(card)).foregroundStyle(.secondary).font(HeronText.callout)
                 Spacer()
-                HMenu {
+                Menu {
                     if card.status == .mastered {
                         Button("Practice again") { Task { _ = await book.apply(.mark(card.id, .repeatSoon)) } }
                     }
@@ -155,7 +155,7 @@ struct ObjectionDeckView: View {
                     }
                     Button("Delete card…", role: .destructive) { removing = card }
                 } label: {
-                    Label("Card actions", systemImage: "ellipsis.circle")
+                    Label("Card actions", systemImage: "ellipsis.circle").nativeWords()
                 }
                 .accessibilityLabel("Actions for \(card.objection)")
                 .fixedSize()

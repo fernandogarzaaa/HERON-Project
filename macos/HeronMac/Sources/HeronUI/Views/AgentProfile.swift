@@ -235,6 +235,7 @@ private struct AgentAIPickers: View {
             Text("Connect another…").tag(Self.connect)
         }
         .labelsHidden()
+        .accessibilityLabel("AI provider")
     }
 
     @ViewBuilder private var notes: some View {

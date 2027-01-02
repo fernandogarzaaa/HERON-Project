@@ -398,7 +398,7 @@ struct ChatView: View {
 
     /// Who the next message is for. Heron is always one of the choices.
     private var agentChip: some View {
-        HMenu(bare: true) {
+        Menu {
             ForEach(model.agents.agents) { agent in
                 Button { chat.select(agent) } label: {
                     if chat.selectedAgentID == agent.id { Label(agent.name, systemImage: "checkmark") } else { Text(agent.name) }
@@ -419,6 +419,7 @@ struct ChatView: View {
             .padding(.vertical, 4)
             .background(Capsule().fill(theme.accentSoft))
         }
+        .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Talk to \(chat.selectedAgentName)")
         .accessibilityLabel("Agent")

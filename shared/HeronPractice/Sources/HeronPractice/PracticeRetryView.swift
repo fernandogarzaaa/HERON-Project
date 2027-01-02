@@ -9,12 +9,12 @@ struct PracticeRetryPicker: View {
     @State private var selection: PracticeRetry?
 
     var body: some View {
-        HMenu {
+        Menu {
             ForEach(Array(practice.retryChoices.enumerated()), id: \.element.id) { index, choice in
                 Button("\(index + 1). \(choice.prompt.prefix(120))") { selection = choice }
             }
         } label: {
-            Label("Retry one answer", systemImage: "arrow.uturn.backward")
+            Label("Retry one answer", systemImage: "arrow.uturn.backward").nativeWords()
         }
         #if os(macOS)
         .menuStyle(.button)

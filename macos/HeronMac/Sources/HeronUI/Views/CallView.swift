@@ -291,7 +291,7 @@ struct VoiceMenu: View {
     let choose: (AgentVoice) -> Void
 
     var body: some View {
-        HMenu {
+        Menu {
             ForEach(options.engines, id: \.self) { engine in
                 ForEach(options.groups(for: engine)) { group in
                     Menu(group.title.isEmpty ? engine.title : group.title) {
@@ -304,7 +304,7 @@ struct VoiceMenu: View {
                 }
             }
         } label: {
-            Label("Voice", systemImage: "waveform")
+            Label("Voice", systemImage: "waveform").nativeWords()
         }
         .fixedSize()
         .help("Choose the voice, and hear it")

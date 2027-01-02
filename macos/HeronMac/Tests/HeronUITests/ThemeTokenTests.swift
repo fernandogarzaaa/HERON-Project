@@ -265,7 +265,7 @@ final class ThemeTokenTests: XCTestCase {
         }
         let controls: [(String, () -> CGFloat)] = [
             ("button", { width(Button(words: "Prepare the handoff now") {}) }),
-            ("menu", { width(HMenu("Prepare the handoff now") { Button("One") {} }) }),
+            ("menu", { width(Menu(words: "Prepare the handoff now") { Button("One") {} }) }),
             ("pop-up", { width(HPicker("", selection: .constant(1)) { Text("Prepare the handoff now").tag(1) }.labelsHidden()) }),
             ("segments", { width(HeronUI.HSegments("Filter", selection: .constant(1), [1, 2]) { $0 == 1 ? "Waiting for you" : "Everything else" }) }),
         ]

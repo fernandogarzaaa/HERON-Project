@@ -164,7 +164,7 @@ private struct BillCard: View {
                     .buttonStyle(HButtonStyle(bill.events.isEmpty || bill.has("due") || saysCancelled ? .secondary : .primary))
             }
             if !bill.events.isEmpty && !bill.has("due") && !saysCancelled && bill.askedToCancel == nil { say("Keep it", .settled) }
-            HMenu("More") {
+            Menu(words: "More") {
                 if bill.subscription && bill.askedToCancel == nil && !saysCancelled {
                     Button("Already cancelled") { Task { await store.mark(bill, .ended) } }
                 }

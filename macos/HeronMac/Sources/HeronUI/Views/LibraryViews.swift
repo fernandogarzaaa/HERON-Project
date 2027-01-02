@@ -272,13 +272,13 @@ struct LibraryPanel: View {
                 .padding(Spacing.s2)
                 .background(theme.raised, in: RoundedRectangle(cornerRadius: Radius.control))
                 .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.cardBorder))
-                HPicker("Search source", selection: $store.source) {
+                HPicker("Source", selection: $store.source) {
                     ForEach(LibrarySource.allCases, id: \.self) { source in
                         let off = store.status?.sources.first(where: { $0.id == source.rawValue })?.state == .off
                         Text(verbatim: off ? "\(source.label) (off)" : source.label).tag(source)
                     }
                 }
-                .labelsHidden().pickerStyle(.menu).fixedSize()
+                .labelsHidden().pickerStyle(.menu).fixedSize().accessibilityLabel("Search source")
                 if store.results == .searching {
                     Button("Cancel", action: store.clearResults).buttonStyle(HButtonStyle(.secondary))
                 } else {

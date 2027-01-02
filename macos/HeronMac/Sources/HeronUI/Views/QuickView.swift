@@ -152,7 +152,7 @@ struct QuickCard: View {
             ForEach(QuickAction.buttons, id: \.title) { action in
                 Button(action.title) { Task { await quick.ask(action) } }.buttonStyle(HButtonStyle(.secondary))
             }
-            HMenu("Translate") {
+            Menu(words: "Translate") {
                 ForEach(QuickAction.languages(), id: \.self) { language in
                     Button(language) { Task { await quick.ask(.translate(to: language)) } }
                 }
