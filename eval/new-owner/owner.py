@@ -236,7 +236,10 @@ def install(o, image):
     run("xattr", "-r", "-w", "com.apple.quarantine", f"0083;{int(time.time()):x};Safari;", APP, wait=120)
     gate = run("spctl", "-a", "-vv", APP, wait=120)
     signed = "Notarized Developer ID" in gate.stderr
-    o.check(signed, "macOS trusts the app (signed and checked by Apple)", "macOS would refuse to open this download", " ".join(gate.stderr.split())[:200])
+    if o.unsigned and not signed:
+        o.note("not tried", "Whether macOS trusts the download", "this is an unsigned build for a check, not the file people get")
+    else:
+        o.check(signed, "macOS trusts the app (signed and checked by Apple)", "macOS would refuse to open this download", " ".join(gate.stderr.split())[:200])
     if not signed:
         # A build that was never meant for the public. The owner's first start is tried without the mark.
         run("xattr", "-r", "-d", "com.apple.quarantine", APP, wait=120)
@@ -553,12 +556,14 @@ def main():
     parser.add_argument("image")
     parser.add_argument("out", type=pathlib.Path)
     parser.add_argument("--before", help="an older Heron to install and use first, then replace")
+    parser.add_argument("--unsigned", action="store_true", help="the file is an unsigned build, which macOS can't trust")
     parser.add_argument("--only", default="", help="steps to walk, with commas between; setup always runs")
     args = parser.parse_args()
     if os.environ.get("CI") != "true" or sys.platform != "darwin" or DATA.exists() or APP.exists():
         sys.exit("This takes over Heron's place on the Mac. It runs only on a throwaway Mac (CI=true) without Heron.")
     args.out.mkdir(parents=True, exist_ok=True)
     o = Owner(args.out.resolve())
+    o.unsigned = args.unsigned
     only = set(args.only.split(",")) - {""}
     walk, broken = [s for s in WALK if not only or s.__name__ in only or s in (first_open, first_run, first_job, crashes)], False
 

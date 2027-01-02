@@ -11,6 +11,9 @@ on:
       before:
         description: "An older release to install and use first, then update (optional)"
         default: ""
+      ref:
+        description: "A commit to build and try in place of a release (unsigned, 40 minutes more)"
+        default: ""
       only:
         description: "Only these steps, with commas between (optional)"
         default: ""
@@ -27,6 +30,7 @@ env:
   TAG: ${{ inputs.tag || 'v0.4.2' }}
   BEFORE: ${{ inputs.before }}
   ONLY: ${{ inputs.only }}
+  REF: ${{ inputs.ref }}
 jobs:
   download:
     runs-on: ubuntu-latest
@@ -34,7 +38,11 @@ jobs:
     permissions:
       # A draft release can only be read with this.
       contents: write
+    outputs:
+      ref: ${{ steps.what.outputs.ref }}
     steps:
+      - id: what
+        run: echo "ref=$REF" >> "$GITHUB_OUTPUT"
       - name: Get the files an owner would get
         run: |
           mkdir files
@@ -49,8 +57,30 @@ jobs:
           path: files
           retention-days: 1
           compression-level: 0
-  try:
+  build:
     needs: download
+    if: needs.download.outputs.ref != ''
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.download.outputs.ref }}
+      - name: Select Xcode 26.3
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "new-owner"
+      - run: bash packaging/macos/build-app.sh --unsigned
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: dist/Heron-macos-universal.dmg
+          retention-days: 3
+          compression-level: 0
+  try:
+    needs: [download, build]
+    if: ${{ !cancelled() && needs.download.result == 'success' && needs.build.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -59,6 +89,11 @@ jobs:
         with:
           name: files
           path: files
+      - uses: actions/download-artifact@v4
+        if: needs.build.result == 'success'
+        with:
+          name: built
+          path: built
       - name: What this Mac is
         run: sw_vers; csrutil status; system_profiler SPAudioDataType SPDisplaysDataType | head -40; command -v node || true
       - name: The stand-in AI
@@ -70,6 +105,7 @@ jobs:
       - name: Use Heron as a new owner
         run: |
           args=(files/new.dmg out --only "$ONLY")
+          if [ -d built ]; then args=(built/Heron-macos-universal.dmg out --only "$ONLY" --unsigned); fi
           if [ -n "$BEFORE" ]; then args+=(--before files/before.dmg); fi
           python3 -u eval/new-owner/owner.py "${args[@]}"
       - name: The report
