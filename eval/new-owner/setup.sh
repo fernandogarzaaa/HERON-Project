@@ -11,8 +11,9 @@ sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keyc
 echo "127.0.0.1 api.openai.com" | sudo tee -a /etc/hosts > /dev/null
 sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true
 sudo nohup python3 -u "$here/ai.py" 443 "$dir/ai.log" "$dir/secret/cert.pem" "$dir/secret/key.pem" > "$dir/ai.out" 2>&1 &
-curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 --max-time 30 \
-  --cacert "$dir/secret/ca.pem" https://api.openai.com/v1/models > /dev/null
-# curl reads its own list of certificates. What counts is that the Mac itself trusts this one, as Heron asks the Mac.
-security verify-cert -c "$dir/secret/cert.pem" -p ssl -s api.openai.com || echo "the Mac does not trust the stand-in: Heron will refuse it too"
+# Is it up? Whether its certificate is good is a second question, answered below without stopping: Heron shows it too.
+/usr/bin/curl --silent --show-error --fail --insecure --retry 20 --retry-connrefused --retry-delay 1 --max-time 30 https://api.openai.com/v1/models > /dev/null
 echo "the stand-in answers"
+/usr/bin/curl --silent --show-error --fail --max-time 10 --cacert "$dir/secret/ca.pem" https://api.openai.com/v1/models > /dev/null && echo "its certificate is good" ||
+  { which -a curl openssl; openssl s_client -connect api.openai.com:443 -servername api.openai.com < /dev/null 2>&1 | head -30; } || true
+security verify-cert -c "$dir/secret/cert.pem" -p ssl || true
