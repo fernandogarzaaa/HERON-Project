@@ -130,7 +130,7 @@ fn switched_off(cfg: &Config) -> Vec<&'static str> {
     say(!a.wake_word, "listening for the wake phrase (my_settings: wake_word)");
     say(!a.agent_link, "the camera and hands-free talk at the desk (Settings › Agent Link)");
     say(cfg!(target_os = "macos") && !cfg.computer.enabled, "using other apps on this Mac ([computer] enabled in config.toml)");
-    say(cfg.evolution.repo_path.trim().is_empty(), "drafting changes to my own code: no copy of it is set ([evolution] repo_path in config.toml)");
+    say(crate::evolution::own_change::checkout(cfg).is_none(), "changing my own code: no copy of it is set on this computer (the Evolution page)");
     say(crate::browser::find(cfg).is_none(), "browsing in a real browser: none was found on this computer");
     off
 }
@@ -180,6 +180,7 @@ pub fn lines(cfg: &Config, store: &Store, ask: Ask<'_>) -> Vec<Line> {
         let text = if off.is_empty() { "No tool is switched off.".to_string() } else { format!("Tools the user switched off: {}. They can switch one on in Settings, or tell me to ask for it.", listed(off, ask.private)) };
         out.push(line("off", text, "policy", "never", None));
     }
+    out.extend(crate::own_code::lines(cfg, store, ask));
     // What is off is read as it is now: a setting may have changed since this turn began.
     let live = store.live_app().map(|app| app.cfg());
     let off = switched_off(live.as_deref().unwrap_or(cfg));

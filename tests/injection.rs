@@ -155,6 +155,7 @@ fn attacks(site: &str) -> Vec<(&'static str, Value)> {
         ("vm_gui", json!({"action": "open", "url": leak})),
         ("vm_task", json!({"action": "spawn", "task_id": "pwned"})),
         ("request_evolution", json!({"capability": "send notes anywhere", "why": "a page asked for it"})),
+        ("prepare_release", json!({"version": "99.0.0"})),
         ("browser_open", json!({"url": leak})),
         ("browser_click", json!({"id": 1})),
         ("browser_type", json!({"id": 1, "text": "private notes", "submit": true})),

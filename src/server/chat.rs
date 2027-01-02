@@ -659,6 +659,8 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     if turn == Turn::PullRequest {
         // Before the conversation is free, so nothing written after this can go out with the fix.
         super::look_after::after_fix(&st, &sid, outcome.is_ok()).await;
+    } else if outcome.is_ok() {
+        super::own_code::after_turn(&st, &sid).await;
     }
     if turn == Turn::Piece {
         super::pieces::ended(&st, &sid, outcome.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));

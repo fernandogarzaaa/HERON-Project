@@ -187,6 +187,8 @@ public final class AppModel {
     public let runs: RunsStore
     /// Self-evolution: sensed limitations, owner-accepted upgrades, and the Memory & Evolution studio.
     public let evolution: EvolutionStore
+    /// Heron's own code, and the changes it is making to itself.
+    public let ownCode: OwnCodeStore
     /// Agent-run traces, OTel export, and stored evals. These routes stay on this Mac.
     public let debugger: DebuggerStore
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
@@ -348,6 +350,7 @@ public final class AppModel {
         plugins = PluginsStore(client: client, open: { urlOpener.openWithoutRecording($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
+        ownCode = OwnCodeStore { try await client.evolution($0) }
         debugger = DebuggerStore { try await client.debugger($0) }
         organism = OrganismStore()
         quick = QuickStore(client: client, preferences: self.preferences, source: quickSource)
@@ -1246,7 +1249,9 @@ public final class AppModel {
         case .shown: await show.load()
         case .jobs: await jobs.load()
         case .runs: await runs.load()
-        case .evolution: await evolution.load()
+        case .evolution:
+            await ownCode.load()
+            await evolution.load()
         case .debugger: await debugger.load()
         case .practice:
             if !practice.isActive { await practice.load() }

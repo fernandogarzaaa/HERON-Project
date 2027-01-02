@@ -561,7 +561,7 @@ impl Policy {
             || tool == "update_persona"
             || tool == "propose_team_bot"
             || crate::mcp::is_financial_order_tool(tool)
-            || ((tool == crate::own_settings::TOOL || tool == "request_evolution") && effect == Effect::Privileged)
+            || ([crate::own_settings::TOOL, "request_evolution", crate::own_code::release::TOOL].contains(&tool) && effect == Effect::Privileged)
             || crate::login_broker::TOOLS.contains(&tool)
             || (effect == Effect::SensitiveWrite && (tool == "computer_act" || tool.starts_with("browser_")));
         if asks {
@@ -857,8 +857,8 @@ impl Policy {
         {
             return Verdict::Ask;
         }
-        // The same goes for building and running a change to Heron's own code.
-        if tool == "request_evolution" && effect == Effect::Privileged {
+        // The same goes for building and running a change to Heron's own code, and for preparing a release.
+        if (tool == "request_evolution" || tool == crate::own_code::release::TOOL) && effect == Effect::Privileged {
             return Verdict::Ask;
         }
         // 6b. Operating another app. A permit names the apps and the goal; it is not an allow

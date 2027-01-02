@@ -102,6 +102,8 @@ mod tests {
     fn a_sensed_gap_is_drafted_beside_the_turn_and_never_starts_the_tests() {
         let (dir, mut cfg) = checkout();
         let store = Store::in_memory().unwrap();
+        assert!(!drafts_alone(&cfg), "off until the owner switches it on");
+        cfg.evolution.auto_draft = true;
         cfg.evolution.verify = "execute".into();
         assert!(!drafts_alone(&cfg));
         sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", false);
@@ -137,7 +139,8 @@ mod tests {
 
     #[test]
     fn a_tainted_gap_is_not_drafted() {
-        let (_dir, cfg) = checkout();
+        let (_dir, mut cfg) = checkout();
+        cfg.evolution.auto_draft = true;
         let store = Store::in_memory().unwrap();
         sense(&store, &cfg, SignalKind::MissingCapability, "tools", "cannot export ics", true);
         let candidates = crate::evolution::engine::list(&store).unwrap();

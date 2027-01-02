@@ -2,6 +2,8 @@
 
 Heron can keep a long job going, look over waiting memories while the computer is idle, and propose skills from things that keep failing or that you corrected. Nothing in those passes confirms a memory, writes a skill, or changes what Heron may do. You decide at the computer.
 
+Changes to Heron's own code are on a page of their own: [Heron changes its own code](own-code.md). On the Mac, the Evolution page starts with them, then shows what waits for your answer. The rest of this page is under **Details** there.
+
 ## Long jobs
 
 A persistent run is started with `POST /api/organism/runs` and advanced with `POST /api/organism/runs/{id}/tick`, or driven until it waits or finishes with `POST /api/organism/runs/{id}/drive`. The same permission gate as the rest of Heron applies: a plan cannot approve itself. A step output that was only supplied in the plan is not treated as a verified result and is never stored as a verified memory, including across a handoff. Starting or advancing a run is done at the computer, not from a web page or a phone. While the core owns background work, active runs are ticked at a tool boundary.

@@ -51,6 +51,7 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod own_code;
 mod self_evolution;
 mod files;
 mod library;
@@ -292,6 +293,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(debug::routes())
         .merge(organism::routes())
         .merge(evolution::routes())
+        .merge(own_code::routes())
         .merge(self_evolution::routes())
         .merge(inherit::routes())
         .route("/self", get(persona_api::get_self))
