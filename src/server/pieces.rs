@@ -66,7 +66,14 @@ pub(super) async fn look(st: &Arc<ServerState>) {
     if crate::risk_notice::blocks(&st.app.store) {
         return;
     }
-    for p in all.iter().filter(|p| p.stage == Stage::Waiting) {
+    // The next try needs a fresh copy first. It starts at the next look.
+    let (again, waiting): (Vec<&Piece>, Vec<&Piece>) = all.iter().filter(|p| p.stage == Stage::Waiting).partition(|p| p.tries.as_ref().is_some_and(|t| t.again));
+    for p in again {
+        if !copies::busy(st, &p.session_id) {
+            try_again(st, &p.session_id).await;
+        }
+    }
+    for p in waiting {
         if working >= pieces::AT_ONCE {
             break;
         }
@@ -86,10 +93,29 @@ pub(super) async fn look(st: &Arc<ServerState>) {
     }
     for (parent, pieces) in by_parent {
         if pieces.iter().all(Piece::ended) && pieces.iter().any(|p| !p.reported) && st.app.store.session_exists(&parent) {
+            clear_failed(st, &pieces).await;
             if let Err(e) = report(st, &parent, pieces.into_iter().filter(|p| !p.reported).collect()).await {
                 eprintln!("the end of split work could not be reported: {e:#}");
             }
         }
+    }
+}
+
+/// git can take seconds on a large project.
+async fn try_again(st: &Arc<ServerState>, sid: &str) {
+    let (store, cfg, id) = (st.app.store.clone(), st.app.cfg(), sid.to_string());
+    let made = tokio::task::spawn_blocking(move || pieces::tries::start_over(&store, &cfg, &id)).await.map_err(anyhow::Error::from).and_then(|made| made);
+    if let Err(e) = made {
+        if let Err(e) = pieces::tries::give_up(&st.app.store, sid, &format!("{e:#}")) {
+            eprintln!("a try that could not start was not recorded: {e:#}");
+        }
+    }
+}
+
+async fn clear_failed(st: &Arc<ServerState>, ended: &[Piece]) {
+    let (st, ended) = (st.clone(), ended.iter().filter(|p| !p.reported && p.tries.is_some()).cloned().collect::<Vec<_>>());
+    if !ended.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || ended.iter().for_each(|p| pieces::tries::clear_failed(&st.app.store, p, |id| copies::busy(&st, id)))).await;
     }
 }
 
@@ -125,6 +151,12 @@ pub(super) fn ended(st: &ServerState, sid: &str, outcome: std::result::Result<()
             return;
         }
         match outcome {
+            Ok(()) if !parked && pieces::tries::wants_another(&st.app.store, p) => {
+                p.stage = Stage::Waiting;
+                if let Some(tries) = p.tries.as_mut() {
+                    tries.again = true;
+                }
+            }
             Ok(()) => p.stage = Stage::Done,
             Err(e) => {
                 p.stage = Stage::Stopped;
@@ -174,6 +206,8 @@ async fn report(st: &Arc<ServerState>, parent: &str, ended: Vec<Piece>) -> Resul
         (done, 0) => format!("{done} finished. Look at the changes under Copies."),
         (done, stopped) => format!("{done} finished and {stopped} stopped. The conversation says why."),
     };
+    let failing = ended.iter().filter(|p| p.stage == Stage::Done && p.tries.is_some() && !pieces::tries::passed(store, p)).count();
+    let note = if failing > 0 { format!("{note} {failing} did not pass your check.") } else { note };
     let note = if held { format!("{note} Ask there how it went: Heron may not use your model on its own.") } else { note };
     let _ = store.add_inbox(&title, &note);
     st.app.notify(&st.app.cfg(), &title, &note, crate::brief::NoticeKind::Other, crate::alerts::priority_of(&title));

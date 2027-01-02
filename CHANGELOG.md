@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Hard work can have several tries. When you split up a job, a piece can start again in a fresh copy of the project while the check you set fails, up to four times. Once one passes, the copies of the failed tries are thrown away. See [Copies of a project](docs/features/project-copies.md).
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
