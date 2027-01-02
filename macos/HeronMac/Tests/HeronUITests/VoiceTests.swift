@@ -144,6 +144,17 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(capture.started)
     }
 
+    func testAShutLidIsNamedInsteadOfListeningToSilence() async {
+        let capture = FakeTalkCapture()
+        capture.startFailure = .lidShut
+        let voice = VoiceStore(capture: capture)
+        await voice.toggle()
+        XCTAssertFalse(voice.microphoneIsOn)
+        XCTAssertEqual(voice.block, .lidShut)
+        XCTAssertEqual(voice.block?.message, VoiceSessionError.lidShut.message)
+        XCTAssertNotNil(voice.block?.settingsURL)
+    }
+
     /// Starts `press` and waits until it is asking macOS for the microphone, where `capture` holds it.
     private func startOpening(_ capture: FakeTalkCapture, _ press: @escaping @MainActor () async -> Void) async -> Task<Void, Never> {
         let asked = capture.waiting

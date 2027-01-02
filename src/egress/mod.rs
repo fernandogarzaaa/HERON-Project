@@ -169,7 +169,7 @@ pub fn blocked_note(decisions: &[Decision]) -> Option<String> {
         let Some(why) = &d.refusal else { continue };
         let target = plain(&d.target);
         let line = match why {
-            Refusal::NotListed => format!("[network] blocked {target}: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Sandbox."),
+            Refusal::NotListed => format!("[network] blocked {target}: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Permissions, under Sandbox."),
             Refusal::NotPublic => format!("[network] blocked {target}: it resolves to a private or local address, which the sandbox never reaches."),
             Refusal::NotResolved => format!("[network] blocked {target}: its address could not be looked up. This computer may be offline."),
             Refusal::NameMismatch(name) => {
@@ -294,7 +294,7 @@ mod tests {
         let note = blocked_note(&decisions).unwrap();
         assert_eq!(
             note,
-            "[network] blocked evil.com:443: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Sandbox.\n\
+            "[network] blocked evil.com:443: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Permissions, under Sandbox.\n\
              [network] blocked localhost:443: it resolves to a private or local address, which the sandbox never reaches.\n\
              [network] blocked github.com:443: the TLS connection named a different server (evil.com).\n\
              [network] blocked github.com:443: the TLS connection named a different server (none).\n\

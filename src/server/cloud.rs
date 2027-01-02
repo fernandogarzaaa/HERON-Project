@@ -12,7 +12,7 @@ use tokio::sync::{oneshot, watch};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
-    Begin { provider: String, client_id: String, consent: bool },
+    Begin { provider: String, client_id: String, #[serde(default)] client_secret: String, consent: bool },
     Status { session: String },
     Search { session: String, revision: u64, query: String },
     More { session: String, revision: u64, cursor: String },
@@ -54,7 +54,7 @@ fn current<'a>(slot: &'a mut Option<Session>, id: &str) -> Result<&'a mut Sessio
     slot.as_mut().filter(|s| auth::constant_time_eq(&s.id, id)).ok_or(Failure::Expired)
 }
 
-fn start(st: &Arc<ServerState>, headers: &HeaderMap, provider: &str, client_id: &str, consent: bool) -> Result<Value, Failure> {
+fn start(st: &Arc<ServerState>, headers: &HeaderMap, provider: &str, client_id: &str, client_secret: &str, consent: bool) -> Result<Value, Failure> {
     if !consent {
         return Err(Failure::Consent);
     }
@@ -62,7 +62,7 @@ fn start(st: &Arc<ServerState>, headers: &HeaderMap, provider: &str, client_id: 
     let port = headers.get(header::HOST).and_then(|s| s.to_str().ok())
         .and_then(|s| s.rsplit_once(':')).and_then(|(_, p)| p.parse::<u16>().ok())
         .filter(|port| *port > 0).ok_or(Failure::Registration)?;
-    let (state, pending, url) = cloud::begin(&st.app.cfg(), provider, client_id, port)?;
+    let (state, pending, url) = cloud::begin(&st.app.cfg(), provider, client_id, client_secret, port)?;
     let id = new_token();
     let (deadline, mut expiry) = watch::channel(Instant::now() + Duration::from_secs(600));
     *slot(st) = Some(Session {
@@ -206,7 +206,7 @@ pub(super) async fn handle(
         return ApiError::new(StatusCode::BAD_REQUEST, "Invalid cloud file request.").into_response();
     };
     let result = match command {
-        Command::Begin { provider, client_id, consent } => start(&st, &headers, &provider, &client_id, consent),
+        Command::Begin { provider, client_id, client_secret, consent } => start(&st, &headers, &provider, &client_id, &client_secret, consent),
         Command::Status { session } => status(&st, &session),
         Command::Search { session, revision, query } => read(&st, &session, revision, Read::Search(query)).await,
         Command::More { session, revision, cursor } => read(&st, &session, revision, Read::More(cursor)).await,

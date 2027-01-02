@@ -50,6 +50,7 @@ private final class TrialRig: LivePracticeAudio {
     let pipe: TrialPipe
     var permission = true
     var permissionRequests = 0
+    var lidIsShut = false
     var lockDuringClaim = false
     var available = true
     var claimed = false
@@ -82,6 +83,7 @@ private final class TrialRig: LivePracticeAudio {
 
     func requestPermission() async throws {
         permissionRequests += 1
+        if lidIsShut { throw LiveAudioError.lidShut }
         guard permission else { throw LiveAudioError.microphone }
     }
 
@@ -130,6 +132,18 @@ final class LiveRehearsalTests: XCTestCase {
         XCTAssertEqual(rig.opened, 0)
         XCTAssertEqual(rig.released, 1)
         XCTAssertTrue(trial.message.contains("permission"))
+    }
+
+    func testAShutLidIsSaidBeforeAnythingIsPaidFor() async {
+        let rig = TrialRig()
+        rig.lidIsShut = true
+        let trial = rig.rehearsal()
+        trial.consent = true
+        trial.begin()
+        await waitUntil { trial.phase == .ended }
+        let (requests, _) = await rig.pipe.history()
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertTrue(trial.message.contains("lid is closed"), trial.message)
     }
 
     func testLockDuringVoiceClaimReleasesItBeforeRequestingPermission() async {
@@ -291,6 +305,11 @@ final class LiveRehearsalTests: XCTestCase {
         XCTAssertFalse(exclusive([10, 20], otherPID: nil))
         XCTAssertFalse(exclusive([10, 20], otherInput: nil))
         XCTAssertFalse(exclusive(nil))
+        func meter(_ bundleID: String?) -> Bool {
+            CoreAudioProcessList.microphoneIsExclusive(to: 1, objects: { [20] }, input: { _ in 1 }, pid: { _ in 2 }, bundleID: { _ in bundleID })
+        }
+        XCTAssertTrue(meter("com.apple.MediaRemoteUIService"), "it reads what plays, not the microphone")
+        XCTAssertFalse(meter("com.example.recorder"))
     }
 
     func testAnAppThatQuitsDuringTheCheckIsNotTakenForTheMicrophone() {

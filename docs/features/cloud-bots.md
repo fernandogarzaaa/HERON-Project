@@ -41,7 +41,8 @@ sudo runuser -u heron -- env HOME=/var/lib/heron bash -c 'cd && curl -fsSL https
 sudo ./Heron-linux-x64/server/setup.sh signin
 ```
 
-Scheduled jobs on a subscription wait until you allow them in Settings, as on the Mac.
+Scheduled jobs on a subscription wait until you allow them in Settings, as on the Mac. Heron tells you when one
+first has to wait.
 
 ## Your iPhone
 

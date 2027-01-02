@@ -1,5 +1,6 @@
 //! Optional Google and Microsoft 365 OAuth 2.0 connections, up to five accounts per provider.
-//! Public desktop clients use authorization-code + PKCE; no client secret is accepted.
+//! Public desktop clients use authorization-code + PKCE. Google also wants its desktop app's client
+//! secret. The client comes from the build or is the owner's own app (`own_client.rs`).
 //! All API permissions are read-only. Each account is one vault-only record (`oauth_<p>_<id>`),
 //! listed in the provider's registry (`oauth_<p>_accounts`). Tokens are never in config.toml,
 //! API responses, audit logs, or the model prompt.
@@ -414,7 +415,18 @@ pub struct Pending {
     pub issued_at: Instant,
     /// For Sign in again: the account the sign-in must renew.
     pub requested: Option<String>,
+    /// File search only: its Google app's client secret, held no longer than the sign-in.
+    client_secret: Option<Hidden>,
 }
+
+/// A secret that never prints.
+struct Hidden(String);
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(hidden)")
+    }
+}
+
 impl Pending {
     pub fn expired(&self) -> bool {
         self.issued_at.elapsed() > Duration::from_secs(600)
@@ -477,24 +489,24 @@ pub fn begin(provider: Provider, client_id: &str, redirect_uri: &str, login_hint
             q.append_pair("login_hint", hint);
         }
     }
-    Ok((state, Pending {provider, client_id: client_id.to_string(), redirect_uri: redirect_uri.to_string(), verifier, issued_at: Instant::now(), requested: None}, url))
+    Ok((state, Pending {provider, client_id: client_id.to_string(), redirect_uri: redirect_uri.to_string(), verifier, issued_at: Instant::now(), requested: None, client_secret: None}, url))
 }
 
 /// Google's desktop-app client secret, bundled at compile time like the client ID. Google documents it as
 /// not confidential for installed apps ("the client cannot keep the client_secret confidential") and its
-/// token endpoint can still ask for it with PKCE, so it is sent when the build has one. Never user-entered.
+/// token endpoint asks for it even with PKCE, so it is sent when the build has one.
 fn bundled_google_secret() -> Option<&'static str> {
     option_env!("HERON_GOOGLE_OAUTH_CLIENT_SECRET").filter(|s| !s.is_empty())
 }
 
-/// The secret goes only to Google's token endpoint, and only with the bundled client ID it belongs to:
-/// a user's own client ID has its own secret (or none), so the bundled one is never sent with it.
-fn token_secret(provider: Provider, client_id: &str, bundled_id: Option<&str>, secret: Option<&'static str>) -> Option<&'static str> {
+/// The secret goes only to Google's token endpoint, and only with the client ID it belongs to:
+/// the bundled one is never sent with an owner's own client ID, nor the owner's with the bundled one.
+fn token_secret<'a>(provider: Provider, client_id: &str, bundled_id: Option<&str>, secret: Option<&'a str>) -> Option<&'a str> {
     (provider == Provider::Google && bundled_id == Some(client_id)).then_some(secret).flatten()
 }
 
 /// Form fields for the token endpoint, plus `client_secret` when `token_secret` says so.
-fn token_fields<'a>(provider: Provider, fields: &[(&'a str, &'a str)], bundled_id: Option<&str>, secret: Option<&'static str>) -> Vec<(&'a str, &'a str)> {
+fn token_fields<'a>(provider: Provider, fields: &[(&'a str, &'a str)], bundled_id: Option<&str>, secret: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
     let mut out = fields.to_vec();
     let client_id = fields.iter().find(|(k, _)| *k == "client_id").map(|(_, v)| *v).unwrap_or_default();
     if let Some(secret) = token_secret(provider, client_id, bundled_id, secret) {
@@ -503,8 +515,13 @@ fn token_fields<'a>(provider: Provider, fields: &[(&'a str, &'a str)], bundled_i
     out
 }
 
-/// The token endpoint refused a request. It holds only the HTTP status and the JSON `error` value,
-/// never any other text from the reply.
+/// What `TokenError::error` holds when Google says the client secret is missing. Google's own code for
+/// that is only `invalid_request`.
+const SECRET_MISSING: &str = "client_secret_missing";
+const CLIENT_REFUSED: &str = "invalid_client";
+
+/// The token endpoint refused a request. It holds only the HTTP status and a short code (the JSON
+/// `error` value, or `SECRET_MISSING`), never any other text from the reply.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TokenError {
     pub status: u16,
@@ -512,7 +529,12 @@ pub struct TokenError {
 }
 impl std::fmt::Display for TokenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OAuth token exchange was rejected by the provider (HTTP {}). Check the app registration, redirect URI and account permissions.", self.status)
+        match self.error.as_deref() {
+            Some(SECRET_MISSING) => write!(f, "Google needs the client secret of the Google app Heron signs in with, and Heron doesn't have it. Add the client ID and secret in Settings › Connections › Set up Google sign-in. (HTTP {})", self.status),
+            Some(CLIENT_REFUSED) => write!(f, "The provider didn't accept the client ID or client secret of the app Heron signs in with. Check it in Settings › Connections. (HTTP {})", self.status),
+            Some(code) => write!(f, "The provider rejected the sign-in (HTTP {}). Reason given: {code}.", self.status),
+            None => write!(f, "The provider rejected the sign-in (HTTP {}). Check the app registration, redirect URI and account permissions.", self.status),
+        }
     }
 }
 impl std::error::Error for TokenError {}
@@ -676,11 +698,20 @@ impl FakeProvider {
     }
 }
 
-async fn redeem(provider: Provider, http: &ProviderHttp, fields: &[(&str, &str)]) -> Result<Value> {
-    let fields = token_fields(provider, fields, option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID"), bundled_google_secret());
-    let (status, data) = http.post_form(provider.token_url(), &fields).await?;
+async fn redeem(cfg: &Config, provider: Provider, http: &ProviderHttp, fields: &[(&str, &str)]) -> Result<Value> {
+    let own = own_client::read(cfg, provider)?;
+    let sent = match &own {
+        Some(own) if fields.contains(&("client_id", own.client_id.as_str())) => token_fields(provider, fields, Some(&own.client_id), Some(&own.client_secret)),
+        _ => token_fields(provider, fields, option_env!("HERON_GOOGLE_OAUTH_CLIENT_ID"), bundled_google_secret()),
+    };
+    let (status, data) = http.post_form(provider.token_url(), &sent).await?;
     if !(200..300).contains(&status) {
-        // Only a short machine code is kept from the reply, never any description text.
+        // Only a short machine code is kept from the reply, never any description text. The one
+        // description Heron recognises is Google's fixed sentence for a missing client secret.
+        if provider == Provider::Google && data["error"] == "invalid_request"
+            && data["error_description"].as_str().is_some_and(|d| d.trim_end_matches('.') == "client_secret is missing") {
+            return Err(TokenError { status, error: Some(SECRET_MISSING.into()) }.into());
+        }
         let error = data.get("error").and_then(Value::as_str)
             .filter(|e| e.len() <= 64 && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
             .map(str::to_string);
@@ -696,7 +727,7 @@ async fn redeem(provider: Provider, http: &ProviderHttp, fields: &[(&str, &str)]
 /// variant's own text is ever shown, never an error's source chain.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SignInError {
-    TokenRejected(u16),
+    TokenRejected(TokenError),
     GoogleScopesMissing,
     GoogleConsentIncomplete,
     NoOfflineAccess,
@@ -717,7 +748,7 @@ pub enum SignInError {
 impl SignInError {
     pub fn message(&self) -> String {
         match self {
-            Self::TokenRejected(status) => TokenError { status: *status, error: None }.to_string(),
+            Self::TokenRejected(rejected) => rejected.to_string(),
             Self::GoogleScopesMissing => "Google did not report granted OAuth scopes. Reconnect and grant both Gmail and Calendar read access.".into(),
             Self::GoogleConsentIncomplete => "Google account consent was incomplete. Grant both Gmail and Calendar read-only access, then reconnect.".into(),
             Self::NoOfflineAccess => "No offline access was granted. Remove the existing app consent and connect again.".into(),
@@ -817,11 +848,11 @@ pub async fn finish_with(cfg: &Config, http: &ProviderHttp, pending: Pending, co
     if pending.expired() || code.len() > 4096 || code.is_empty() {
         return Err(SignInError::ExpiredCode);
     }
-    let token = redeem(pending.provider, http, &[
+    let token = redeem(cfg, pending.provider, http, &[
         ("client_id", &pending.client_id), ("code", code), ("code_verifier", &pending.verifier),
         ("redirect_uri", &pending.redirect_uri), ("grant_type", "authorization_code"),
     ]).await.map_err(|e| match e.downcast_ref::<TokenError>() {
-        Some(rejected) => SignInError::TokenRejected(rejected.status),
+        Some(rejected) => SignInError::TokenRejected(rejected.clone()),
         None => {
             eprintln!("HERON OAuth: the {} token exchange failed: {e:#}", pending.provider.name());
             SignInError::Other
@@ -996,13 +1027,17 @@ async fn access_token_with_generation(app: &App, http: &ProviderHttp, account: &
         bail!("This {} account is signed out. Sign in again so Heron can keep reading it.", provider.label());
     };
     let (client_id, refresh, epoch) = (record.client_id.unwrap_or_default(), record.refresh_token.unwrap_or_default(), record.epoch);
-    let reply = redeem(provider, http, &[
+    let reply = redeem(cfg, provider, http, &[
         ("client_id", &client_id), ("refresh_token", &refresh), ("grant_type", "refresh_token"),
     ]).await;
     let token = match reply {
         Ok(token) => token,
         Err(e) => {
-            let expired = e.downcast_ref::<TokenError>().is_some_and(|t| t.status == 400 && t.error.as_deref() == Some("invalid_grant"));
+            let refused = e.downcast_ref::<TokenError>().filter(|t| t.status == 400).and_then(|t| t.error.as_deref());
+            // A token belongs to the Google app that issued it. When the owner has set up another
+            // app since, only a new sign-in helps.
+            let replaced = refused == Some(SECRET_MISSING) && own_client::read(cfg, provider)?.is_some();
+            let expired = refused == Some("invalid_grant") || replaced;
             if !expired {
                 return Err(e);
             }
@@ -1207,6 +1242,7 @@ fn string(v: &Value, key: &str) -> String {
 }
 pub(crate) const GMAIL_MESSAGES: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 pub(crate) const GOOGLE_EVENTS: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+pub(crate) mod own_client;
 pub(crate) mod mail_sync;
 mod calendar;
 

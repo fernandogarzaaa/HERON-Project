@@ -325,7 +325,7 @@ impl Agent {
 
         // The program is itself a call: a never or ask rule naming `run_program` holds before any of
         // its calls run. The calls inside meet their own rules as usual.
-        let narrowing = crate::agents::narrowing_for_session(&self.store, &ctx.session_id);
+        let narrowing = self.narrowing(&ctx.session_id);
         let tainted = ctx.tainted.load(Ordering::SeqCst);
         let refused = |decision: &str, reason: &str, shown: &str| {
             audit(decision, &code_preview, reason);
@@ -588,6 +588,9 @@ mod tests {
             model_pin: None,
             takes_messages: false,
             seat: None,
+            handed_to: vec![],
+            handed: None,
+            settings: None,
         };
         Rig { agent, llm, counted, outside, _ws: ws }
     }

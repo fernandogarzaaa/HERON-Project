@@ -308,7 +308,7 @@ async fn place_job(args: &Value, ctx: &ToolCtx) -> Result<String> {
         bail!("Say 'place', 'when' and 'job'.");
     };
     let outside = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
-    let agent = crate::agents::session_agent(&ctx.store, &ctx.session_id);
+    let agent = ctx.doer();
     ask(ctx, json!({"what": "place_job", "place": place, "when": when, "title": job, "agent": agent, "outside": outside})).await
 }
 

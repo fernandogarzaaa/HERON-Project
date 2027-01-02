@@ -6,6 +6,8 @@ final class CloudFilesWireTests: XCTestCase {
         let requests: [(CloudFilesRequest, [String: Any])] = [
             (.begin(provider: .microsoft, clientID: "desktop", consent: true),
              ["action": "begin", "provider": "microsoft", "client_id": "desktop", "consent": true]),
+            (.begin(provider: .google, clientID: "desktop", clientSecret: "made-up", consent: true),
+             ["action": "begin", "provider": "google", "client_id": "desktop", "client_secret": "made-up", "consent": true]),
             (.status(session: "session-id"), ["action": "status", "session": "session-id"]),
             (.search(session: "session-id", revision: 1, query: "draft"),
              ["action": "search", "session": "session-id", "revision": 1, "query": "draft"]),

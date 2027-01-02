@@ -45,7 +45,7 @@ final class ChatRetryTests: XCTestCase {
         await chat.retry(under: try failed(chat))
         XCTAssertEqual(client.sentMessages, ["Plan Monday", "Plan Monday"])
         XCTAssertEqual(client.lastAttachments.map(\.name), ["monday.txt"])
-        XCTAssertEqual(client.lastSentAgent(), NamedAgent.defaultID, "it goes to the agent that failed, not the one picked since")
+        XCTAssertNil(client.lastSentAgent(), "it stays with the conversation's agent, not the one picked since")
         XCTAssertEqual(chat.composer, "New ideas")
         XCTAssertEqual(chat.attachments.map(\.name), ["ideas.txt"])
         XCTAssertEqual(chat.currentSessionID, session)
