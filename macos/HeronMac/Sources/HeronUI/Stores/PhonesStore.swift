@@ -2,7 +2,7 @@ import Foundation
 import HeronCore
 import Observation
 
-/// Settings › Phone: the paired phones, and the code a new one scans.
+/// Settings › iPhone: the paired phones, and the code a new one scans.
 @MainActor
 @Observable
 public final class PhonesStore {
@@ -29,7 +29,7 @@ public final class PhonesStore {
         } catch { if !calledOff(error) { self.error = describe(error) } }
     }
 
-    /// Keep the list up to date while Settings › Phone is open: a phone's new key waits only minutes.
+    /// Keep the list up to date while Settings › iPhone is open: a phone's new key waits only minutes.
     public func watch(every pause: Duration = .seconds(2)) async {
         await load()
         while !Task.isCancelled {

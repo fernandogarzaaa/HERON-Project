@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronInspector
 import AppKit
 import HeronCore
@@ -71,8 +72,8 @@ struct DebuggerView: View {
                 DebuggerRunHeader(run: run)
                 ModelBillView(run: run)
                 HStack {
-                    Button("Regression cases…") { caseRun = run }
-                    Button("Prepare handoff…") { handoffRun = run }
+                    Button(words: "Regression cases…") { caseRun = run }
+                    Button(words: "Prepare handoff…") { handoffRun = run }
                 }
                 .sheet(item: $caseRun) { selected in
                     RegressionCaseSheet(store: store, runID: selected.id)
@@ -82,13 +83,7 @@ struct DebuggerView: View {
                 }
                 DebuggerExportBar(store: store)
                 DebuggerComparisonView(store: store)
-                Picker("Inspector", selection: Bindable(store).inspectorPane) {
-                    ForEach(DebuggerInspectorPane.allCases) { pane in
-                        Text(pane.title).tag(pane)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 360)
+                HSegments("Inspector", selection: Bindable(store).inspectorPane, DebuggerInspectorPane.allCases, showsTitle: true, name: \.title)
                 switch store.inspectorPane {
                 case .steps: DebuggerStepsTimeline(store: store)
                 case .spans: DebuggerSpanWaterfall(store: store)
@@ -112,7 +107,7 @@ struct DebuggerView: View {
         }
         HSplit(leading: { evalList }, trailing: {
             VStack(alignment: .leading, spacing: Spacing.s4) {
-                Button("Compare models…") { comparingModels = true }
+                Button(words: "Compare models…") { comparingModels = true }
                     .sheet(isPresented: $comparingModels) { ModelTrialSheet(client: model.client) }
                 DebuggerCalibrationView(store: store)
                 evalInspector
@@ -163,13 +158,7 @@ struct DebuggerToolbar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack(spacing: Spacing.s2) {
-                Picker("Section", selection: $store.tab) {
-                    ForEach(DebuggerTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
+                HSegments("Section", selection: $store.tab, DebuggerTab.allCases, showsTitle: true, name: \.title)
                 Spacer()
                 Button("Refresh") { Task { await store.refresh() } }
                     .buttonStyle(HButtonStyle(.secondary))
@@ -178,13 +167,13 @@ struct DebuggerToolbar: View {
                 TextField(store.tab == .runs ? "Search runs" : "Search evals", text: $store.search)
                     .textFieldStyle(.roundedBorder)
                 if store.tab == .runs {
-                    Picker("Status", selection: $store.statusFilter) {
+                    HPicker("Status", selection: $store.statusFilter) {
                         Text("All statuses").tag("")
                         ForEach(store.runStatuses, id: \.self) { status in
                             Text(status).tag(status)
                         }
                     }
-                    .frame(maxWidth: 180)
+                    .frame(maxWidth: HeronText.room(200))
                 }
             }
             Text("Runs are saved on this Mac. Paired phones can inspect them. Automatic export requires a configured collector.")
@@ -309,7 +298,7 @@ struct DebuggerExportBar: View {
     }
 
     private func exportMenu(_ title: String, _ kind: DebuggerExportKind) -> some View {
-        Menu(title) {
+        HMenu(title) {
             Button("Copy JSON") { startExport(kind, save: false) }
             Button("Save JSON…") { startExport(kind, save: true) }
         }
@@ -591,7 +580,7 @@ struct DebuggerEvalInspector: View {
     private var diffControls: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Diff against baseline").font(HeronFont.subLabel).foregroundStyle(theme.ink)
-            Picker("Baseline", selection: $store.baselineEvalId) {
+            HPicker("Baseline", selection: $store.baselineEvalId) {
                 Text("Choose a baseline").tag("")
                 ForEach(store.evals.filter { $0.id != eval.id }) { other in
                     Text(verbatim: other.comparisonLabel(in: store.evals))

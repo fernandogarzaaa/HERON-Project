@@ -47,6 +47,14 @@ pub fn methods(provider: &str) -> Vec<&'static Method> {
     METHODS.iter().filter(|m| m.provider == provider).collect()
 }
 
+/// The providers whose sign-in Settings and the first-run guide may start.
+pub const IN_SETTINGS: &[&str] = &["claude-cli", "codex-cli"];
+
+/// What a sign-in started from Settings is filed under. No account has a colon in its id.
+pub fn settings_id(provider: &str) -> String {
+    format!("provider:{provider}")
+}
+
 const TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_OUTPUT: usize = 64 * 1024;
 
@@ -131,11 +139,11 @@ struct Plan {
     method: &'static Method,
 }
 
-fn plan(cfg: &Config, account: &Account, method_id: &str) -> Result<Plan, StartError> {
-    let all = methods(&account.provider);
+/// `on` holds the settings that `provider` runs with: its binary and its login folder.
+fn plan(on: &Config, provider: &str, method_id: &str) -> Result<Plan, StartError> {
+    let all = methods(provider);
     let method = all.iter().find(|m| m.id == method_id).or_else(|| all.first().filter(|_| method_id.is_empty())).copied().ok_or(StartError::NoMethod)?;
-    let spec = spec_for(&account.provider).ok_or(StartError::NoMethod)?;
-    let on = crate::accounts::config_for(cfg, account, None);
+    let spec = spec_for(provider).ok_or(StartError::NoMethod)?;
     let program = crate::cli_llm::resolve_binary(spec.binary, &on.llm.cli_command).ok_or_else(|| StartError::NotInstalled(format!("{} is not installed. {}", spec.display_name, crate::install::install_text(&spec))))?;
     let mut env: Vec<(String, String)> = CHILD_ENV_ALLOWED.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect();
     if let Some(var) = spec.config_dir_env {
@@ -152,13 +160,26 @@ impl Logins {
     /// Start signing `account` in. The command runs outside the CLI's sandbox: it has to open the
     /// browser, listen for the page's answer on this computer, and save the login.
     pub fn start(&self, cfg: Arc<Config>, account: Account, method_id: &str) -> Result<(), StartError> {
-        let plan = plan(&cfg, &account, method_id)?;
+        let plan = plan(&crate::accounts::config_for(&cfg, &account, None), &account.provider, method_id)?;
         crate::accounts::ensure_login_dir(&cfg, &account).map_err(|e| StartError::Spawn(e.to_string()))?;
         self.run(plan, account.id.clone(), async move {
-            match crate::accounts::probe(&cfg, &account).await.and_then(|s| s.logged_in) {
-                Some(false) => Err("The sign-in ended, but the CLI still says it is signed out. Try again.".to_string()),
-                _ => Ok(()),
-            }
+            verdict(crate::accounts::probe(&cfg, &account).await.and_then(|s| s.logged_in))
+        })
+    }
+
+    /// Start the sign-in of a provider as it stands in Settings, where no account is needed.
+    /// The caller has checked that nobody is signed in there.
+    pub fn start_in_settings(&self, cfg: Arc<Config>, provider: &str) -> Result<(), StartError> {
+        let spec = spec_for(provider).filter(|_| IN_SETTINGS.contains(&provider)).ok_or(StartError::NoMethod)?;
+        let mut on = (*cfg).clone();
+        // The binary and the login folder in Settings are those of the provider chosen there, as in `probe_status`.
+        if on.llm.provider.trim() != provider {
+            on.llm.cli_command = String::new();
+            on.llm.cli_config_dir = String::new();
+        }
+        on.llm.cli_config_dir = on.llm.cli_config_dir.trim().to_string();
+        self.run(plan(&on, provider, "")?, settings_id(provider), async move {
+            verdict(crate::cli_llm::probe_status(&cfg, &spec).await.logged_in)
         })
     }
 
@@ -285,6 +306,14 @@ impl Logins {
     pub fn cancel(&self, account: &str) -> bool {
         let mut guard = self.job.lock().unwrap();
         guard.as_mut().filter(|j| j.status.account == account).and_then(|j| j.stop.take()).is_some_and(|stop| stop.send(()).is_ok())
+    }
+}
+
+/// The command ended well, but the CLI has the last word on whether it is signed in.
+fn verdict(logged_in: Option<bool>) -> Result<(), String> {
+    match logged_in {
+        Some(false) => Err("The sign-in ended, but the CLI still says it is signed out. Try again.".into()),
+        _ => Ok(()),
     }
 }
 

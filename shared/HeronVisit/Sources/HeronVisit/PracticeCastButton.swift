@@ -16,7 +16,7 @@ public struct PracticeCastButton: View {
 
     public var body: some View {
         Button { showing = true } label: {
-            Label("Meet the cast", systemImage: "person.3")
+            Label("Meet the cast", systemImage: "person.3").nativeWords()
         }
         .accessibilityIdentifier("practice.cast")
         .sheet(isPresented: $showing) {
@@ -66,7 +66,7 @@ struct CastGallery: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(words: "Done") { dismiss() }
                 }
             }
         }
@@ -136,7 +136,7 @@ private struct CastScreen: View {
     }
 
     private var expression: some View {
-        Picker("Expression", selection: $motion) {
+        HPicker("Expression", selection: $motion) {
             ForEach(CastMotion.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
         .labelsHidden()

@@ -2,7 +2,7 @@ import Foundation
 import HeronCore
 import Observation
 
-/// Settings › Phone: Heron's bot in Telegram, from the token to the phone that is paired with it.
+/// Settings › iPhone: Heron's bot in Telegram, from the token to the phone that is paired with it.
 @MainActor
 @Observable
 public final class TelegramStore {

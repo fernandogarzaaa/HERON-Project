@@ -15,6 +15,9 @@ final class TeamsTests: XCTestCase {
         XCTAssertEqual(copied["copy"], .bool(true))
         XCTAssertEqual(copied["folder"], .string("/work/site"))
         XCTAssertEqual(TeamRequest.signInCode("work", "abc").wire.path, "/accounts/work/login/code")
+        XCTAssertEqual(TeamRequest.providerSignIn("claude-cli").wire.path, "/providers/claude-cli/login")
+        XCTAssertEqual(TeamRequest.providerSignInCode("claude-cli", "abc").wire.path, "/providers/claude-cli/login/code")
+        XCTAssertEqual(TeamRequest.cancelProviderSignIn("codex-cli").wire.method, "DELETE")
         XCTAssertEqual(TeamRequest.removeAccount("a/b").wire.path, "/accounts/a%2Fb")
         let keyless = TeamRequest.addAccount(ModelAccountDraft(name: "Work", provider: "claude-cli", model: "")).wire.body
         guard case .object(let fields)? = keyless else { return XCTFail("a draft is an object") }

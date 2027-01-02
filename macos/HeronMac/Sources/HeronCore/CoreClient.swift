@@ -44,7 +44,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         if case .executions(let project) = request, let project { query = [URLQueryItem(name: "project_id", value: String(project))] }
         else if case .taskExecutions(let task) = request { query = [URLQueryItem(name: "task_id", value: String(task))] }
         else { query = [] }
-        return try await send(wire.method, wire.path, query: query, body: body)
+        return try await send(wire.method, wire.path, query: query, body: body, timeout: request.timeout)
     }
 
     public func teams(_ request: TeamRequest) async throws -> Data {
@@ -103,6 +103,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     }
 
     public func bills(_ request: BillRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body)
+    }
+
+    public func crypto(_ request: CryptoRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
         return try await send(wire.method, wire.path, body: body)

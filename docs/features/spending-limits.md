@@ -1,7 +1,7 @@
 # Spending limits
 
 Models you reach with an API key are paid for by use. On the Usage page, and in
-Settings › Usage in the Mac app, you see about what they cost and can limit it:
+Settings › Usage and limits in the Mac app, you see about what they cost and can limit it:
 
 - **Everything, per day** and **per month**: all of Heron together.
 - **Each bot, per month**: Heron itself, each named agent, and each model account

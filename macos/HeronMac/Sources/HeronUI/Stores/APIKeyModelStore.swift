@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import HeronCore
 
-/// The API-key providers Settings › Model offers. Both speak the OpenAI chat-completions API the core's HTTP
+/// The API-key providers Settings › AI accounts offers. Both speak the OpenAI chat-completions API the core's HTTP
 /// client uses: OpenAI natively, Anthropic through its OpenAI-compatible endpoint.
 public enum APIKeyProvider: String, CaseIterable, Identifiable, Sendable {
     case openAI = "openai"
@@ -82,7 +82,7 @@ public enum APIKeyStatus: Equatable, Sendable {
     }
 }
 
-/// Settings › Model › API key: pick OpenAI or Anthropic, save a key (write-only), name a model, and use it.
+/// Settings › AI accounts › API key: pick OpenAI or Anthropic, save a key (write-only), name a model, and use it.
 ///
 /// The key goes to the core in `POST /api/settings` and is kept there, in its secret store (the Keychain on a Mac).
 /// This store only holds what is being typed, and clears it once it is sent: never UserDefaults, a file, or a log.

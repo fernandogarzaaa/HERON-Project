@@ -117,8 +117,8 @@ fn private(call: &Call, workspace: &std::path::Path) -> Option<(String, String)>
     }
     let (key, name) = match call.tool {
         "recall" | "recall_unconfirmed" | "task_list" => ("memories", "your memories and tasks"),
-        "session_search" | "recent_activity" => ("conversations", "your other conversations and recent work"),
-        "search_knowledge" | "read_my_file" | "upcoming_events" | "read_meeting" | "list_bills" | "look_at_statements" | "list_follow_ups" => ("sources", "your mail, calendar, calls, bills and documents"),
+        "session_search" | "recent_activity" | "read_project" => ("conversations", "your other conversations and recent work"),
+        "search_knowledge" | "read_my_file" | "upcoming_events" | "read_meeting" | "list_bills" | "look_at_statements" | "list_follow_ups" | "crypto_accounts" => ("sources", "your mail, calendar, calls, bills, crypto accounts and documents"),
         "list_artifacts" | "read_artifact" => ("artifacts", "the documents and pages your bots made"),
         crate::reach::LOOK => ("phone", "your iPhone's calendar, reminders, contacts and location"),
         _ => return None,

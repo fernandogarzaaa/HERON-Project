@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Heron's own code and what it is changing about itself, then what waits for the owner. Everything
@@ -85,14 +86,17 @@ struct EvolutionView: View {
     }
 
     private var studioControls: some View {
-        section("Desktop controls") {
+        section("Look for improvements now") {
             VStack(alignment: .leading, spacing: Spacing.s3) {
-                Text("Review waiting memories and proposed skills on this Mac.")
+                Text("Heron does both by itself when it has nothing else to do. Everything it finds waits here for your yes.")
                     .font(HeronFont.sub).foregroundStyle(theme.ink3)
                 HStack(spacing: Spacing.s2) {
-                    controlButton("Idle pass", busy: "idle-pass") { await store.runIdlePass() }
-                    controlButton("Consolidate", busy: "consolidate") { await store.runConsolidate() }
-                    controlButton("Distill", busy: "distill") { await store.runDistill() }
+                    controlButton("Do both", busy: "idle-pass") { await store.runIdlePass() }
+                        .help("Reads new AI sessions if you allowed that, then tidies memories and suggests skills.")
+                    controlButton("Tidy memories", busy: "consolidate") { await store.runConsolidate() }
+                        .help("Finds memories that say the same thing or disagree, and asks which wording to keep.")
+                    controlButton("Suggest skills", busy: "distill") { await store.runDistill() }
+                        .help("Turns something that went wrong more than once into a skill you can accept.")
                     Spacer()
                     Button("Refresh") { Task { await store.refresh() } }
                         .buttonStyle(HButtonStyle(.secondary))
@@ -134,13 +138,7 @@ struct EvolutionView: View {
 
     private var timeline: some View {
         section("Memory & Evolution timeline") {
-            Picker("Filter", selection: Bindable(store).timelineFilter) {
-                ForEach(TimelineStudioFilter.allCases) { filter in
-                    Text(filter.title).tag(filter)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 320)
+            HSegments("Filter", selection: Bindable(store).timelineFilter, TimelineStudioFilter.allCases, showsTitle: true, name: \.title)
             if let error = store.loadErrors[.timeline] { unavailable(.timeline, error) }
             if let error = store.loadErrors[.memoryTimeline] { unavailable(.memoryTimeline, error) }
             if store.filteredTimeline.isEmpty && store.loadErrors[.timeline] == nil && store.loadErrors[.memoryTimeline] == nil {
@@ -149,9 +147,9 @@ struct EvolutionView: View {
             ForEach(store.filteredTimeline) { item in
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     HStack {
-                        Text(item.title.isEmpty ? item.kind : item.title).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
+                        Text(item.title.isEmpty ? label(item.kind) : PlainLine.markdown(item.title)).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: Spacing.s2)
-                        Text(Fmt.relative(Date(timeIntervalSince1970: TimeInterval(item.at)))).font(HeronFont.sub).foregroundStyle(theme.ink3)
+                        Text(Fmt.relative(Date(timeIntervalSince1970: TimeInterval(item.at)))).font(HeronFont.sub).foregroundStyle(theme.ink3).lineLimit(1).fixedSize()
                     }
                     Text("\(label(item.kind)) · \(item.status)").font(HeronFont.sub).foregroundStyle(theme.ink3)
                     if item.tainted { badge("Outside content", color: theme.outside, soft: theme.outsideSoft) }

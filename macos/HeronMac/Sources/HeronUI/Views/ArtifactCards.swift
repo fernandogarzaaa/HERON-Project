@@ -140,32 +140,3 @@ struct TaskArtifacts: View {
         }
     }
 }
-
-/// The sidebar's pinned artifacts. One view, so it can sit anywhere in a list.
-struct PinnedArtifacts: View {
-    let model: AppModel
-    @Environment(\.heronTheme) private var theme
-
-    var body: some View {
-        if !model.artifacts.pinned.isEmpty {
-            Section {
-                ForEach(model.artifacts.pinned) { a in
-                    let isOpen = model.selection == .artifacts && model.artifacts.opened?.artifact.id == a.id
-                    Button { Task { await model.openArtifact(a.id) } } label: {
-                        HStack(spacing: Spacing.s2) {
-                            Image(systemName: a.kind.symbol).foregroundStyle(theme.ink3).frame(width: 20)
-                            Text(a.title).lineLimit(1).foregroundStyle(isOpen ? theme.ink : theme.ink2)
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu { Button("Unpin") { Task { await model.artifacts.setPinned(a.id, false) } } }
-                    .accessibilityLabel("\(a.kind.title): \(a.title)")
-                }
-            } header: { SectionLabel(Self.title) }
-        }
-    }
-
-    static let title = "Pinned artifacts"
-}

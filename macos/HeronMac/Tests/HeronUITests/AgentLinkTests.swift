@@ -117,7 +117,7 @@ final class AgentLinkTests: XCTestCase {
         XCTAssertTrue(chat.conversations.allSatisfy { $0.origin == "user" })
         XCTAssertTrue(chat.conversations.contains { $0.id == "s-mine" }, "the owner's own conversations stay where they were")
         XCTAssertTrue(chat.conversations.allSatisfy { !chat.heardAtDesk.map(\.id).contains($0.id) })
-        XCTAssertEqual(SidebarView.heardAtDeskTitle, "Heard at the desk")
+        XCTAssertEqual(ChatHistory.heardAtDeskTitle, "Heard at the desk")
         // A core that does not say who started a conversation is an older one: it was typed.
         let old = try CoreWire.sessions(Data(#"[{"id":"a","title":"t","updatedAt":1795003200,"messages":2}]"#.utf8))
         XCTAssertEqual(old.first?.origin, "user")

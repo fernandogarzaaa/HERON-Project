@@ -26,8 +26,8 @@ const STATUS: &str = "money:found_status";
 const EVERY: i64 = 60 * 60;
 /// Mails in one pass, and files in one press of the button.
 const ROOM: usize = 12;
-const TOO_LARGE: &str = "This file is too large to fetch. Add it here yourself.";
-const UNCHECKED: &str = "Heron could not check who sent this mail, so it opened nothing. If it is from your bank, add the file here yourself.";
+const TOO_LARGE: &str = "This file is too large to fetch. Add it under Statements yourself.";
+const UNCHECKED: &str = "Heron could not check who sent this mail, so it opened nothing. If it is from your bank, add the file under Statements yourself.";
 static ONE: Mutex<()> = Mutex::new(());
 
 /// Where each one's mail comes from. An address below one of these counts as well.
@@ -243,8 +243,8 @@ impl App {
         let (title, body) = match (pass.added, pass.locked) {
             (0, 0) => return,
             (added, 0) => ("Statements added", format!("Heron added {} from your mail.", files(added))),
-            (0, locked) => ("A statement needs its password", format!("Heron found {} in your mail. Type the password on the Bills page.", files(locked))),
-            (added, locked) => ("A statement needs its password", format!("Heron added {} from your mail. {} more: type the password on the Bills page.", files(added), files(locked))),
+            (0, locked) => ("A statement needs its password", format!("Heron found {} in your mail. Open “Philippine banks and e-wallets” to type the password.", files(locked))),
+            (added, locked) => ("A statement needs its password", format!("Heron added {} from your mail. {} more: open “Philippine banks and e-wallets” to type the password.", files(added), files(locked))),
         };
         self.notify(&self.cfg(), title, &body, crate::brief::NoticeKind::Other, crate::alerts::Priority::Normal);
     }

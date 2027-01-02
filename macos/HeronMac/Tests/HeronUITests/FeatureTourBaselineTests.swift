@@ -10,11 +10,9 @@ final class FeatureTourBaselineTests: XCTestCase {
     }
 
     func testSidebarGuideCoversSessionsPracticeAndRunReview() {
-        for item in [Destination.sessions, .practice, .debugger] {
-            let text = WayAroundView.about(item, agentName: "Juno")
-            XCTAssertFalse(text?.isEmpty ?? true, item.title)
+        for page in [Destination.sessions, .practice, .debugger] {
+            XCTAssertTrue(WayAroundView.about(page.place).contains(page.title), page.title)
         }
-        XCTAssertTrue(WayAroundView.about(.practice, agentName: "Juno")?.contains("Juno") == true)
     }
 
     func testLookingAtSettingsDuringSetupDoesNotFinishOrResetTheGuide() async throws {

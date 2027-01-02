@@ -3,30 +3,6 @@ import AppKit
 import HeronCore
 import HeronText
 
-/// The standard Settings scene: the settings tabs, 780 pt wide.
-public struct SettingsView: View {
-    @Bindable var model: AppModel
-
-    public init(model: AppModel) { self.model = model }
-
-    public var body: some View {
-        HeronThemed(preferences: model.preferences) {
-            TabView(selection: $model.settingsTab) {
-                ForEach(SettingsTab.allCases) { tab in
-                    SettingsTabContent(model: model, tab: tab)
-                        .tabItem { Label(tab.title, systemImage: tab.symbol) }
-                        .tag(tab)
-                }
-            }
-            .frame(width: min(HeronText.room(780), 960), height: 600)
-            .task { await model.settings.load(); await model.persona.load() }
-        }
-        .environment(\.heronURLOpener, model.urlOpener)
-        .modifier(AsksBeforeOpeningLinks(opener: model.urlOpener))
-        .environment(\.agentFaces, model.looks.shown)
-    }
-}
-
 /// One settings tab inside the page's one scroll container (heron-v1.md item 41b).
 struct SettingsTabContent: View {
     @Bindable var model: AppModel
@@ -57,12 +33,14 @@ struct SettingsTabContent: View {
                 case .usage: UsageTab(model: model)
                 case .voice: VoiceTab(model: model)
                 case .agentLink: AgentLinkTab(model: model)
+                case .headsUps: HeadsUpsTab(model: model)
                 case .virtualMachine: VMSectionView(workspace: model.state?.workspace ?? "")
                 }
             }
             .padding(Spacing.s6)
         }
-        .background(theme.surface)
+        .background(theme.window)
+        .buttonStyle(HButtonStyle(.secondary))
     }
 }
 
@@ -144,8 +122,12 @@ private struct GeneralTab: View {
                 Toggle("Keep working while I'm away", isOn: Binding(get: { model.keepWorking.isOn }, set: { on in Task { await model.keepWorking.set(on) } }))
                 Text("Your agents, bot teams and schedules go on after you close the window. The Mac stays awake while it is plugged in, and the screen can turn off.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                Text("It can't work while the Mac sleeps: with a MacBook's lid closed (unless it is plugged in and uses an external display), or on battery. Teams pause then and go on when the Mac wakes. After a restart they go on once you sign in. Quitting Heron stops agents and teams. Schedules can go on: see Startup below.")
+                DisclosureGroup("When it pauses") {
+                    Text("It can't work while the Mac sleeps: with a MacBook's lid closed (unless it is plugged in and uses an external display), or on battery. Teams pause then and go on when the Mac wakes. After a restart they go on once you sign in. Quitting Heron stops agents and teams. Schedules can go on: see Startup below.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, Spacing.s1)
+                }
+                .font(HeronFont.callout)
                 if model.keepWorking.isOn { awayNotes }
                 if let error = model.keepWorking.error {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
@@ -163,13 +145,7 @@ private struct GeneralTab: View {
                     .help(model.keepWorking.isOn ? "Shown while “Keep working while I'm away” is on." : "")
                 Text("The menu bar item keeps Heron, and its schedules, running when you close the window.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
-            HeadsUpsSettings(store: model.headsUps)
             QuickSettings(quick: model.quick)
-            group("While you were away") {
-                Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
-                Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Today instead.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2)
-            }
             group("Conversation memory") {
                 let settings = model.settings
                 if let current = settings.automaticMemory {
@@ -190,7 +166,7 @@ private struct GeneralTab: View {
                 }
             }
             group("Conversations") {
-                Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
+                HPicker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
                                                                      set: { days in Task { await model.settings.chooseConversationExpiry(days: days) } })) {
                     ForEach(SettingsStore.expiryChoices, id: \.days) { Text($0.label).tag($0.days) }
                     if !SettingsStore.expiryChoices.contains(where: { $0.days == model.settings.conversationExpiryDays }) {
@@ -276,7 +252,7 @@ private struct GeneralTab: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schedules, and teams after a restart, wait for you when they use a subscription login.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                Button("Allow in Model…") { model.openSettings(.model) }.buttonStyle(HButtonStyle(.link))
+                Button("Allow in AI accounts…") { model.openSettings(.model) }.buttonStyle(HButtonStyle(.link))
             }
         }
     }
@@ -292,7 +268,25 @@ private struct GeneralTab: View {
     }
 
     private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) { SectionLabel(title); content() }
+        SettingsCard(title, content: content)
+    }
+}
+
+/// What Heron says without being asked, and when it keeps quiet.
+private struct HeadsUpsTab: View {
+    let model: AppModel
+    @Environment(\.heronTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s5) {
+            HeadsUpsSettings(store: model.headsUps)
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("While you were away")
+                Toggle("Open the recap when I come back", isOn: Bindable(model.preferences).opensRecap)
+                Text("After half an hour away, Heron shows what ended and what waits for you. Switched off, it is a line on Home instead.")
+                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -359,15 +353,11 @@ private struct AppearanceTab: View {
             if model.preferences.avatarStyle == .figure { HeronLookSection(model: model) }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Light or dark")
-                Picker("Light or dark", selection: Bindable(model.preferences).appearance) {
-                    ForEach(AppearanceChoice.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                HSegments("Light or dark", selection: Bindable(model.preferences).appearance, AppearanceChoice.allCases, name: \.title)
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Text size")
-                Picker("Text size", selection: Bindable(model.preferences).textSize) {
-                    ForEach(TextSizeChoice.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                HSegments("Text size", selection: Bindable(model.preferences).textSize, TextSizeChoice.allCases, name: \.title)
                 Text("Changes the words on every page. Menus and some buttons keep the size macOS gives them. ⌘+ and ⌘− do it too.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
@@ -390,24 +380,28 @@ private struct ModelTab: View {
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }
-                    HStack(alignment: .top, spacing: Spacing.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: Spacing.s2) {
-                                Text(p.displayName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-                                switch p.rowState {
-                                case .signedIn: HTag("Signed in", tone: .ok, symbol: "checkmark")
-                                case .signedOut: HTag("Signed out", tone: .danger)
-                                case .untested: HTag("Untested version", tone: .waiting, symbol: "hand.raised")
-                                case .notInstalled: EmptyView()
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        HStack(alignment: .top, spacing: Spacing.s3) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: Spacing.s2) {
+                                    Text(p.displayName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                                    switch p.rowState {
+                                    case .signedIn: HTag("Signed in", tone: .ok, symbol: "checkmark")
+                                    case .signedOut: HTag("Signed out", tone: .danger)
+                                    case .untested: HTag("Untested version", tone: .waiting, symbol: "hand.raised")
+                                    case .notInstalled: EmptyView()
+                                    }
+                                    if p.isActive { HTag("In use", tone: .accent) }
                                 }
-                                if p.isActive { HTag("In use", tone: .accent) }
+                                Text(rowLine(p)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                             }
-                            Text(rowLine(p)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            if p.rowState == .notInstalled { installControls(p, store: store) }
+                            else if p.rowState == .signedOut && p.signsInHere { ProviderSignInButton(provider: p, store: store.signIn) }
+                            else if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
+                            else if p.isSelectable && !p.isActive { Button("Use") { Task { await store.select(provider: p) } }.buttonStyle(HButtonStyle(.secondary)) }
                         }
-                        Spacer()
-                        if p.rowState == .notInstalled { installControls(p, store: store) }
-                        else if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
-                        else if p.isSelectable && !p.isActive { Button("Use") { Task { await store.select(provider: p) } }.buttonStyle(HButtonStyle(.secondary)) }
+                        ProviderSignInSteps(provider: p, store: store.signIn)
                     }
                     .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     .accessibilityElement(children: .contain)
@@ -436,7 +430,7 @@ private struct ModelTab: View {
             Task { await store.installer.appBecameActive() }
         }
         .sheet(isPresented: Binding(get: { store.installer.phase != .idle }, set: { if !$0 { store.installer.close() } })) {
-            InstallSheetView(store: store.installer)
+            InstallSheetView(store: store.installer, signIn: store.signIn)
         }
     }
 
@@ -527,7 +521,7 @@ private struct PermissionsTab: View {
                     if store.sandboxOn && store.unrestricted {
                         Text("Off for commands in conversations you type here, because unrestricted mode is on. Everything else still runs in it.")
                     } else if store.sandboxOn {
-                        Text("On (macOS sandbox). Commands and CLI models can read \(store.settings?.workspace ?? "~/Work") and the folders you allow below. Everything else asks first, and secrets are always refused.")
+                        Text("On (macOS sandbox). Commands and CLI models can read \(store.settings?.workspace ?? "~/Work") and the folders you allow below. Everything else asks first. Commands can never open files that hold passwords or keys, and Heron asks before it reads one itself.")
                     } else {
                         Text("Off. The macOS sandbox didn't start, so Heron won't run shell commands or CLI models. Chat with an API-key model still works.")
                     }
@@ -540,10 +534,8 @@ private struct PermissionsTab: View {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Permission mode")
                 // None is selected in unrestricted mode, so that choosing any of them ends it.
-                Picker("Permission mode", selection: Binding<PermissionMode?>(get: { store.unrestricted ? nil : store.mode },
-                                                                              set: { m in if let m { Task { await store.setMode(m); await model.refreshState() } } })) {
-                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                HSegments("Permission mode", selection: Binding<PermissionMode?>(get: { store.unrestricted ? nil : store.mode },
+                                                                              set: { m in if let m { Task { await store.setMode(m); await model.refreshState() } } }), PermissionMode.allCases.map(Optional.some)) { $0?.title ?? "" }
                 Text(store.unrestricted ? UnrestrictedCopy.underneath(store.mode.title) : store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             UnrestrictedSection(model: model)
@@ -600,9 +592,11 @@ private struct ConnectionsTab: View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
             AppConnections(model: model)
             ConnectionsPanel(store: store)
+            StatementsConnector(model: model)
+            CryptoConnectorSection(store: model.crypto).frame(maxWidth: .infinity, alignment: .leading).heronCard()
             LibrarySection(model: model)
-            OffersSettings(model: model)
-            WatchSettingsView(watch: model.watch)
+            OffersSettings(model: model).frame(maxWidth: .infinity, alignment: .leading).heronCard()
+            WatchSettingsView(watch: model.watch).frame(maxWidth: .infinity, alignment: .leading).heronCard()
             AwarenessPanel(model: model)
         }
     }
@@ -694,10 +688,7 @@ private struct SavedLoginsSection: View {
                 }
                 TextField("https://github.com", text: $store.draftSite).textFieldStyle(.roundedBorder)
                 HStack(spacing: Spacing.s2) {
-                    Picker("Kept in", selection: $store.draftUsesOnePassword) {
-                        Text("Keychain").tag(false)
-                        Text("1Password").tag(true)
-                    }.pickerStyle(.segmented).fixedSize()
+                    HSegments("Kept in", selection: $store.draftUsesOnePassword, [false, true], showsTitle: true) { $0 ? "1Password" : "Keychain" }.fixedSize()
                     TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
                     TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
                 }

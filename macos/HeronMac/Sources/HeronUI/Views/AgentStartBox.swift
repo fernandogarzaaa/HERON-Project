@@ -61,7 +61,7 @@ struct AgentStartBox: View {
     }
 
     private var whoMenu: some View {
-        Menu {
+        HMenu {
             choice(.auto, "\(model.agentName) picks who", about: "One agent, or a team for bigger work")
             choice(.team, "Choose the team yourself", about: "Who is on it, who does what, and where they work")
             choice(.ask, "Ask several AIs", about: "They answer, argue, and show where they differ")
@@ -159,7 +159,7 @@ private struct TeamChoices: View {
 
     private func rolePicker(_ role: TeamRole, plan: TeamPlan, roles: TeamRoles, showsReason: Bool) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
-            Picker(role.title, selection: Binding(get: { roles[role] }, set: { store.roles?[role] = $0 })) {
+            HPicker(role.title, selection: Binding(get: { roles[role] }, set: { store.roles?[role] = $0 })) {
                 ForEach(Array(plan.members.enumerated()), id: \.offset) { index, bot in Text(bot.name).tag(index) }
             }
             .frame(width: HeronText.room(220))

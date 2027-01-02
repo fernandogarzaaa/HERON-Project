@@ -151,9 +151,8 @@ final class JobsStoreTests: XCTestCase {
         XCTAssertEqual(JobsStore.stepNote(ShownStep(text: "", how: .you, asks: true)), "you do this")
     }
 
-    func test_thePageIsInTheSidebarWithoutAShortcut() {
-        XCTAssertTrue(Destination.behindTheScenes.contains(.jobs))
+    func test_thePageIsBesideTheAgents() {
+        XCTAssertTrue(Place.agents.segments.contains(.jobs))
         XCTAssertEqual(Destination.jobs.title, "Jobs")
-        XCTAssertNil(Destination.jobs.shortcutDigit)
     }
 }

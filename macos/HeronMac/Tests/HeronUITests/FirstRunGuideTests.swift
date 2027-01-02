@@ -478,7 +478,7 @@ final class FirstRunGuideTests: XCTestCase {
         model.showsWayAround = false
         await model.finishFirstRun()
         XCTAssertFalse(model.showsWayAround, "once is enough; the Help menu has it")
-        XCTAssertTrue(Destination.everyday.allSatisfy { WayAroundView.about($0) != nil }, "every everyday page is explained")
+        XCTAssertTrue(Place.allCases.allSatisfy { place in place.pages.dropFirst().allSatisfy { WayAroundView.about(place).contains($0.title) } }, "every page is named with its place")
     }
 
     func testAskingOnTodayOpensANewConversationWithTheWords() async throws {

@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import SceneKit
 
 struct CreatorPreview: View {
@@ -41,7 +42,7 @@ struct CreatorPreview: View {
                     .accessibilityHidden(true)
             }
             if failed == target {
-                Button("Retry 3D preview") { failed = nil; retry += 1 }.buttonStyle(.borderedProminent)
+                Button(words: "Retry 3D preview") { failed = nil; retry += 1 }.buttonStyle(.borderedProminent)
             } else if stage?.look != target {
                 ProgressView("Preparing preview").foregroundStyle(dark ? Color.white : Color.black)
             }

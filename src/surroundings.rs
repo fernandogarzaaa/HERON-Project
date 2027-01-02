@@ -36,7 +36,7 @@ fn model_name(model: &str) -> String {
 /// one in the settings when a conversation is pinned to another.
 fn model_words(cfg: &Config, model: Option<&str>) -> String {
     if crate::llm::is_demo(cfg) {
-        return "the built-in demo, which is no real model. A model is chosen in Settings › Model".into();
+        return "the built-in demo, which is no real model. A model is chosen in Settings › AI accounts".into();
     }
     let provider = cfg.llm.provider.trim();
     let company = crate::accounts::company(provider, &cfg.llm.base_url);

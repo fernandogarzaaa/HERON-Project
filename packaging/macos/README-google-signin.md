@@ -2,7 +2,7 @@
 
 This guide is for the person who owns this copy of Heron. It explains the few steps that happen outside Heron, on Google's and Microsoft's own websites. You don't need to write any code.
 
-Heron can connect up to five Google accounts at once, such as a personal Gmail and a work Gmail. Each account shows as its own row in Heron's **Settings › Connections**, with its own **Disconnect** button.
+Heron can connect up to five Google accounts at once, such as a personal Gmail and a work Gmail. Each account shows as its own row in Heron's **Settings › Connectors**, with its own **Disconnect** button.
 
 Nothing in this guide is secret. Never paste a client secret, password or token into this file or anywhere in the repository. Heron does not ship a Google client ID. You create one in your own Google Cloud project.
 
@@ -11,7 +11,7 @@ Nothing in this guide is secret. Never paste a client secret, password or token 
 1. In Google Cloud, create a project you own, or open one you already own.
 2. Enable the Gmail API and the Google Calendar API.
 3. On the Google Auth Platform, create an OAuth client of type **Desktop**. Heron sends the browser back to `http://127.0.0.1` with a port it chooses and the path `/oauth/callback/google`.
-4. Copy the client ID and the client secret. In Heron, open **Settings › Connections › Set up Google sign-in…**, paste both and choose **Save**. Heron keeps them in the Keychain. That is all the downloaded app needs; skip step 5.
+4. Copy the client ID and the client secret. In Heron, open **Settings › Connectors › Set up Google sign-in…**, paste both and choose **Save**. Heron keeps them in the Keychain. That is all the downloaded app needs; skip step 5.
 5. Only if you build Heron yourself and want them built in: put the client ID in `HERON_GOOGLE_OAUTH_CLIENT_ID` before running `packaging/macos/build-local-with-oauth.sh`. The client ID is public. Do not commit it, and do not put it in CI.
    Put the client secret in the macOS Keychain as a generic password, service `heron-google-oauth-client-secret`, account `heron`, or in `HERON_GOOGLE_OAUTH_CLIENT_SECRET` for that one build. The build script reads it and does not print it. Never commit it, never paste it into this file, and never put it in CI.
 
@@ -28,7 +28,7 @@ Your desktop client is in Google's **Testing** mode until you publish it. In Tes
    Replace `<project-id>` with that project's ID. Sign in to the page as the owner of the project, not as the address you are adding. (Google's help pages sometimes link the same page under `console.developers.google.com`. Either works.)
 2. Under **Test users**, choose **Add users**.
 3. Type the Gmail address, then choose **Save**. The list can hold up to 100 addresses.
-4. In Heron, open **Settings › Connections** and choose **Add another Google account** (or **Sign in with Google** if no Google account is connected yet).
+4. In Heron, open **Settings › Connectors** and choose **Add another Google account** (or **Sign in with Google** if no Google account is connected yet).
 5. In the browser window that opens, pick the account you just added and allow access.
 
 When it works, a new row appears with that address and the words "Reading your email and calendar…".
@@ -48,7 +48,7 @@ When it happens:
 
 To fix it:
 
-1. Open **Settings › Connections**.
+1. Open **Settings › Connectors**.
 2. On the row that says **Signed out**, choose **Sign in again**.
 3. The browser opens with the address already filled in. Finish signing in.
 
@@ -104,7 +104,7 @@ If you skip step 1, each account's saved sign-in stays in the Keychain, unused, 
 
 ## 6. Microsoft
 
-Heron ships no Microsoft registration, so the Microsoft button stays off until you register an app of your own and enter its application (client) ID in **Settings › Connections › Set up Microsoft sign-in…**. Personal Outlook and Hotmail mail can come in today through **Use your Mac's Mail** instead.
+Heron ships no Microsoft registration, so the Microsoft button stays off until you register an app of your own and enter its application (client) ID in **Settings › Connectors › Set up Microsoft sign-in…**. Personal Outlook and Hotmail mail can come in today through **Use your Mac's Mail** instead.
 
 This section says how to register one. Nobody has tried it with a real Microsoft account yet.
 

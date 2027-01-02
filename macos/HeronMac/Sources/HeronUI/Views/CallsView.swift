@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Agents in video calls: those in one now, sending one, notes from past calls, and the meeting server.
@@ -40,7 +41,7 @@ struct CallsView: View {
             Text("Send an agent to a call").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
             TextField("Call link, such as https://meet.google.com/…", text: Bindable(store).link)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Call link")
-            Picker("Agent", selection: Bindable(store).agent) {
+            HPicker("Agent", selection: Bindable(store).agent) {
                 ForEach(model.agents.agents) { Text($0.name).tag($0.id) }
             }
             .fixedSize()
@@ -184,7 +185,7 @@ private struct PastCallCard: View {
                 (Text((item.isMine ? "You" : item.maybeMe ? "\(item.who) (you?)" : item.who) + ": ").fontWeight(.semibold) + Text(item.what + (item.dueText.map { ", by \($0)" } ?? "")))
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             }
-            Text("Follow-ups has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)
+            Text("Waiting on others has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
     }
 

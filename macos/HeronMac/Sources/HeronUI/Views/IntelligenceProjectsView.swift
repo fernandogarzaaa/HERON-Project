@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 struct IntelligenceProjectsView: View {
@@ -16,7 +17,7 @@ struct IntelligenceProjectsView: View {
             HStack {
                 Text("Projects").font(HeronFont.plain(.title2))
                 Spacer()
-                Button("Done") { dismiss() }
+                Button(words: "Done") { dismiss() }
             }
             Text("Keep decisions, constraints and references with a project. Confirmed global memories remain shared across every project.")
                 .foregroundStyle(.secondary)
@@ -24,12 +25,12 @@ struct IntelligenceProjectsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(store.projects) { project in
                         HStack {
-                            Button(project.name + (project.archived ? " · Archived" : "")) {
+                            Button(words: project.name + (project.archived ? " · Archived" : "")) {
                                 editingID = project.id; name = project.name; summary = project.summary
                                 Task { await store.loadContext(project: project.id) }
                             }.disabled(store.busy)
                             Spacer()
-                            Button(project.archived ? "Restore" : "Archive") {
+                            Button(words: project.archived ? "Restore" : "Archive") {
                                 Task { await store.saveProject(id: project.id, name: project.name, summary: project.summary, archived: !project.archived) }
                             }.disabled(store.busy)
                         }
@@ -39,9 +40,9 @@ struct IntelligenceProjectsView: View {
                     TextField("Name", text: $name)
                     TextField("Purpose and background", text: $summary, axis: .vertical).lineLimit(2...5)
                     HStack {
-                        Button("Save project") { Task { await save() } }
+                        Button(words: "Save project") { Task { await save() } }
                             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
-                        Button("New project") { editingID = nil; name = ""; summary = "" }
+                        Button(words: "New project") { editingID = nil; name = ""; summary = "" }
                     }
                     if let id = editingID {
                         Divider()
@@ -51,15 +52,15 @@ struct IntelligenceProjectsView: View {
                                 Text(entry.kind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized).font(HeronFont.caption)
                                 Text(entry.content).textSelection(.enabled)
                                 if let ref = entry.source_ref { Text(ref).font(HeronFont.caption).foregroundStyle(.secondary) }
-                                Button("Remove") { Task { await store.deleteContext(project: id, entry: entry.id) } }.disabled(store.busy)
+                                Button(words: "Remove") { Task { await store.deleteContext(project: id, entry: entry.id) } }.disabled(store.busy)
                             }
                         }
-                        Picker("Kind", selection: $kind) {
+                        HPicker("Kind", selection: $kind) {
                             ForEach(ProjectContextEntry.Kind.allCases, id: \.self) { Text($0.rawValue.replacingOccurrences(of: "_", with: " ").capitalized).tag($0) }
                         }
                         TextField("Decision, constraint, reference or question", text: $content, axis: .vertical).lineLimit(2...5)
                         TextField("Source reference (optional)", text: $source)
-                        Button("Add context") { Task { await addContext(to: id) } }
+                        Button(words: "Add context") { Task { await addContext(to: id) } }
                             .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
                     }
                 }

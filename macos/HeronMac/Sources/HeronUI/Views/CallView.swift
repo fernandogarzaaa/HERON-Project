@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronText
 import HeronAvatar
 import HeronCore
 import HeronLake
@@ -290,7 +291,7 @@ struct VoiceMenu: View {
     let choose: (AgentVoice) -> Void
 
     var body: some View {
-        Menu {
+        HMenu {
             ForEach(options.engines, id: \.self) { engine in
                 ForEach(options.groups(for: engine)) { group in
                     Menu(group.title.isEmpty ? engine.title : group.title) {

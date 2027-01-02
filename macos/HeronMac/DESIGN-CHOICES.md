@@ -48,7 +48,7 @@
 *   **"New schedule" opens a new conversation with a starter sentence in the composer.** The core creates schedules from a described request ("when" and "prompt"), and `CoreClientProtocol` has no create-schedule call; the user edits the sentence and sends it.
 *   **"Done this week" counts tasks completed in the last 7 days, and tasks with no completion time.** The core's task list carries no completion time yet.
 *   **"Learn more" on the another-Heron banner opens a short popover.** There is no documentation URL to open, and inventing one would be wrong.
-*   **"Use an API key instead" skips to the last first-run step and opens Settings › Model after it.** The key itself is entered in Settings, not on the first-run screen, so a key never appears in the onboarding flow.
+*   **"Use an API key instead" skips to the last first-run step and opens Settings › AI accounts after it.** The key itself is entered in Settings, not on the first-run screen, so a key never appears in the onboarding flow.
 *   **Working folder and launch at login are shown but disabled in Settings › General.** There is no route to change the folder yet, and §4 defers the login item until unattended work through a subscription login is allowed (Q6).
 *   **"Suggestions" in the Inbox use the buttons "Do it" and "Not now".** "Do it" accepts the suggestion and starts a conversation with its prompt.
 *   **Parked approvals show "Approve and send" when the action is a send, else "Approve".** The doc names the button after the action; "Approve" is the neutral form for the rest.

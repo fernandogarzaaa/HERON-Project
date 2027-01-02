@@ -34,9 +34,9 @@ struct PracticeConversation<Stage: View>: View {
             if store.isSending {
                 ProgressView(store.isEnding ? "Saving your answer…" : "Waiting for a reply…")
             } else if store.canRetryAnswer {
-                Button("Try saving again") { Task { await store.retryTurn() } }
+                Button(words: "Try saving again") { Task { await store.retryTurn() } }
                     .buttonStyle(.borderedProminent)
-                Button("Discard unsaved words…") { confirmDiscard = true }
+                Button(words: "Discard unsaved words…") { confirmDiscard = true }
                     .confirmationDialog("Discard the words that couldn’t be saved?", isPresented: $confirmDiscard) {
                         Button("Discard and reload", role: .destructive) { Task { await store.discardPendingAndReload() } }
                     } message: {
@@ -58,14 +58,14 @@ struct PracticeControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if store.isConnecting {
-                Button("Cancel") { Task { await store.end() } }
+                Button(words: "Cancel") { Task { await store.end() } }
             } else if let practice = store.practice {
                 if !store.isVoice || store.isReviewingVoice, store.isOn, !store.isSending, store.pending.isEmpty {
                     if store.isReviewingVoice {
                         HStack {
                             Label("Review before sending", systemImage: "mic.slash").font(HeronText.callout.bold())
                             Spacer()
-                            Button("Discard", role: .destructive) {
+                            Button(words: "Discard", role: .destructive) {
                                 typing = false
                                 store.cancelVoiceReview()
                             }
@@ -89,7 +89,7 @@ struct PracticeControls: View {
                     HStack {
                         if store.isVoice, !store.isReviewingVoice {
                             Button { store.setMuted(!store.isMuted) } label: {
-                                Label(store.isMuted ? "Unmute" : "Mute", systemImage: store.isMuted ? "mic.slash" : "mic")
+                                Label(store.isMuted ? "Unmute" : "Mute", systemImage: store.isMuted ? "mic.slash" : "mic").nativeWords()
                             }
                             .buttonStyle(.bordered)
                             .disabled(store.isMuted && !store.canUnmute)
@@ -102,21 +102,21 @@ struct PracticeControls: View {
                     }
                     if store.isVoice {
                         if store.reportPace && store.canFinishVoiceAnswer {
-                            Button(store.reviewBeforeSending ? "Review now" : "Send answer now") {
+                            Button(words: store.reviewBeforeSending ? "Review now" : "Send answer now") {
                                 store.finishVoiceAnswer()
                             }
                             .buttonStyle(.borderedProminent)
                         }
-                        Button("Continue in text") { store.continueInText() }
+                        Button(words: "Continue in text") { store.continueInText() }
                             .buttonStyle(.bordered)
                             .accessibilityHint("Closes the microphone and keeps the same conversation.")
                     }
                     if practice.hasSpoken && (!store.isVoice || store.isMuted) {
-                        Button("Save for later") { Task { await store.saveDraft() } }
+                        Button(words: "Save for later") { Task { await store.saveDraft() } }
                             .disabled(!store.canSaveDraft)
                             .accessibilityHint("Keeps the saved conversation without requesting feedback. The original timer continues.")
                     }
-                    Button("End and get feedback") {
+                    Button(words: "End and get feedback") {
                         if !store.hasUnsentDraft {
                             Task { await store.end() }
                         } else {

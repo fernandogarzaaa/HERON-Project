@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 struct MemoryExplanationView: View {
@@ -12,7 +13,7 @@ struct MemoryExplanationView: View {
     static func historyText(_ item: IntelligenceJSON) -> String { item.text ?? item["content"].text ?? item.formatted }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("Why \(agentName) remembers this").font(HeronFont.plain(.title2)); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("Why \(agentName) remembers this").font(HeronFont.plain(.title2)); Spacer(); Button(words: "Done") { dismiss() } }
             if let explanation {
                 Text(explanation["memory"]["content"].text ?? "Memory unavailable").textSelection(.enabled)
                 LabeledContent("Basis", value: explanation["basis"].text?.replacingOccurrences(of: "_", with: " ").capitalized ?? "Unavailable")
@@ -55,11 +56,11 @@ struct IntelligenceTriggerView: View {
     @State private var busy = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("New event trigger").font(HeronFont.plain(.title2)); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("New event trigger").font(HeronFont.plain(.title2)); Spacer(); Button(words: "Done") { dismiss() } }
             Text("Prepare an automation for a matching event. It starts paused. Review its permissions and turn it on in Schedules.").foregroundStyle(.secondary)
             Form {
                 TextField("Name", text: $name)
-                Picker("Event source", selection: $kind) { ForEach(["file", "email", "calendar", "message"], id: \.self) { Text($0.capitalized).tag($0) } }
+                HPicker("Event source", selection: $kind) { ForEach(["file", "email", "calendar", "message"], id: \.self) { Text($0.capitalized).tag($0) } }
                 TextField("Matching pattern (optional)", text: $pattern)
                 if kind == "file" {
                     Text("Leave the pattern blank to match any file in your working folder.").font(HeronFont.caption).foregroundStyle(.secondary)
@@ -68,7 +69,7 @@ struct IntelligenceTriggerView: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
             if created { Label("Created paused. Enable it in Schedules when ready.", systemImage: "pause.circle") }
-            Button(busy ? "Creating…" : "Create paused trigger") {
+            Button(words: busy ? "Creating…" : "Create paused trigger") {
                 busy = true; error = nil
                 Task {
                     defer { busy = false }

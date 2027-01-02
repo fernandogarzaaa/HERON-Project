@@ -170,7 +170,7 @@ public final class OffersStore {
         case .calendar: "Meetings about to start: title, time and place."
         case .tasks: "Your open tasks: title, notes and due date."
         case .code: "Branches in the working folder with work that was never pushed or committed: names and commit titles, no code."
-        case .sessions: "Unfinished sessions in other AI tools. Access and automatic continuation are controlled separately in AI sessions."
+        case .sessions: "Unfinished sessions in other AI tools. Access and automatic continuation are controlled separately in Coding tools."
         }
     }
 }

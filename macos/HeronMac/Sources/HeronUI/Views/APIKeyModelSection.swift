@@ -1,7 +1,8 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
-/// Settings › Model › API key: OpenAI or Anthropic on the user's own API key.
+/// Settings › AI accounts › API key: OpenAI or Anthropic on the user's own API key.
 ///
 /// The key field is write-only. It starts empty every time, the saved key is never read back (the core does not send
 /// it), and the section shows only "Saved" or "Not set". The key is sent to the core, which keeps it in its secret store.
@@ -23,10 +24,7 @@ struct APIKeyModelSection: View {
             }
             RowGroup {
                 VStack(alignment: .leading, spacing: Spacing.s3) {
-                    Picker("Provider", selection: Binding(get: { store.provider }, set: { store.pick($0) })) {
-                        ForEach(APIKeyProvider.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                    HSegments("Provider", selection: Binding(get: { store.provider }, set: { store.pick($0) }), APIKeyProvider.allCases, name: \.title)
                     .accessibilityLabel("API key provider")
 
                     VStack(alignment: .leading, spacing: Spacing.s1) {
@@ -86,10 +84,10 @@ struct APIKeyModelSection: View {
 
     private var keyLine: String {
         switch store.keyStatus {
-        case .saved: "Saved in Heron's secret store. It's never shown again; type a new one to replace it."
+        case .saved: "Saved in this Mac's Keychain. It's never shown again; type a new one to replace it."
         case .environment: "Heron is using a key from its environment, which wins over a saved one."
         case .savedForOtherEndpoint: "The saved key is for another endpoint. Saving one here replaces it."
-        case .notSet: "Paste a key from your \(store.provider.title) account. Heron keeps it in its secret store, and tools can't read it."
+        case .notSet: "Paste a key from your \(store.provider.title) account. Heron keeps it in this Mac's Keychain, and tools can't read it."
         }
     }
 }

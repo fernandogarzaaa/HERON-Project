@@ -18,11 +18,11 @@ struct LivingWorldBar: View {
                 focusButtons
             }
             HStack(spacing: Spacing.s2) {
-                Button { Task { await model.speakMorningBriefing() } } label: { Label("Voice Morning Briefing", systemImage: "sun.max") }
+                Button { Task { await model.speakMorningBriefing() } } label: { Label("Read my morning brief", systemImage: "sun.max").lineLimit(1).fixedSize() }
                     .buttonStyle(ScenePillStyle())
-                Button { model.runOfficeProp(.inbox) } label: { Label("Inbox", systemImage: "tray") }
+                Button { model.runOfficeProp(.inbox) } label: { Label("Inbox", systemImage: "tray").lineLimit(1).fixedSize() }
                     .buttonStyle(ScenePillStyle())
-                Button { model.runOfficeProp(.schedules) } label: { Label("Schedules", systemImage: "calendar") }
+                Button { model.runOfficeProp(.schedules) } label: { Label("Schedules", systemImage: "calendar").lineLimit(1).fixedSize() }
                     .buttonStyle(ScenePillStyle())
             }
             if let day = model.lake.day, !["clear", "rainbow"].contains(day.weather) {
@@ -33,7 +33,7 @@ struct LivingWorldBar: View {
             }
         }
         .sceneBar()
-        .frame(maxWidth: HeronText.room(420))
+        .frame(maxWidth: HeronText.room(460))
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
             model.focus.refresh()

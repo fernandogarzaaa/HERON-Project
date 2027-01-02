@@ -11,12 +11,12 @@ when it waits for your answer, and slumps when a run fails. The ring around it
 and the words beside it say the same, so you never have to read the movement.
 
 In the Mac app you can choose another style (Ripple, Heron, Monogram or your own
-image) in **Settings › Appearance**. In the browser, the ripple is shown where 3D
+image) in **Settings › Look**. In the browser, the ripple is shown where 3D
 cannot be drawn.
 
 ## Changing a look
 
-Click Heron in the sidebar (browser), open **Settings › Appearance** (Mac app),
+Click Heron in the sidebar (browser), open **Settings › Look** (Mac app),
 or click any character in the office.
 
 **Describe it.** Write what you want, such as "a red fox with round glasses and a

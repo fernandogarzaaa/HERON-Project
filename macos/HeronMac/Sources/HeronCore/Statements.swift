@@ -56,6 +56,13 @@ public struct StatementMail: Sendable, Equatable, Decodable {
     public var note: String
     public var waiting: [StatementsWaiting]
     public var left: [StatementLeft]
+
+    /// Says how many files wait for a password, if any do.
+    public var lockedText: String? {
+        let files = waiting.reduce(0) { $0 + $1.files }
+        if files == 0 { return nil }
+        return files == 1 ? "1 statement needs its password." : "\(files) statements need their password."
+    }
 }
 
 /// What came of opening locked files.

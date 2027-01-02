@@ -126,7 +126,7 @@ The UI uses the system font (SF Pro) in the sizes of `shared/HeronText`, never a
 
 Numbers in counts and times use `.monospacedDigit()`.
 
-**Text size.** The sizes above are the standard ones, a point or two over the macOS defaults. Settings › Appearance has a Text size control (S, M, L, XL), and ⌘+ and ⌘− change it too. macOS ignores `dynamicTypeSize`, so `HeronText` multiplies every size itself, and nothing to read is under 11 points. A column measured for words uses `HeronText.room`. On iPhone the system's text size rules, one step larger than iOS would draw it.
+**Text size.** The sizes above are the standard ones, a point or two over the macOS defaults. Settings › Look has a Text size control (S, M, L, XL), and ⌘+ and ⌘− change it too. macOS ignores `dynamicTypeSize`, so `HeronText` multiplies every size itself, and nothing to read is under 11 points. A column measured for words uses `HeronText.room`. On iPhone the system's text size rules, one step larger than iOS would draw it. macOS draws its own controls at 13 points whatever font surrounds them, so screens use `Button(words:)`, `HMenu`, `HPicker`, `HRadios` and `HSegments` (`HeronText`); up to M they are exactly macOS's own. Before macOS 27 a menu or a pop-up ignores even the font of its label, so above M `HeronText` draws its button itself there. Only a pop-up on macOS 14 keeps its small words.
 
 ### Spacing
 
@@ -196,13 +196,14 @@ Each choice below is the recommendation. The [Decisions](#decisions) table recor
 
 A `NavigationSplitView` with two columns, and three where a list has a detail (Inbox, Memory).
 
-*   **Top:** the agent's avatar, name and a one-line status ("Ready", "Working on “Collect October receipts”", "Waiting for your approval"). Clicking it opens Settings › Heron.
-*   **Destinations:** Today, Chat, Inbox, Memory, Tasks, Schedules, Activity. Inbox shows a gold count of items waiting for you. Memory and Tasks show plain counts.
-*   **Conversations:** recent conversations under a section header. New conversation is ⌘N.
-*   **Footer:** the model in use and its status dot, then "Sandbox on · Ask first" (or the current mode).
-*   **Toolbar (unified):** sidebar toggle, the title with "Research preview" under it, then a permission mode button, Pause and New conversation.
+*   **Top:** the agent's avatar, name and a one-line status ("Ready", "Working on “Collect October receipts”", "Waiting for your approval"). Clicking it opens Settings › Name and character.
+*   **Search:** one box under it (⌘K). It finds every page, chat, file, person, agent and setting, and pages by their old names.
+*   **Five places:** Home, Chat, Projects, Agents, Office. Home shows a gold count of what waits for you. No sixth row: a new page gets a place inside one of these and an entry in the search.
+*   **Foot:** Pause Heron and Settings.
+*   **Inside a place:** a header with the place's name, a switch between its parts (`HSegmentBar`) and one main button. A page below it has a way back to its place instead.
+*   **Title bar:** "Research preview".
 
-**Why:** a sidebar is the Mac convention for an app with seven places, and it gives the avatar a permanent home where its state is always visible. Tabs would hide the status, and a single chat window would bury Tasks and Schedules.
+**Why:** a sidebar is the Mac convention, and it gives the avatar a permanent home where its state is always visible. It held 22 rows by version 0.4.3, which nobody reads. The owner chose these five on 2 January 2027.
 
 **Keyboard:** ⌘1 to ⌘7 for the destinations, ⌘N new conversation, ⌘, Settings, ⌘F search in the current list, Esc stops the current reply.
 
@@ -220,7 +221,7 @@ The core already serves both routes (the Slint app calls them from `src/bin/desk
 
 ### Themes
 
-`theme` is one of `"dusk"` (default), `"shore"`, `"graphite"`. Light and dark follow macOS unless the user picks one in Settings › Appearance; that is a separate `appearance` value: `"system"` (default), `"light"`, `"dark"`. Three themes are enough to feel personal, and each is fully specified and contrast-checked above. More themes can come later from the same token file.
+`theme` is one of `"dusk"` (default), `"shore"`, `"graphite"`. Light and dark follow macOS unless the user picks one in Settings › Look; that is a separate `appearance` value: `"system"` (default), `"light"`, `"dark"`. Three themes are enough to feel personal, and each is fully specified and contrast-checked above. More themes can come later from the same token file.
 
 ### `avatarStyle`
 
@@ -308,7 +309,7 @@ Below: "Check again" (re-reads `/api/providers`) and "Use an API key instead".
 
 ![First run, step 2](heron-mac-visual/shots/first-run-model-light.png)
 
-**Step 3, Make it yours.** Name field (saved through `POST /api/persona`), the four avatar styles, the three themes as swatches, and the five accents. Text: "Name your agent and choose how it looks. You can change all of this later in Settings › Appearance." The last button is "Start using Heron", which opens Today.
+**Step 3, Make it yours.** Name field (saved through `POST /api/persona`), the four avatar styles, the three themes as swatches, and the five accents. Text: "Name your agent and choose how it looks. You can change all of this later in Settings › Look." The last button is "Start using Heron", which opens Today.
 
 ![First run, step 3](heron-mac-visual/shots/first-run-personalize-light.png)
 
@@ -425,9 +426,9 @@ The standard `Settings` scene, 720 pt wide, with toolbar tabs.
 
 ### Where the Slint-only screens go
 
-*   **Awareness:** its suggestions appear in the Inbox; its on/off switches move to Settings › Connections.
-*   **Usage:** Settings › Usage.
-*   **Getting to know you:** Settings › Heron, and the Memory empty state's "Tell Heron about you" button opens it.
+*   **Awareness:** its suggestions appear in the Inbox; its on/off switches move to Settings › Connectors.
+*   **Usage:** Settings › Usage and limits.
+*   **Getting to know you:** Settings › Name and character, and the Memory empty state's "Tell Heron about you" button opens it.
 *   **Reminders:** reminders are tasks with a time, so they appear in Tasks with their time, and as Delivered items in the Inbox when they fire.
 
 ### Menu bar extra
@@ -464,7 +465,7 @@ Every state says what belongs here or what went wrong, and offers one action. Er
 
 | Case | Signal | Title | Text | Actions |
 |---|---|---|---|---|
-| CLI logged out (CUJ 5) | `error`, provider logged out | Claude Code is logged out | Run `claude auth login` in Terminal, then send your message again. | Copy command; Try again |
+| CLI logged out (CUJ 5) | `error`, provider logged out | Claude Code is logged out | Press Sign in next to it in Settings › AI accounts, then send your message again. (Other CLIs: run the login command in Terminal.) | Model settings; Try again |
 | Untested CLI version | `cli_version_untested` | Untested version 3.0.1 of Claude Code | Heron is tested with 2.0 to 2.1. Nothing ran. Continue with 3.0.1, or go back to a tested version. | Continue with 3.0.1; Model settings |
 | Core stopped twice | `CoreProcess` gave up | Heron's core stopped | It stopped again within a minute of restarting, so Heron isn't trying again on its own. Your conversations and settings are safe. | Restart Heron's core; Copy details |
 | Core restarted once | `CoreProcess` restarted | (banner) Heron restarted its core. If a reply was cut off, send it again. | | Dismiss |

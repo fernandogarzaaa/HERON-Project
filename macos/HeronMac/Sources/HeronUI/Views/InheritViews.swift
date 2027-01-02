@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -238,7 +239,7 @@ struct InheritView: View {
                 .buttonStyle(HButtonStyle(.secondary))
                 .help(session.stop.why == "limited" ? "\(model.agentName) picks an account that still has room." : "Continue with \(mainModelTitle).")
                 .accessibilityLabel("Continue \(session.title)")
-            Menu {
+            HMenu(bare: true) {
                 Button("In its own copy of the project") { Task { await model.continueInherited(session, copy: true) } }
                     .disabled(session.folder.isEmpty)
                 Divider()
@@ -248,7 +249,7 @@ struct InheritView: View {
                         .disabled(account.blocked != nil)
                 }
             } label: { Text("More…") }
-                .menuStyle(.borderlessButton).fixedSize()
+                .fixedSize()
                 .accessibilityLabel("More ways to continue \(session.title)")
         }
         .disabled(store.busy)

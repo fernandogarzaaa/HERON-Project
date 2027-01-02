@@ -409,10 +409,10 @@ public enum CoreWire {
         }
     }
 
-    /// `describe_trigger` text for `@…` triggers; otherwise the cron expression; a one-shot job has neither.
+    /// `describe_trigger` text for `@…` triggers; otherwise the cron expression in words; a one-shot job has neither.
     static func triggerText(trigger: String?, cron: String, nextRun: Int?) -> String {
         if let trigger, !trigger.isEmpty { return trigger }
-        if !cron.isEmpty { return cron }
+        if !cron.isEmpty { return CronWords.describe(cron) }
         return nextRun == nil ? "Once" : "Once, at its start time"
     }
 

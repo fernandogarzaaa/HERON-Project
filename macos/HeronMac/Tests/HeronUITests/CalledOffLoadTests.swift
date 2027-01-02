@@ -72,10 +72,3 @@ final class CalledOffLoadTests: XCTestCase {
         }
     }
 }
-
-final class CornerPairTests: XCTestCase {
-    func testTheSecondGoesBelowWhenItWouldCoverTheFirst() {
-        XCTAssertTrue(CornerPair.isBeside(480, 150, spacing: 8, in: 660))
-        XCTAssertFalse(CornerPair.isBeside(600, 190, spacing: 8, in: 660))
-    }
-}

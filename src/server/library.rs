@@ -49,7 +49,7 @@ async fn search(State(st): S, peer: Peer, headers: HeaderMap, Json(query): Json<
     page.map(Json).ok_or_else(|| {
         ApiError(
             StatusCode::FORBIDDEN,
-            "Search is off or access changed. Check Connections and try again.".into(),
+            "Search is off or access changed. Check Connectors and try again.".into(),
         )
     })
 }

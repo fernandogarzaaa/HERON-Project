@@ -786,7 +786,8 @@ pub(crate) fn outside_output(tool: &dyn crate::tools::Tool, ok: bool, raw: &str,
     // does not clear the session mark.
     let fetched = crate::tools::shell::take_outside_output(&ctx.session_id, args);
     let (outside_artifact, secret_artifact) = crate::artifacts::marks_of_call(&ctx.store, name, args);
-    if ok && secret_artifact {
+    let (outside_project, secret_project) = crate::projects::marks_of_call(&ctx.store, &ctx.session_id, name, args);
+    if ok && (secret_artifact || secret_project) {
         crate::egress::gate::note_secret(ctx);
     }
     if ok {
@@ -800,6 +801,7 @@ pub(crate) fn outside_output(tool: &dyn crate::tools::Tool, ok: bool, raw: &str,
             || (name == "work_status" && crate::pieces::shows_outside_content(raw))
             || (name == "use_skill" && crate::plugins::is_outside_method(raw))
             || outside_artifact
+            || outside_project
             || (name == "session_search" && crate::session_search::result_is_tainted(raw))
             || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
     } else {
@@ -1765,7 +1767,7 @@ impl Agent {
             let (resp, cut) = match answered {
                 Ok(resp) => (resp, cut),
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
-                // without it. Settings › Model shows the note.
+                // without it. Settings › AI accounts shows the note.
                 Err(e) if has_images
                     && !streamed.load(std::sync::atomic::Ordering::Relaxed)
                     && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
@@ -3338,7 +3340,7 @@ pub(crate) mod tests {
         assert_eq!(agent.run_turn(&mut s, "look at this", &sink).await.unwrap(), "I can't see it, sorry.");
         assert!(s.messages.iter().all(|m| m.images.is_empty()));
         assert!(s.messages.iter().any(|m| m.text().contains(crate::link::look::VISION_REJECTED)), "the model is told the frame was dropped");
-        assert_eq!(agent.store.kv_get(crate::link::look::VISION_NOTE_KEY).as_deref(), Some("openrouter"), "Settings › Model shows the note");
+        assert_eq!(agent.store.kv_get(crate::link::look::VISION_NOTE_KEY).as_deref(), Some("openrouter"), "Settings › AI accounts shows the note");
         assert_eq!(seen.lock().unwrap().as_slice(), [crate::link::look::VISION_REJECTED.to_string()]);
     }
 
@@ -3561,6 +3563,7 @@ pub(crate) mod tests {
             ("offer_work", json!({"title": "Tidy the notes", "why": "w", "brief": "b"}), LocalRead),
             ("work_split", json!({"pieces": [{"title": "Fix the menu", "brief": "Fix the menu bar."}]}), Privileged),
             ("work_status", json!({}), LocalRead),
+            ("read_project", json!({}), LocalRead),
             ("work_message", json!({"piece": 1, "message": "Go on"}), Privileged),
             ("work_stop", json!({"piece": 1}), LocalStateWrite),
             ("show_card", json!({"title": "Hotel Avenida"}), LocalRead),
@@ -3590,6 +3593,13 @@ pub(crate) mod tests {
             ("list_follow_ups", json!({}), LocalRead),
             ("list_bills", json!({}), LocalRead),
             ("look_at_statements", json!({}), LocalRead),
+            ("crypto_accounts", json!({}), LocalRead),
+            ("crypto_market", json!({"coin": "BTC"}), NetworkEgress),
+            ("crypto_alert", json!({"coin": "BTC", "when": "above", "price": 1}), LocalStateWrite),
+            ("prepare_crypto_trade", json!({"account": "practice", "side": "buy", "coin": "BTC", "money": "500"}), NetworkEgress),
+            ("place_crypto_trade", json!({"trade": "x"}), Privileged),
+            ("prepare_crypto_swap", json!({"network": "solana", "buy": "USDC", "amount": "1"}), NetworkEgress),
+            ("stop_crypto_trading", json!({}), LocalStateWrite),
             ("join_call", json!({"link": "https://meet.google.com/abc-defg-hij"}), ExternalWrite),
             ("phone_look", json!({"what": "calendar"}), LocalRead),
             ("phone_add", json!({"kind": "reminder", "title": "Buy milk"}), ExternalWrite),

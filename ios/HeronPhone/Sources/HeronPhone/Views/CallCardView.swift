@@ -24,7 +24,7 @@ struct CallCardView: View {
                 Label(origin.words, systemImage: origin.symbol).font(.footnote.weight(.semibold)).foregroundStyle(card.link == nil ? Look.ink2 : Look.outside).lineLimit(1)
                 Spacer(minLength: 0)
                 if let close {
-                    Button(action: close) { Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(Look.ink2).frame(width: 44, height: 44) }
+                    Button(action: close) { Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(Look.ink2).frame(width: 44, height: 44).fixedPlace() }
                         .accessibilityLabel("Close the card").padding(-13)
                 }
             }

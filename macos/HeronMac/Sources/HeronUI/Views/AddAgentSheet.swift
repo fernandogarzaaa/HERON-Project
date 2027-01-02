@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// "Who do you need?": describe it, or start from a ready-made helper, or start empty. All three fill the same
@@ -17,7 +18,7 @@ struct AddAgentSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Who do you need?").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Close") { model.desk.sheet = nil }.keyboardShortcut(.cancelAction)
+                Button(words: "Close") { model.desk.sheet = nil }.keyboardShortcut(.cancelAction)
             }
             HScroll {
                 VStack(alignment: .leading, spacing: Spacing.s4) {
@@ -116,11 +117,10 @@ struct AddAgentSheet: View {
     }
 
     private var mayPicker: some View {
-        Picker("What it may do", selection: Binding(get: { (store.form?.ceiling ?? .ask).clamped(to: desktop) }, set: { store.form?.ceiling = $0 })) {
+        HPicker("What it may do", selection: Binding(get: { (store.form?.ceiling ?? .ask).clamped(to: desktop) }, set: { store.form?.ceiling = $0 })) {
             ForEach(desktop.ceilingChoices, id: \.self) { Text(AgentDeskStore.mayWords($0)).tag($0) }
         }
         .labelsHidden()
-        .accessibilityLabel("What it may do")
     }
 
     private var addButton: some View {

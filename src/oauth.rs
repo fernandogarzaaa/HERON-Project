@@ -530,8 +530,8 @@ pub struct TokenError {
 impl std::fmt::Display for TokenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.error.as_deref() {
-            Some(SECRET_MISSING) => write!(f, "Google needs the client secret of the Google app Heron signs in with, and Heron doesn't have it. Add the client ID and secret in Settings › Connections › Set up Google sign-in. (HTTP {})", self.status),
-            Some(CLIENT_REFUSED) => write!(f, "The provider didn't accept the client ID or client secret of the app Heron signs in with. Check it in Settings › Connections. (HTTP {})", self.status),
+            Some(SECRET_MISSING) => write!(f, "Google needs the client secret of the Google app Heron signs in with, and Heron doesn't have it. Add the client ID and secret in Settings › Connectors › Set up Google sign-in. (HTTP {})", self.status),
+            Some(CLIENT_REFUSED) => write!(f, "The provider didn't accept the client ID or client secret of the app Heron signs in with. Check it in Settings › Connectors. (HTTP {})", self.status),
             Some(code) => write!(f, "The provider rejected the sign-in (HTTP {}). Reason given: {code}.", self.status),
             None => write!(f, "The provider rejected the sign-in (HTTP {}). Check the app registration, redirect URI and account permissions.", self.status),
         }

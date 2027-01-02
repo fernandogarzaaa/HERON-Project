@@ -1,6 +1,7 @@
 import AppKit
 import HeronCore
 import SwiftUI
+import HeronText
 
 struct LibrarySection: View {
     let model: AppModel
@@ -133,12 +134,10 @@ struct LibraryPanel: View {
             VStack(alignment: .leading, spacing: Spacing.s3) {
                 HStack(spacing: Spacing.s3) {
                     Image(systemName: "text.magnifyingglass")
-                        .font(HeronFont.title3).foregroundStyle(theme.accent)
-                        .frame(width: 34, height: 34)
-                        .background(theme.accentSoft, in: RoundedRectangle(cornerRadius: Radius.control))
+                        .foregroundStyle(theme.accent)
                         .accessibilityHidden(true)
                     Text("Search across this Mac and connected accounts")
-                        .font(HeronFont.title3).foregroundStyle(theme.ink)
+                        .font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: Spacing.s1)
                     if let status = store.status {
@@ -222,7 +221,7 @@ struct LibraryPanel: View {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text("\(countPhrase(status.files, "file")) · \(countPhrase(status.folders, "folder"))")
                         .foregroundStyle(theme.ink).monospacedDigit()
-                    Text("Text indexed in \(status.content) of \(countPhrase(status.files, "file")). Some paths may be excluded.")
+                    Text("Text indexed in \(status.content.formatted()) of \(countPhrase(status.files, "file")). Some paths may be excluded.")
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -273,13 +272,13 @@ struct LibraryPanel: View {
                 .padding(Spacing.s2)
                 .background(theme.raised, in: RoundedRectangle(cornerRadius: Radius.control))
                 .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.cardBorder))
-                Picker("Source", selection: $store.source) {
+                HPicker("Search source", selection: $store.source) {
                     ForEach(LibrarySource.allCases, id: \.self) { source in
                         let off = store.status?.sources.first(where: { $0.id == source.rawValue })?.state == .off
                         Text(verbatim: off ? "\(source.label) (off)" : source.label).tag(source)
                     }
                 }
-                .labelsHidden().pickerStyle(.menu).fixedSize().accessibilityLabel("Search source")
+                .labelsHidden().pickerStyle(.menu).fixedSize()
                 if store.results == .searching {
                     Button("Cancel", action: store.clearResults).buttonStyle(HButtonStyle(.secondary))
                 } else {

@@ -131,11 +131,9 @@ final class InheritStoreTests: XCTestCase {
         XCTAssertEqual(InheritStore.reason(session), "Stopped in the middle")
     }
 
-    func test_thePageIsInTheSidebarAndTakesNoDigit() {
-        XCTAssertTrue(Destination.behindTheScenes.contains(.sessions))
-        XCTAssertNil(Destination.sessions.shortcutDigit)
-        XCTAssertEqual(Destination.agents.shortcutDigit, 8)
-        XCTAssertEqual(Destination.runs.shortcutDigit, 9)
+    func test_thePageIsBesideTheChats() {
+        XCTAssertEqual(Destination.sessions.place, .chat)
+        XCTAssertTrue(Place.chat.segments.contains(.sessions))
     }
 
     func test_discoverCountsEachSourceAndImportReportsWhatItTook() async {

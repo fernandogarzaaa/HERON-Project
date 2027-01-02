@@ -26,6 +26,7 @@ struct PanelView: View {
     var wardrobe = StageWardrobe()
     var savingOutfit = false
     let act: (Act) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var selectedQuestionID: String? {
         if case .ask(_, let selected) = panel { selected?.id } else { nil }
@@ -74,7 +75,7 @@ struct PanelView: View {
 
     private var closeButton: some View {
         Button { act(.close) } label: {
-            Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).background(Look.raised, in: .circle)
+            Image(systemName: "xmark").fontWeight(.semibold).frame(width: 44, height: 44).fixedPlace().background(Look.raised, in: .circle)
         }
         .accessibilityLabel("Back to the lake")
     }
@@ -181,7 +182,7 @@ struct PanelView: View {
             Text(PageWish.short(done.job.title)).font(.headline)
         }
         .padding(.vertical, 6)
-        HStack(spacing: 10) {
+        SideBySide {
             if done.job.sessionId != nil { Button("Read it") { act(.readCatch(done)) }.buttonStyle(WideButton(quiet: true)) }
             Button("Keep it") { act(.keep(done)) }.buttonStyle(WideButton())
         }
@@ -197,7 +198,7 @@ struct PanelView: View {
                 AvatarStill(look: draft.choice, framing: .portrait, pixels: 300).frame(width: 96, height: 96).background(Look.raised, in: .rect(cornerRadius: 24)).accessibilityHidden(true)
                 Text(hat.name).font(.headline)
             }
-            HStack(spacing: 10) {
+            SideBySide {
                 Button("Not today") { act(.close) }.buttonStyle(WideButton(quiet: true))
                 Button(savingOutfit ? "Saving…" : "Put it on") { act(.wear(done, draft)) }
                     .buttonStyle(WideButton())
@@ -214,7 +215,7 @@ struct PanelView: View {
         placeRow("Practice", "Rehearse or read your feedback", "bubble.left.and.bubble.right") { act(.open(.practice)) }
         if let jobs = model.jobs { placeRow("Your jobs", jobs.next.isEmpty ? "What goes on, and what comes next" : jobs.next.count == 1 ? "1 is planned" : "\(jobs.next.count) are planned", "clock") { act(.open(.jobs)) } }
         placeRow("Your pages", model.pages.all.isEmpty ? "Lists and plans \(model.mainName) makes for you" : model.pages.all.prefix(2).map(\.title).joined(separator: ", "), "checklist") { act(.open(.pages)) }
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : typeSize.isLarge ? 2 : 3), spacing: 16) {
             ForEach(Array(model.finished.latest.enumerated()), id: \.element) { i, job in
                 Button { if let session = job.sessionId { act(.read(session)) } } label: {
                     VStack(alignment: .leading) {
@@ -240,10 +241,10 @@ struct PanelView: View {
     private func placeRow(_ title: String, _ detail: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: symbol).font(.title3).foregroundStyle(Look.accent).frame(width: 44, height: 44).background(Look.raised, in: .rect(cornerRadius: 12))
+                Image(systemName: symbol).font(.title3).foregroundStyle(Look.accent).frame(width: 44, height: 44).fixedPlace().background(Look.raised, in: .rect(cornerRadius: 12))
                 VStack(alignment: .leading) {
                     Text(title).fontWeight(.semibold)
-                    Text(detail).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                    Text(detail).font(.subheadline).foregroundStyle(Look.ink2).lines(1)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Look.ink2)
@@ -264,7 +265,7 @@ struct PanelView: View {
                     Face(look: model.look(of: worker.id), size: 44)
                     VStack(alignment: .leading) {
                         Text(worker.name).fontWeight(.semibold)
-                        Text(!model.needs(of: worker.id).isEmpty ? "Needs your answer" : worker.isBusy ? worker.detail ?? "Working" : "Free for a new job").font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                        Text(!model.needs(of: worker.id).isEmpty ? "Needs your answer" : worker.isBusy ? worker.detail ?? "Working" : "Free for a new job").font(.subheadline).foregroundStyle(Look.ink2).lines(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -275,14 +276,16 @@ struct PanelView: View {
     }
 }
 
-/// Two buttons next to each other, or below each other when the text is too large for that.
+/// Two buttons next to each other and equally tall, or below each other when the text is too large for that.
 struct SideBySide<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ViewBuilder let content: Content
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        let layout = typeSize.isLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
         layout { content }
+            .environment(\.fillsHeight, !typeSize.isLarge)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -309,10 +312,10 @@ private struct StepRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 0) {
-                Image(systemName: symbol).foregroundStyle(color).font(.body.weight(.semibold)).frame(width: 20, height: 22)
+                Image(systemName: symbol).foregroundStyle(color).font(.body.weight(.semibold)).frame(width: 20, height: 22).fixedPlace()
                 if !last { Rectangle().fill(Look.hairline).frame(width: 2).frame(maxHeight: .infinity) }
             }
-            Text(text).fontWeight(state == .doing ? .semibold : .regular).foregroundStyle(state == .doing ? Look.ink : Look.ink2).lineLimit(2).padding(.bottom, last ? 0 : 12)
+            Text(text).fontWeight(state == .doing ? .semibold : .regular).foregroundStyle(state == .doing ? Look.ink : Look.ink2).lines(2).padding(.bottom, last ? 0 : 12)
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)

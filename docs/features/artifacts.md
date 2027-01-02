@@ -6,10 +6,10 @@ task, the card is on the task too.
 
 ## In the Mac app
 
-- **Artifacts** in the sidebar shows everything as cards. Search by words, or show one kind.
+- **Projects › Everything made** on the Mac, and **Artifacts** in the browser, shows everything as cards. Search by words, or show one kind.
 - Click a card to read it. A document can be edited, and a tracker's cells, check boxes and rows can be changed in place;
   a tracker saves itself a moment after your last change.
-- **Pin** keeps it in the sidebar under "Pinned artifacts".
+- **Pin** keeps it at the top of that page.
 - **Ask for a change** opens the conversation that made it, with the start of a message.
 - **Version** lists earlier versions. Read one, or restore it. Restoring makes a new version, so nothing is lost.
 - **Export** saves a document for Word, as PDF or as Markdown, a tracker for Excel or Numbers, and a page as a web page.

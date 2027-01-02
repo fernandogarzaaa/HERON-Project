@@ -234,7 +234,6 @@ struct LoginBody {
 }
 
 async fn start_login(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(b): Json<LoginBody>) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
-    use crate::cli_login::StartError;
     super::connectors::local_connector_admin(&st, &headers)?;
     let a = crate::accounts::get(&st.app.store, &id).map_err(failed)?;
     match st.logins.start(st.app.cfg(), a, &b.method) {
@@ -242,10 +241,18 @@ async fn start_login(State(st): super::S, Path(id): Path<String>, headers: Heade
             st.app.store.audit("accounts", "account.sign_in", &id, "user-local", &b.method);
             Ok((StatusCode::ACCEPTED, Json(json!(st.logins.status(&id)))))
         }
-        Err(StartError::NoMethod) => Err(super::bad("Heron cannot start this sign-in. Use the provider's own login command in Terminal.")),
-        Err(StartError::NotInstalled(why)) => Err(super::ApiError(StatusCode::CONFLICT, why)),
-        Err(StartError::Busy) => Err(super::ApiError(StatusCode::CONFLICT, "Another sign-in is open. Finish or cancel it first.".into())),
-        Err(StartError::Spawn(e)) => Err(super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The sign-in could not start: {e}"))),
+        Err(e) => Err(login_refused(e)),
+    }
+}
+
+/// Why a sign-in did not start, for an account and for a provider in Settings.
+pub(super) fn login_refused(e: crate::cli_login::StartError) -> super::ApiError {
+    use crate::cli_login::StartError;
+    match e {
+        StartError::NoMethod => super::bad("Heron cannot start this sign-in. Use the provider's own login command in Terminal."),
+        StartError::NotInstalled(why) => super::ApiError(StatusCode::CONFLICT, why),
+        StartError::Busy => super::ApiError(StatusCode::CONFLICT, "Another sign-in is open. Finish or cancel it first.".into()),
+        StartError::Spawn(e) => super::ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("The sign-in could not start: {e}")),
     }
 }
 
@@ -255,8 +262,8 @@ async fn login_status(State(st): super::S, Path(id): Path<String>, headers: Head
 }
 
 #[derive(Deserialize)]
-struct CodeBody {
-    code: String,
+pub(super) struct CodeBody {
+    pub(super) code: String,
 }
 
 async fn login_code(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(b): Json<CodeBody>) -> super::ApiResult {

@@ -166,9 +166,9 @@ final class PasswordsStoreTests: XCTestCase {
         XCTAssertEqual(store.accountLine(for: signIn("gone")), "Heron can't tell which account this login is for.")
     }
 
-    func test_passwordsIsAPageWithoutAShortcut() {
+    func test_passwordsIsAPageOfSettings() {
         XCTAssertEqual(Destination.passwords.title, "Passwords")
-        XCTAssertNil(Destination.passwords.shortcutDigit)
+        XCTAssertEqual(Destination.passwords.place, .settings)
     }
 
     func test_aSearchCanAlwaysBeCleared() async {

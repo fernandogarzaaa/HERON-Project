@@ -6,7 +6,6 @@ import HeronCore
 struct PasswordsView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
 
     private var store: PasswordsStore { model.passwords }
 
@@ -35,7 +34,7 @@ struct PasswordsView: View {
                 if store.linkedCount > 0 {
                     HStack(spacing: Spacing.s2) {
                         Text("\(store.linkedCount) more linked from the Keychain or 1Password.").font(HeronFont.callout).foregroundStyle(theme.ink2)
-                        Button("Show in Settings") { model.openSettings(.permissions); openSettings() }.buttonStyle(HButtonStyle(.link))
+                        Button("Show in Settings") { model.openSettings(.permissions) }.buttonStyle(HButtonStyle(.link))
                     }
                 }
             }

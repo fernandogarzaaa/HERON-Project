@@ -4,7 +4,7 @@ import HeronCore
 import HeronText
 
 /// Display preferences, kept in `UserDefaults` under `avatarStyle`, `theme` and `accentColor`
-/// (heron-v1.md item 40), plus `appearance` and `textSize` from Settings › Appearance.
+/// (heron-v1.md item 40), plus `appearance` and `textSize` from Settings › Look.
 /// Unknown stored values fall back to the defaults in tokens.json.
 @MainActor
 @Observable
@@ -22,6 +22,8 @@ public final class DisplayPreferences {
         public static let ownerName = "ownerName"
         public static let setupLeftovers = "setupLeftovers"
         public static let sawWayAround = "sawWayAround"
+        public static let advancedSettings = "advancedSettings"
+        public static let hidesAmounts = "hidesAmounts"
     }
 
     /// Where an older build kept Heron's voice. It lives in the core's settings now (`voice_engine`, `voice_id`);
@@ -56,6 +58,10 @@ public final class DisplayPreferences {
     public var setupLeftovers: [NextStep] { didSet { defaults.set(setupLeftovers.map(\.rawValue), forKey: Key.setupLeftovers) } }
     /// "Find your way around" has been shown.
     public var sawWayAround: Bool { didSet { defaults.set(sawWayAround, forKey: Key.sawWayAround) } }
+    /// Settings shows all of it, and not the ten everyday choices.
+    public var advancedSettings: Bool { didSet { defaults.set(advancedSettings, forKey: Key.advancedSettings) } }
+    /// Home shows dots where amounts of money stand.
+    public var hidesAmounts: Bool { didSet { defaults.set(hidesAmounts, forKey: Key.hidesAmounts) } }
     /// The voice an older build kept in `UserDefaults`, if the owner ever chose one and it is still a voice the core
     /// accepts. Nil when there is nothing to carry over.
     public func legacyVoice() -> AgentVoice? {
@@ -88,6 +94,8 @@ public final class DisplayPreferences {
         quickAskEnabled = defaults.object(forKey: Key.quickAskEnabled) as? Bool ?? true
         opensRecap = defaults.object(forKey: Key.opensRecap) as? Bool ?? true
         sawWayAround = defaults.bool(forKey: Key.sawWayAround)
+        advancedSettings = defaults.bool(forKey: Key.advancedSettings)
+        hidesAmounts = defaults.bool(forKey: Key.hidesAmounts)
         ownerName = defaults.string(forKey: Key.ownerName) ?? ""
         setupLeftovers = (defaults.stringArray(forKey: Key.setupLeftovers) ?? []).compactMap(NextStep.init(rawValue:))
         HeronText.scale = textSize.scale

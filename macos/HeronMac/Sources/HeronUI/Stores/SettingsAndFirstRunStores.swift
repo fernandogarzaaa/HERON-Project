@@ -4,7 +4,7 @@ import HeronCore
 
 // MARK: Persona
 
-/// The agent's name and personality (`GET` and `POST /api/persona`). Shown in Settings › Heron and in
+/// The agent's name and personality (`GET` and `POST /api/persona`). Shown in Settings › Name and character and in
 /// the third first-run step.
 @MainActor
 @Observable
@@ -73,7 +73,7 @@ public final class PersonaStore {
 
 // MARK: Settings
 
-/// A sign-in that is waiting for the browser (Settings › Connections).
+/// A sign-in that is waiting for the browser (Settings › Connectors).
 public struct SigningIn: Equatable, Sendable {
     public var provider: OAuthProviderID
     /// The account being signed in again. Nil for "Add another account".
@@ -108,21 +108,22 @@ public extension OAuthProviderID {
 }
 
 public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
-    case general, heron, appearance, model, permissions, connections, phone, usage, voice, agentLink, virtualMachine
+    case general, heron, appearance, model, permissions, connections, phone, usage, voice, agentLink, virtualMachine, headsUps
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .general: "General"
-        case .heron: "Heron"
-        case .appearance: "Appearance"
-        case .model: "Model"
+        case .heron: "Name and character"
+        case .appearance: "Look"
+        case .model: "AI accounts"
         case .permissions: "Permissions"
-        case .connections: "Connections"
-        case .phone: "Phone"
-        case .usage: "Usage"
+        case .connections: "Connectors"
+        case .phone: "iPhone"
+        case .usage: "Usage and limits"
         case .voice: "Voice"
         case .agentLink: "Agent Link"
-        case .virtualMachine: "Virtual Machine"
+        case .virtualMachine: "Virtual machine"
+        case .headsUps: "Heads-ups"
         }
     }
     public var symbol: String {
@@ -138,6 +139,7 @@ public enum SettingsTab: String, CaseIterable, Sendable, Identifiable {
         case .voice: "waveform"
         case .agentLink: "eye"
         case .virtualMachine: "desktopcomputer"
+        case .headsUps: "bell"
         }
     }
 }
@@ -217,9 +219,9 @@ public final class SettingsStore {
     @ObservationIgnored private let sleep: (@Sendable (Duration) async throws -> Void)?
     @ObservationIgnored private var signInTask: Task<Void, Never>?
     public private(set) var usage: UsageReport?
-    /// Why the token saver could not be switched, shown under its toggle in Settings › Usage.
+    /// Why the token saver could not be switched, shown under its toggle in Settings › Usage and limits.
     public private(set) var axiomError: String?
-    /// Why the spending limits could not be saved, shown beside their button in Settings › Usage.
+    /// Why the spending limits could not be saved, shown beside their button in Settings › Usage and limits.
     public private(set) var spendingError: String?
     /// Paid requests the owner still has to look up on the provider's bill.
     public private(set) var unconfirmedCosts: [UnconfirmedCost] = []
@@ -264,8 +266,11 @@ public final class SettingsStore {
     @ObservationIgnored public var espeakLocations = ["/opt/homebrew/bin/espeak-ng", "/usr/local/bin/espeak-ng", "/opt/local/bin/espeak-ng"]
     @ObservationIgnored public var isExecutableFile: @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
 
-    /// Settings › Model: installing a CLI that is not on this Mac.
+    /// Settings › AI accounts: installing a CLI that is not on this Mac.
     @ObservationIgnored public private(set) var installer: InstallStore!
+
+    /// Settings › AI accounts and the first-run guide: signing in to Claude Code or Codex.
+    @ObservationIgnored public private(set) var signIn: ProviderSignInStore!
 
     /// Settings › Voice: the voices that can be downloaded.
     @ObservationIgnored public private(set) var voicePacks: VoicePackStore!
@@ -279,6 +284,7 @@ public final class SettingsStore {
         self.localMail = localMail
         self.sleep = sleep
         self.installer = InstallStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.reloadProviders() })
+        self.signIn = ProviderSignInStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.reloadProviders() })
         self.voicePacks = VoicePackStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.loadVoice() })
     }
 
@@ -540,7 +546,7 @@ public final class SettingsStore {
         await loadToolchain()
     }
 
-    // MARK: Token saver (Settings › Usage)
+    // MARK: Token saver (Settings › Usage and limits)
 
     /// The toggle shows what the core answered with, so a refused change leaves it where it was.
     public func setAxiom(_ enabled: Bool) async {
@@ -552,7 +558,7 @@ public final class SettingsStore {
         }
     }
 
-    // MARK: Spending limits (Settings › Usage)
+    // MARK: Spending limits (Settings › Usage and limits)
 
     func saveSpending(_ draft: SpendingDraft) async {
         do {
@@ -755,7 +761,7 @@ public final class SettingsStore {
         neverError = message
     }
 
-    // MARK: Connections (Settings › Connections, and the first-run sources step)
+    // MARK: Connections (Settings › Connectors, and the first-run sources step)
 
     func reportedConnection(_ id: String) -> ConnectionInfo? {
         settings?.connections.first { $0.id == id && $0.connectionReported }
@@ -1257,6 +1263,7 @@ public final class SettingsStore {
         if let fresh = try? await client.providers() {
             providers = fresh
             installer.noteProviders(fresh)
+            signIn.noteProviders(fresh)
         }
     }
 
@@ -1434,7 +1441,7 @@ public final class SettingsStore {
     }
 }
 
-// MARK: Providers as rows (first run step 2 and Settings › Model)
+// MARK: Providers as rows (first run step 2 and Settings › AI accounts)
 
 public enum ProviderRowState: Equatable, Sendable {
     case signedIn, signedOut, untested, notInstalled
@@ -1457,6 +1464,8 @@ public extension ProviderStatus {
         case .signedIn:
             if experimental { return "Version \(version ?? "unknown") · experimental, not tested yet" }
             return "Version \(version ?? "unknown")" + (inRange ? " · tested" : " · accepted")
+        case .signedOut where signsInHere:
+            return "You sign in on \(id == "codex-cli" ? "ChatGPT" : "Claude")'s own page. Heron never sees your password."
         case .signedOut:
             return "\(displayName) is signed out. Run `\(loginCommand)` in Terminal, then check again."
         case .untested:
@@ -1529,7 +1538,7 @@ public final class FirstRunStore {
     /// Why the main bot's name was not saved, shown under the field.
     public private(set) var botNameProblem: String?
     public static let defaultBotName = "Heron"
-    /// The same limit as Settings › Heron and the core.
+    /// The same limit as Settings › Name and character and the core.
     public static let botNameLimit = Persona.nameLimit
     /// Names to pick with one click. Typing another name works too.
     public static let botNameIdeas = ["Heron", "Pip", "Mochi", "Sunny", "Atlas"]
@@ -1725,7 +1734,7 @@ public final class FirstRunStore {
 }
 
 
-// MARK: Install a missing CLI (Settings › Model)
+// MARK: Install a missing CLI (Settings › AI accounts)
 
 /// The Install sheet: shows the exact command, runs it through the core, streams the output, and re-detects.
 /// A page-only provider opens the vendor's page instead and waits for "Check again".

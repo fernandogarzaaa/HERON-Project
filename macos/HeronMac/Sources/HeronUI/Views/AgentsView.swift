@@ -75,8 +75,7 @@ struct AgentsView: View {
                 groupWork
                 accountsLine
             }
-            .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

@@ -98,7 +98,7 @@ private final class MailStatusReplies: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-/// Settings › Connections with several accounts per provider (heron-multi-account.md §5, §5a, §8, §10), against the
+/// Settings › Connectors with several accounts per provider (heron-multi-account.md §5, §5a, §8, §10), against the
 /// `PreviewCoreClient` stub. An extension of `ScreenStoreTests` so it shares its helpers (`makeClient`, `signInStore`, `Opened`).
 extension ScreenStoreTests {
     /// Lets a test look at the store, or act on the core, each time the store goes to sleep between two polls.

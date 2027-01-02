@@ -1,6 +1,7 @@
 import HeronAvatar
 import HeronVisit
 import SwiftUI
+import HeronText
 
 /// Travel, Dress-Up, and Feed on the Mac office stage. The controls stay on the page, not in a new sidebar tab.
 struct MacVisitControls: View {
@@ -19,7 +20,8 @@ struct MacVisitControls: View {
                     .buttonStyle(ScenePillStyle(isOn: panel == .dress))
                 Button { panel = panel == .feed ? nil : .feed } label: { Label("Feed treat", systemImage: "fork.knife") }
                     .buttonStyle(ScenePillStyle(isOn: panel == .feed))
-                Text(store.record.visit.title).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                // At the lake or in the office the scene says it itself.
+                if store.record.visit.kind == .outdoor { Text(store.record.visit.title).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1) }
                 if store.record.fedCount > 0 {
                     Text("Fed \(store.record.fedCount)×").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
@@ -37,7 +39,7 @@ struct MacVisitControls: View {
 
     private var travel: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            Button("Lake") { Task { await store.travel(.lake) } }
+            Button(words: "Lake") { Task { await store.travel(.lake) } }
             Text("Mobile Office").font(HeronFont.callout).foregroundStyle(theme.ink2)
             chipRow(VisitCatalog.offices.map(\.id), titles: Dictionary(uniqueKeysWithValues: VisitCatalog.offices.map { ($0.id, $0.name) }), on: store.record.visit.kind == .office ? store.record.visit.id : "") { id in
                 Task { await store.travel(VisitPlace(kind: .office, id: id)) }

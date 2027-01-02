@@ -104,7 +104,7 @@ private struct ComputerSessions: View {
                         Text(source.readable ? source.countLine : "\(model.mainName) can see this tool but can't read its sessions yet.")
                             .font(.subheadline).foregroundStyle(Look.ink2)
                         if let preview = source.preview {
-                            Text(preview.title).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                            Text(preview.title).font(.subheadline).foregroundStyle(Look.ink2).lines(1)
                         }
                         if source.readable {
                             Button(store.importing == source.id ? "Importing…" : "Import") {

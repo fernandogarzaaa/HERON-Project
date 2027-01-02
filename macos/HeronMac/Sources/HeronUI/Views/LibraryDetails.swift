@@ -184,9 +184,9 @@ struct LibraryResultRow: View {
                     }
                     Spacer(minLength: Spacing.s1)
                     if match.kind == .history {
-                        Button("Show in AI sessions") { openSessions?(match) }
+                        Button("Show in Coding tools") { openSessions?(match) }
                             .buttonStyle(HButtonStyle(.link)).disabled(openSessions == nil)
-                            .accessibilityLabel(Text(verbatim: "Show \(match.title) in AI sessions"))
+                            .accessibilityLabel(Text(verbatim: "Show \(match.title) in Coding tools"))
                     }
                     if !match.location.isEmpty {
                         Button {

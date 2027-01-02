@@ -19,6 +19,15 @@ final class IntelligenceClientTests: XCTestCase {
         XCTAssertTrue(StubProtocol.seen.last?.body?.contains("acknowledge_duplicate_risk") == true)
         XCTAssertFalse(StubProtocol.seen.last?.body?.contains("verified") == true)
     }
+    func test_projectRequestsNameTheRoutesTheCoreHas() {
+        XCTAssertEqual(IntelligenceRequest.moveSession("a/b", nil).wire.path, "/sessions/a%2Fb/project")
+        XCTAssertEqual(IntelligenceRequest.moveSession("a", nil).wire.body, .object(["project_id": .null, "move": .bool(true)]))
+        XCTAssertEqual(IntelligenceRequest.separate(3, place: 1).wire.path, "/projects/3/separate")
+        XCTAssertEqual(IntelligenceRequest.findProjects(on: nil, ai: true).wire.body, .object(["ai": .bool(true)]), "the other switch is left as it is")
+        XCTAssertEqual(IntelligenceRequest.answerProject("q1", yes: false).wire.path, "/projects/find/asks/q1")
+        XCTAssertEqual(IntelligenceRequest.judgeProjects.timeout, 120, "a model gets its minute and a half")
+        XCTAssertNil(IntelligenceRequest.projects.timeout)
+    }
     func test_proposalAnswerDecodesTheSlowBodyAndTheFastDraft() throws {
         let slow = Data(#"{"status":"proposing","task_id":7,"message":"The plan is still being written."}"#.utf8)
         XCTAssertEqual(try PlanProposalOutcome.decode(slow), .drafting(task: 7, message: "The plan is still being written."))

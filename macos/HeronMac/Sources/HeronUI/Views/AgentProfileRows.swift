@@ -11,7 +11,6 @@ struct AgentProfileRows: View {
     @State private var open: Set<Part> = []
     @State private var workNote: String?
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
 
     private var store: AgentsStore { model.agents }
     private var desktop: PermissionMode { model.state?.mode ?? .ask }
@@ -95,7 +94,7 @@ struct AgentProfileRows: View {
     private var characterFields: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             if !store.starters.isEmpty {
-                Menu("Copy profile text from") {
+                HMenu("Copy profile text from") {
                     ForEach(store.starters) { starter in
                         Button(starter.title) {
                             store.start(from: starter)
@@ -139,10 +138,9 @@ struct AgentProfileRows: View {
         if agent.borrowed {
             note("This one is from someone else, so its limits stay as they are.")
         } else {
-            Picker("What it may do", selection: Bindable(store).draftCeiling) {
+            HRadios("What it may do", selection: Bindable(store).draftCeiling) {
                 ForEach(desktop.ceilingChoices, id: \.self) { Text(AgentDeskStore.mayWords($0)).tag($0) }
             }
-            .pickerStyle(.radioGroup)
             .labelsHidden()
             .accessibilityLabel("What it may do")
             note("It can never do more than this Mac is set to (\(desktop.title)).")
@@ -223,7 +221,6 @@ struct AgentProfileRows: View {
     private func openPersona() {
         model.desk.sheet = nil
         model.openSettings(.heron)
-        openSettings()
     }
 
     private func label(_ text: String) -> some View {

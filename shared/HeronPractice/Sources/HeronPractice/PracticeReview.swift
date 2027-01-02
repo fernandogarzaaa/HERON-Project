@@ -11,7 +11,7 @@ struct PracticeReview: View {
     private var name: String { store.person(practice.person)?.name ?? "Character" }
 
     var body: some View {
-        Button { store.close() } label: { Label("All practices", systemImage: "chevron.left") }
+        Button { store.close() } label: { Label("All practices", systemImage: "chevron.left").nativeWords() }
         VStack(alignment: .leading, spacing: 6) {
             Text("\(store.title(ofKind: practice.kind)) with \(name)").font(HeronText.title2.bold())
                 .accessibilityAddTraits(.isHeader)
@@ -47,7 +47,7 @@ struct PracticeReview: View {
         } else {
             if let problem = store.feedbackProblem { Text(problem).foregroundStyle(.red) }
             if practice.hasSpoken && !store.isReadOnly {
-                Button(practice.endedAt == nil ? "Finish and get feedback" : "Try feedback again") {
+                Button(words: practice.endedAt == nil ? "Finish and get feedback" : "Try feedback again") {
                     Task { await store.writeFeedback() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -60,9 +60,9 @@ struct PracticeReview: View {
         }
         counts
         PracticeTranscript(practice: practice, name: name)
-        Button("Practice this again") { store.repeatShown() }
+        Button(words: "Practice this again") { store.repeatShown() }
             .buttonStyle(.bordered).disabled(store.isWritingFeedback || store.isReadOnly)
-        Button("Delete practice…", role: .destructive) { isDeleting = true }
+        Button(words: "Delete practice…", role: .destructive) { isDeleting = true }
             .disabled(store.isWritingFeedback || store.isReadOnly)
             .confirmationDialog("Delete this practice?", isPresented: $isDeleting) {
                 Button("Delete practice", role: .destructive) {

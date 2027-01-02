@@ -97,8 +97,8 @@ struct PagesView: View {
             HStack(spacing: 12) {
                 Face(look: model.look(of: "heron"), size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(wish).fontWeight(.semibold).lineLimit(2)
-                    Text(needs.isEmpty ? model.live[session]?.doing ?? PhoneModel.onIt(model.mainName) : "\(model.mainName) needs your answer").font(.subheadline).foregroundStyle(Look.ink2).lineLimit(1)
+                    Text(wish).fontWeight(.semibold).lines(2)
+                    Text(needs.isEmpty ? model.live[session]?.doing ?? PhoneModel.onIt(model.mainName) : "\(model.mainName) needs your answer").font(.subheadline).foregroundStyle(Look.ink2).lines(1)
                 }
                 Spacer(minLength: 0)
                 if needs.isEmpty { ProgressView() }
@@ -112,8 +112,8 @@ struct PagesView: View {
     private func nothing(_ session: String, _ wish: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(model.mainName) answered without making a page").fontWeight(.semibold)
-            Text(wish).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(2)
-            HStack(spacing: 10) {
+            Text(wish).font(.subheadline).foregroundStyle(Look.ink2).lines(2)
+            SideBySide {
                 Button("Read the answer") {
                     pages.forget(session)
                     read(session)
@@ -146,7 +146,7 @@ private struct PageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top, spacing: 6) {
-                Text(page.title).font(.headline).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                Text(page.title).font(.headline).lines(2).frame(maxWidth: .infinity, alignment: .leading)
                 if page.pinned { Image(systemName: "sailboat.fill").font(.footnote).foregroundStyle(Look.pin) }
             }
             Text(page.preview.replacingOccurrences(of: "\t", with: "  ")).font(.footnote).foregroundStyle(Color(hex: 0x58504A)).lineLimit(3)

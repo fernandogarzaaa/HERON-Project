@@ -157,7 +157,7 @@ public struct FirstRunView: View {
                             .accessibilityAddTraits(picked ? .isSelected : [])
                     }
                 }
-                Text("The app is still called Heron. You can change my name later in Settings › Heron.")
+                Text("The app is still called Heron. You can change my name later in Settings › Name and character.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 if let problem = store.botNameValidation ?? store.botNameProblem { self.problem(problem) }
             }
@@ -210,18 +210,21 @@ public struct FirstRunView: View {
         .onChange(of: model.settings.installer.phase) { _, phase in
             if phase == .idle { Task { await store.checkAgain() } }
         }
+        .onChange(of: model.settings.signIn.isOpen) { _, open in
+            if !open { Task { await store.checkAgain() } }
+        }
         .sheet(isPresented: Binding(get: { model.settings.installer.phase != .idle }, set: { if !$0 { model.settings.installer.close() } })) {
-            InstallSheetView(store: model.settings.installer)
+            InstallSheetView(store: model.settings.installer, signIn: model.settings.signIn)
         }
     }
 
     @ViewBuilder private var aiApps: some View {
         heading(store.recommendedID == nil ? "Which AI do you have?" : "Found one on this Mac",
-                "Heron thinks with an AI app you're already signed in to on this Mac. You won't type a password here. AI use runs on your own account there. Heron includes no AI credits.")
+                "Heron thinks with an AI app on this Mac that you're signed in to. You sign in on the company's own page and never type a password here. AI use runs on your own account there. Heron includes no AI credits.")
         HScroll(maxHeight: 380) {
             ProviderRows(providers: store.providers, recommendedID: store.recommendedID, selection: Bindable(store).selectedProviderID,
                          onAcceptUntested: { p in Task { await model.settings.acceptVersion(p); await store.checkAgain() } },
-                         installer: model.settings.installer)
+                         installer: model.settings.installer, signIn: model.settings.signIn)
         }
         LocalModelsSection(store: model.localModels, saysHow: false) {
             store.useModelOnThisMac()
@@ -249,7 +252,7 @@ public struct FirstRunView: View {
         }, titled: false)
         .task { await model.teams.load() }
         if model.hasWorkingKey {
-            Text("You can limit what Heron spends in Settings › Usage.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            Text("You can limit what Heron spends in Settings › Usage and limits.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
         }
         HStack {
@@ -402,7 +405,7 @@ public struct FirstRunView: View {
                     heading("Finish setup", "Choose Go to Heron to try saving again.")
                 } else {
                     heading(store.ownerName.isEmpty ? "You're all set" : "You're all set, \(store.ownerName)",
-                            "Talk to \(model.agentName) whenever you like. These steps stay on Today until you want them.")
+                            "Talk to \(model.agentName) whenever you like. These steps stay on Home until you want them.")
                 }
                 VStack(spacing: Spacing.s2) {
                     GuideRow(symbol: "rectangle.stack", title: "Import past AI sessions", about: "Continue work from Claude Code, Codex, Cursor and other tools") {
@@ -528,14 +531,13 @@ struct CaughtFile: View {
     private static let paper = HeronTheme.resolve(theme: .dusk, accent: .slate, isDark: false)
 }
 
-/// On Today: the guide's optional steps that are still open, until they are done or put away.
+/// On Home: the guide's optional steps that are still open, until they are done or put away.
 struct SetupLeftoversPanel: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        let left = model.preferences.setupLeftovers
+        let left = model.preferences.setupLeftovers.filter { !model.isDone($0) }
         if !left.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 HStack {
@@ -562,8 +564,7 @@ struct SetupLeftoversPanel: View {
         case .sources: model.openSettings(.connections)
         case .phone: model.openSettings(.phone)
         case .look: model.openSettings(.appearance)
-        case .team: model.selection = .agents; return
+        case .team: model.go(.agents)
         }
-        openSettings()
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -90,12 +91,8 @@ struct SandboxSection: View {
     private var egress: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Network from the sandbox")
-            Picker("Network from the sandbox", selection: Binding(get: { store.settings?.egress ?? "allowlist" },
-                                                                 set: { mode in Task { await store.setEgress(mode) } })) {
-                Text("Allowlist").tag("allowlist")
-                Text("Open").tag("open")
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280).disabled(store.settings == nil || store.isChangingSandbox)
+            HSegments("Network from the sandbox", selection: Binding(get: { store.settings?.egress ?? "allowlist" },
+                                                                 set: { mode in Task { await store.setEgress(mode) } }), ["allowlist", "open"]) { $0 == "allowlist" ? "Allowlist" : "Open" }.disabled(store.settings == nil || store.isChangingSandbox)
             Text(SandboxCopy.egressSentence(store.settings?.egress ?? "allowlist"))
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }

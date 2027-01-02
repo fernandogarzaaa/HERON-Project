@@ -786,12 +786,11 @@ final class DebuggerStoreTests: XCTestCase {
         XCTAssertNil(store.otlpJSON)
     }
 
-    func testDebuggerDestinationSitsInTheSidebarWithoutAShortcut() {
-        XCTAssertTrue(Destination.behindTheScenes.contains(.debugger))
+    func testDebuggerIsInAdvancedSettings() {
+        XCTAssertEqual(Destination.debugger.place, .settings)
+        XCTAssertTrue(SettingsEntry.groups.flatMap(\.entries).contains(.page(.debugger)))
         XCTAssertEqual(Destination.debugger.title, "Debugger")
         XCTAssertEqual(Destination.debugger.symbol, "ladybug")
-        XCTAssertNil(Destination.debugger.shortcutDigit)
-        XCTAssertEqual(Destination.runs.shortcutDigit, 9)
     }
 }
 

@@ -57,214 +57,6 @@ extension ParkedApproval {
     }
 }
 
-// MARK: Today
-
-struct TodayView: View {
-    @Bindable var model: AppModel
-    @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.heronSnapshotMode) private var snapshotMode
-    @State private var lake = LakeScene()
-    /// Due tasks just finished: crossed out while the heron catches its fish, then gone.
-    @State private var finished: Set<Int> = []
-
-    private var today: TodayStore { model.today }
-
-    var body: some View {
-        ScreenScaffold(loading: today.loadState.isLoading, failure: today.loadState.failureText, isEmpty: today.summary == nil,
-                       empty: EmptyStateView(title: "Nothing to show yet", text: "Today fills in once \(model.agentName) has loaded your calendar and tasks.")) {
-            let now = Date()
-            VStack(alignment: .leading, spacing: Spacing.s5) {
-                LakeView(scene: lake, hour: snapshotMode ? 13 : Calendar.current.component(.hour, from: now), waiting: model.waitingCount > 0,
-                         day: model.lake.day, look: model.looks.shown.heron)
-                VStack(alignment: .leading, spacing: Spacing.s1) {
-                    Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-                    Text(today.subtitle(now: now, waiting: model.approvals.waitingCount)).foregroundStyle(theme.ink2)
-                }
-                if let progress = today.summary?.mailProgress, !progress.isEmpty {
-                    VStack(alignment: .leading, spacing: Spacing.s2) {
-                        SectionLabel("Mail summary pending")
-                        ForEach(Array(progress.enumerated()), id: \.offset) { _, message in
-                            Text(verbatim: message).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Button("Manage accounts") { model.openSettings(.connections); openSettings() }
-                            .buttonStyle(HButtonStyle(.link))
-                    }
-                }
-                if let changes = today.summary?.calendarChanges, !changes.isEmpty {
-                    VStack(alignment: .leading, spacing: Spacing.s2) {
-                        SectionLabel("Since your morning brief")
-                        RowGroup {
-                            ForEach(Array(changes.enumerated()), id: \.offset) { index, change in
-                                if index > 0 { RowDivider() }
-                                Text(verbatim: change)
-                                    .foregroundStyle(theme.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                }
-                RecapRow(model: model)
-                if let day = model.lake.day { LakePanel(store: model.lake, day: day, agentName: model.agentName) }
-                AskBar(model: model)
-                OffersPanel(model: model)
-                SetupLeftoversPanel(model: model)
-                inheritCard
-                prepCard
-                HStack(alignment: .top, spacing: Spacing.s5) {
-                    eventsPanel.frame(maxWidth: .infinity, alignment: .topLeading)
-                    VStack(alignment: .leading, spacing: Spacing.s5) { waitingPanel; duePanel }
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
-            }
-        }
-        .task { await model.lake.watch() }
-        // The time is over, and Heron brings a fish to celebrate.
-        .onChange(of: model.lake.finished) { if !reduceMotion { lake.catchFish() } }
-    }
-
-    private var inheritCard: some View {
-        HStack(spacing: Spacing.s4) {
-            Image(systemName: "rectangle.stack").font(HeronFont.plain(.title2)).foregroundStyle(theme.accent).frame(width: 44)
-            VStack(alignment: .leading, spacing: Spacing.s1) {
-                Text("Import past AI sessions").font(HeronFont.title3).foregroundStyle(theme.ink)
-                Text("Find work you started in Claude Code, Codex, Cursor and other tools on this Mac, then continue it here.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: Spacing.s4)
-            Button("Import past AI sessions") { model.go(.sessions) }.buttonStyle(HButtonStyle(.secondary))
-        }
-        .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth))
-    }
-
-    private var prepCard: some View {
-        HStack(spacing: Spacing.s4) {
-            AvatarView(style: model.preferences.avatarStyle, state: model.avatar.state, name: model.agentName, size: 44)
-            VStack(alignment: .leading, spacing: Spacing.s1) {
-                Text("Prep my day").font(HeronFont.title3).foregroundStyle(theme.ink)
-                Text("\(model.agentName) reads today's calendar, your due tasks and anything waiting, then suggests an order for the day. It can draft replies and add tasks, and asks before saving any.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: Spacing.s4)
-            Button("Prep my day") { Task { await model.prepMyDay() } }.buttonStyle(HButtonStyle(.primary))
-        }
-        .padding(.horizontal, Spacing.s5).padding(.vertical, Spacing.s4)
-        // The tinted card of the approved Today design: the one thing on the page that invites a click.
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.accentSoft))
-        .overlay { if theme.increasedContrast { RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(theme.cardBorder, lineWidth: theme.cardBorderWidth) } }
-    }
-
-    private var eventsPanel: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Today's events")
-            if let events = today.summary?.events, !events.isEmpty {
-                RowGroup {
-                    ForEach(Array(events.enumerated()), id: \.element.id) { i, e in
-                        if i > 0 { RowDivider() }
-                        HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
-                            Text(Fmt.time(of: e)).font(HeronFont.body).monospacedDigit().foregroundStyle(theme.ink2).frame(width: HeronText.room(54), alignment: .leading)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(e.title).foregroundStyle(theme.ink)
-                                if let place = e.place { Text(place).font(HeronFont.callout).foregroundStyle(theme.ink2) }
-                            }
-                            Spacer()
-                        }
-                        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: Spacing.s1) {
-                    Text("Nothing on the calendar today.").foregroundStyle(theme.ink2)
-                    // An empty day and an unconnected calendar look the same here, so offer the way to check.
-                    Button("Connect or manage calendars") { model.openSettings(.connections); openSettings() }
-                        .buttonStyle(HButtonStyle(.link))
-                }
-            }
-        }
-    }
-
-    private var waitingPanel: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Waiting for you")
-            if model.approvals.parked.isEmpty && model.approvals.live.isEmpty {
-                Text("Nothing is waiting for you.").foregroundStyle(theme.ink2)
-            } else {
-                RowGroup {
-                    ForEach(Array(model.approvals.parked.enumerated()), id: \.element.id) { i, p in
-                        if i > 0 { RowDivider() }
-                        HStack {
-                            Circle().fill(theme.waitingMark).frame(width: 8, height: 8).accessibilityHidden(true)
-                            Text(p.summary).foregroundStyle(theme.ink).lineLimit(1)
-                            Spacer()
-                            Button("Review") { model.review(parked: p.id) }.buttonStyle(HButtonStyle(.link))
-                        }
-                        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                    }
-                    ForEach(model.approvals.live) { r in
-                        RowDivider()
-                        HStack {
-                            Circle().fill(theme.waitingMark).frame(width: 8, height: 8).accessibilityHidden(true)
-                            Text(r.summary).foregroundStyle(theme.ink).lineLimit(1)
-                            Spacer()
-                            Button("Review") { model.review(live: r) }.buttonStyle(HButtonStyle(.link))
-                        }
-                        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                    }
-                }
-            }
-        }
-    }
-
-    private var duePanel: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Due")
-            if let due = today.summary?.dueTasks, !due.isEmpty {
-                RowGroup {
-                    ForEach(Array(due.enumerated()), id: \.element.id) { i, t in
-                        if i > 0 { RowDivider() }
-                        HStack {
-                            Text(t.title).strikethrough(finished.contains(t.id)).foregroundStyle(finished.contains(t.id) ? theme.ink3 : theme.ink).lineLimit(1)
-                            Spacer()
-                            HTag(t.overdue ? "Overdue" : "Today", tone: t.overdue ? .danger : .neutral)
-                            Button("Done") {
-                                Task { await finish(t) }
-                            }.buttonStyle(HButtonStyle(.link)).disabled(finished.contains(t.id))
-                        }
-                        .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
-                        if let problem = model.dueProblem, problem.task == t.id {
-                            Text(problem.text).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, Spacing.s4).padding(.bottom, 10)
-                        }
-                    }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: Spacing.s1) {
-                    Text("No tasks are due.").foregroundStyle(theme.ink2)
-                    Button("Open Tasks") { model.selection = .tasks }.buttonStyle(HButtonStyle(.link))
-                }
-            }
-        }
-    }
-
-    private func finish(_ task: DueTask) async {
-        guard await model.finishDueTask(task.id) else { await model.today.load(); return }
-        if !reduceMotion {
-            withAnimation(Motion.spring) { _ = finished.insert(task.id) }
-            lake.catchFish()
-            try? await Task.sleep(for: .seconds(1))
-        }
-        await model.today.load()
-        finished.remove(task.id)
-    }
-}
-
 // MARK: Inbox
 
 struct InboxView: View {
@@ -282,10 +74,7 @@ struct InboxView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Filter", selection: Bindable(inbox).filter) {
-                    ForEach(InboxStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                HSegments("Filter", selection: Bindable(inbox).filter, InboxStore.Filter.allCases, name: \.rawValue).fixedSize()
                 Toggle("Group by decision", isOn: Bindable(inbox).byDecision)
                     .toggleStyle(.checkbox)
                     .help("Use local rules to group items. All also includes your open follow-ups.")
@@ -307,7 +96,7 @@ struct InboxView: View {
                 } else if model.followUps.loadError != nil {
                     HStack {
                         Text("Couldn’t load follow-ups.").foregroundStyle(theme.danger)
-                        Button("Retry") { Task { await loadFollowUps() } }
+                        Button(words: "Retry") { Task { await loadFollowUps() } }
                     }
                     .padding(.bottom, Spacing.s2)
                 }
@@ -394,24 +183,24 @@ struct InboxView: View {
             } else {
                 if inbox.showsWaiting && (inbox.approvals.waitingCount > 0 || !inbox.waitingWork.isEmpty) {
                     Section {
-                        ForEach(inbox.approvals.live) { entryRow(.live($0)).tag(InboxStore.Selection.live($0.id)) }
-                        ForEach(inbox.approvals.parked) { entryRow(.parked($0)).tag(InboxStore.Selection.parked($0.id)) }
-                        ForEach(inbox.waitingWork) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        rows(inbox.approvals.live.map(InboxEntry.live))
+                        rows(inbox.approvals.parked.map(InboxEntry.parked))
+                        rows(inbox.waitingWork.map(InboxEntry.suggestion))
                     } header: { SectionLabel("Waiting for you") }
                 }
                 if inbox.showsDelivered && !inbox.habits.isEmpty {
                     Section {
-                        ForEach(inbox.habits) { entryRow(.habit($0)).tag(InboxStore.Selection.habit($0.id)) }
+                        rows(inbox.habits.map(InboxEntry.habit))
                     } header: { SectionLabel("Schedule suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.offers.isEmpty {
                     Section {
-                        ForEach(inbox.offers) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        rows(inbox.offers.map(InboxEntry.suggestion))
                     } header: { SectionLabel("Suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.items.isEmpty {
                     Section {
-                        ForEach(inbox.items) { entryRow(.delivered($0)).tag(InboxStore.Selection.delivered($0.id)) }
+                        rows(inbox.items.map(InboxEntry.delivered))
                     } header: { SectionLabel("Delivered") }
                 }
             }
@@ -419,22 +208,28 @@ struct InboxView: View {
         .listStyle(.inset).scrollContentBackground(.hidden)
     }
 
+    /// Each row goes by its kind and number. Steps, suggestions and results are all numbered from 1, and with the number
+    /// alone a list this long drew the waiting step again where a result with the same number belonged.
+    private func rows(_ entries: [InboxEntry]) -> some View {
+        ForEach(entries) { entryRow($0).tag($0.id) }
+    }
+
     private func entryRow(_ entry: InboxEntry) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             switch entry {
             case .live(let r):
-                row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
+                row(title: PlainLine.command(r.summary), summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
             case .parked(let p):
-                row(title: p.summary, summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
+                row(title: PlainLine.command(p.summary), summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
                 row(title: s.title, summary: s.isWaiting ? "A step needs your approval" : s.why, time: Fmt.relative(s.timestamp),
                     dot: s.isWaiting ? theme.waitingMark : s.status == "new" ? theme.accent : nil)
             case .habit(let proposal):
                 row(title: proposal.title, summary: proposal.prompt, time: nil, dot: theme.accent)
             case .delivered(let i):
-                row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
+                row(title: PlainLine.markdown(i.title), summary: PlainLine.markdown(i.body), time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
             case .followUp(let f):
-                row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.waitingMark : nil, tainted: true)
+                row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.accent : nil, tainted: true)
             }
             if inbox.byDecision {
                 Text(entry.choice.reason).font(HeronFont.sub).foregroundStyle(theme.ink2)
@@ -447,7 +242,7 @@ struct InboxView: View {
         HStack(alignment: .top, spacing: Spacing.s2) {
             Circle().fill(dot ?? .clear).frame(width: 8, height: 8).padding(.top, 6).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                Text(title).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(2)
                 Text(summary).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
                 if tainted { OutsideContentChip() }
             }
@@ -480,8 +275,8 @@ struct InboxView: View {
             if let i = inbox.items.first(where: { $0.id == id }) {
                 HScroll {
                     VStack(alignment: .leading, spacing: Spacing.s3) {
-                        Text(i.title).font(HeronFont.title2).foregroundStyle(theme.ink)
-                        Text(i.body).foregroundStyle(theme.ink)
+                        Text(PlainLine.markdown(i.title)).font(HeronFont.title2).foregroundStyle(theme.ink)
+                        MarkdownText(markdown: i.body).foregroundStyle(theme.ink)
                     }.padding(Spacing.s6).textSelection(.enabled)
                 }
             } else { placeholder }
@@ -648,7 +443,6 @@ struct ParkedApprovalCard: View {
 struct MemoryView: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
     @State private var explanationID: Int?
     @State private var showsExplanation = false
     @State private var editing: Memory?
@@ -730,7 +524,7 @@ struct MemoryView: View {
             VStack {
                 EmptyStateView(title: "No active memories",
                                text: "Share preferences or review any facts that have reached their end date.",
-                               actionTitle: "Tell \(model.agentName) about you") { model.openSettings(.heron); openSettings() }
+                               actionTitle: "Tell \(model.agentName) about you") { model.openSettings(.heron) }
                 Button("Review expired memories…") {
                     model.memoryReview.scope = .expired
                     reviewing = true
@@ -753,9 +547,7 @@ struct MemoryView: View {
     }
 
     private var filterPicker: some View {
-        Picker("Filter", selection: Bindable(memory).filter) {
-            ForEach(MemoryStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).labelsHidden()
+        HSegments("Filter", selection: Bindable(memory).filter, MemoryStore.Filter.allCases, name: \.rawValue)
     }
 
     @ViewBuilder private var searchAndReview: some View {
@@ -816,7 +608,7 @@ struct MemoryView: View {
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
                     Spacer()
                     if checking { Button("Confirm") { Task { await memory.confirm(m) } }.buttonStyle(HButtonStyle(.secondary)) }
-                    Button("Why?") { explanationID = m.id; showsExplanation = true }
+                    Button(words: "Why?") { explanationID = m.id; showsExplanation = true }
                     Button("Edit…") { draft = m.content; editing = m }.buttonStyle(HButtonStyle(.link)).disabled(editing != nil)
                     Button(checking ? "Forget…" : "End date or forget…") { selectedMemory = m }
                         .buttonStyle(HButtonStyle(.link))
@@ -929,7 +721,7 @@ struct TasksView: View {
                 .buttonStyle(.plain).accessibilityLabel("Mark \(t.title) as done")
             Text(t.title).foregroundStyle(theme.ink)
             SlackTaskButton(task: t, model: model)
-            Button("Plan…") { planningTask = t.id; showsPlan = true }
+            Button(words: "Plan…") { planningTask = t.id; showsPlan = true }
             Spacer()
             HTag(tag.title, tone: tag == .overdue ? .danger : tag == .today ? .accent : .neutral)
         }
@@ -1168,17 +960,13 @@ struct ActivityView: View {
     private var activity: ActivityStore { model.activity }
 
     private var filterPicker: some View {
-        Picker("Filter", selection: Bindable(activity).filter) {
-            ForEach(ActivityStore.Filter.allCases, id: \.self) { filter in
-                Text(filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue).tag(filter)
-            }
-        }.pickerStyle(.segmented).labelsHidden()
+        HSegments("Filter", selection: Bindable(activity).filter, ActivityStore.Filter.allCases) { filter in filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue }
     }
 
     /// Words that are never broken: with larger text they take a row of their own.
     private var rules: some View {
         HStack {
-            Button("Executions…") { showsExecutions = true }
+            Button(words: "Executions…") { showsExecutions = true }
             Button("Always ask…") { showsAskRules = true }
                 .buttonStyle(HButtonStyle(.secondary))
                 .help("Rules that make one action ask every time, in every mode.")
@@ -1192,12 +980,12 @@ struct ActivityView: View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    filterPicker.frame(minWidth: HeronText.room(380), maxWidth: HeronText.room(440))
+                    filterPicker.fixedSize()
                     Spacer()
                     rules
                 }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
-                    filterPicker.frame(maxWidth: HeronText.room(440))
+                    filterPicker
                     HStack { rules; Spacer(minLength: 0) }
                 }
             }
@@ -1268,7 +1056,7 @@ struct ActivityView: View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
             Text(Fmt.time(e.timestamp)).monospacedDigit().foregroundStyle(theme.ink3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(ActivityStore.egressDetail(e)).font(HeronFont.mono).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle)
+                Text(ActivityStore.egressDetail(e)).font(HeronFont.callout.monospaced()).foregroundStyle(theme.ink).lineLimit(1).truncationMode(.middle)
                 Text(ActivityStore.egressSource(e)).font(HeronFont.sub).foregroundStyle(theme.ink2)
             }
             Spacer(minLength: Spacing.s2)
@@ -1334,7 +1122,7 @@ struct RunsView: View {
                         HStack(alignment: .top, spacing: Spacing.s2) {
                             StepDot(state: state).padding(.top, 6)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
+                                Text(run.title.isEmpty ? "Untitled run" : run.title).nativeWords().foregroundStyle(theme.ink).lineLimit(1)
                                 HStack(spacing: Spacing.s2) {
                                     HTag(state.label, tone: state.tone)
                                     Text(Fmt.time(run.started)).font(HeronFont.sub).monospacedDigit().foregroundStyle(theme.ink3)
@@ -1345,7 +1133,8 @@ struct RunsView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(state.label)")
                     }
-                    .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+                    .scrollContentBackground(.hidden)
+                    .frame(minWidth: 220, idealWidth: HeronText.room(260), maxWidth: HeronText.room(320))
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }

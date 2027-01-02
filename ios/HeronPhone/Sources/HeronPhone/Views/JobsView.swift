@@ -113,8 +113,8 @@ struct JobsView: View {
         HStack(spacing: 12) {
             mark().frame(width: 32).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(Look.ink).lineLimit(2)
-                Text(more).font(.subheadline).foregroundStyle(Look.ink2).lineLimit(2)
+                Text(title).foregroundStyle(Look.ink).lines(2)
+                Text(more).font(.subheadline).foregroundStyle(Look.ink2).lines(2)
             }
         }
         .frame(minHeight: 44)

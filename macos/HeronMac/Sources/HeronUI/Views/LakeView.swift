@@ -122,6 +122,7 @@ final class LakeScene {
 enum LakeGeometry {
     static let size = CGSize(width: 900, height: 220)
     static let waterline = 148.0
+    static let freeSky = 14.0
     static let feet = CGPoint(x: 655, y: 172)
     static let beakInWater = CGPoint(x: 588, y: 173)
 
@@ -129,7 +130,8 @@ enum LakeGeometry {
 
     static func origin(for view: CGSize) -> CGPoint {
         let s = scale(for: view)
-        return CGPoint(x: view.width - size.width * s, y: view.height - size.height * s)
+        // What doesn't fit goes from the water at the bottom: only this much of the sky is above the heron's head.
+        return CGPoint(x: view.width - size.width * s, y: -min(size.height * s - view.height, freeSky * s))
     }
 
     /// A point in the view, as a point in the scene.
@@ -154,6 +156,8 @@ struct LakeView: View {
     var day: LakeDay?
     /// The owner's Heron, which wades in the 3D lake.
     var look = AgentLook()
+    /// Across the whole top of the page, without corners of its own.
+    var edgeToEdge = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
@@ -166,13 +170,13 @@ struct LakeView: View {
     var body: some View {
         // A wide window gives it more height, so filling the width doesn't cut off the heron's head.
         Color.clear
-            .aspectRatio(4.4, contentMode: .fit)
-            .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 300)
+            .aspectRatio(edgeToEdge ? 5 : 4.4, contentMode: .fit)
+            .frame(maxWidth: .infinity, minHeight: edgeToEdge ? 150 : 180, maxHeight: edgeToEdge ? 250 : 300)
             // A picture of the page can't hold the live 3D view, and some computers can't draw it: both keep the painting.
             .overlay {
                 if !snapshotMode, LakeStage3D.canShow { place } else { picture }
             }
-            .clipShape(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: edgeToEdge ? 0 : Radius.sheet, style: .continuous))
             .accessibilityHidden(true)
     }
 

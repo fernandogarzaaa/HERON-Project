@@ -77,6 +77,8 @@ impl Policy {
     /// Whether a yes for good may answer for this call, wherever the turn came from.
     fn always_holds(&self, call: &Call, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
         !matches!(call.effect, Effect::Forbidden | Effect::Refused)
+            // Each trade is the owner's own decision: no standing yes places one.
+            && call.tool != crate::crypto::trade::PLACE
             && !self.owner_asks(call, ctx, narrowing)
             && !crate::show::borrowed(&ctx.store, &ctx.session_id)
             && matches!(ctx.store.kv_read(&format!("words_outside:{}", ctx.session_id)), Ok(None))

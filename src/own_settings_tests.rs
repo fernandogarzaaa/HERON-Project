@@ -158,7 +158,7 @@ async fn only_the_owners_own_conversation_with_heron_changes_settings() {
 async fn what_stays_with_the_user_says_where_it_is() {
     let (_d, app) = app_with(|_| {}).await;
     let ctx = ctx(&app, "user");
-    for (key, place) in [("api_key", "Settings › Model"), ("egress", "Settings › Permissions"), ("agent_link", "Settings › Agent Link"), ("allow_rules", "Settings › Permissions"), ("channel_ceilings", "Settings › Phone"), ("workspace", "Settings › General")] {
+    for (key, place) in [("api_key", "Settings › AI accounts"), ("egress", "Settings › Permissions"), ("agent_link", "Settings › Agent Link"), ("allow_rules", "Settings › Permissions"), ("channel_ceilings", "Settings › Phone"), ("workspace", "Settings › General")] {
         let why = refusal(&json!({"change": {key: "x"}}), &ctx).await.unwrap();
         assert!(why.contains(place) || why.contains("Settings › Permissions"), "{key}: {why}");
         assert!(why.starts_with("Only the user"), "{key}: {why}");

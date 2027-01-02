@@ -20,8 +20,8 @@ final class FollowUpsStoreTests: XCTestCase {
         XCTAssertEqual(FollowUpRequest.close("a/b", state: "done").wire.path, "/follow-ups/a%2Fb/close")
         XCTAssertEqual(FollowUpRequest.settings(mail: true, waitDays: nil).wire.body, .object(["mail": .bool(true)]), "only what changed is sent")
         XCTAssertEqual(FollowUpRequest.me(call: "c1", name: "Sam", false).wire.body, .object(["call": .string("c1"), "name": .string("Sam"), "me": .bool(false)]))
-        XCTAssertEqual(Destination.followUps.title, "Follow-ups")
-        XCTAssertNil(Destination.followUps.shortcutDigit)
+        XCTAssertEqual(Destination.followUps.title, "Waiting on others")
+        XCTAssertEqual(Destination.followUps.parent, .today)
     }
 
     func test_dueComesFirstAndACallShowsItsOwnRows() async {

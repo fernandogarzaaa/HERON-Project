@@ -10,7 +10,6 @@ struct JobsView: View {
     @Environment(\.heronTheme) private var theme
     @State private var starting: SharedRow?
     @State private var removing: SharedRow?
-    @State private var choosesFile = false
 
     private var store: JobsStore { model.jobs }
 
@@ -18,35 +17,30 @@ struct JobsView: View {
         ScreenScaffold(loading: store.loadState.isLoading, failure: store.loadState.failureText, isEmpty: store.jobs == nil,
                        empty: EmptyStateView(title: "Jobs", text: "The list of jobs did not load.")) {
             VStack(alignment: .leading, spacing: Spacing.s5) {
-                HStack(alignment: .top, spacing: Spacing.s3) {
-                    Text("A job is a list of steps \(model.agentName) follows for you. Read the steps, fill in what is yours, and start.")
-                        .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: Spacing.s2)
-                    Button("Open a file…") { choosesFile = true }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isBusy)
-                }
+                onSchedule
                 // A sheet shows its own.
                 if let error = store.error, store.outgoing == nil, store.incoming == nil, starting == nil {
                     Text(error).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                 }
                 if let note = store.note { Text(note).foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true) }
                 if let jobs = store.jobs {
-                    if !jobs.files.isEmpty { section("From someone else", jobs.files) }
-                    section("Ready to use", jobs.ready)
-                    let shownTitle = "Tasks you showed \(model.agentName)"
                     if jobs.shown.isEmpty {
                         VStack(alignment: .leading, spacing: Spacing.s2) {
-                            SectionLabel(shownTitle)
-                            Text("Show \(model.agentName) a task once, and it appears here.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                            heading(Destination.shown.title, "Show \(model.agentName) a task") { model.go(.shown) }
+                            Text("Do a task once while \(model.agentName) follows along. After that you can just ask for it.")
+                                .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        section(shownTitle, jobs.shown)
+                        section(Destination.shown.title, jobs.shown, link: "All of them") { model.go(.shown) }
                     }
+                    if !jobs.files.isEmpty { section("From someone else", jobs.files) }
+                    section("Ready-made", jobs.ready)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task { await store.load() }
-        .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.data]) { result in
+        .task { await store.load(); await model.schedules.load() }
+        .fileImporter(isPresented: Bindable(store).choosesFile, allowedContentTypes: [.data]) { result in
             if case .success(let url) = result { Task { await store.open(url) } }
         }
         .sheet(item: $starting) { row in
@@ -58,9 +52,48 @@ struct JobsView: View {
         } message: { _ in Text("Conversations you already had stay.") }
     }
 
-    private func section(_ title: String, _ rows: [SharedRow]) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
+    private func heading(_ title: String, _ link: String, action: @escaping () -> Void) -> some View {
+        HStack {
             SectionLabel(title)
+            Spacer()
+            Button(link, action: action).buttonStyle(HButtonStyle(.link))
+        }
+    }
+
+    /// The jobs that run by themselves, soonest first. All of them, with pages and triggers, are one click away.
+    private var onSchedule: some View {
+        let all = model.schedules.active + model.schedules.pages.filter(\.enabled)
+        let rows = all.sorted { ($0.nextRun ?? .distantFuture) < ($1.nextRun ?? .distantFuture) }
+        return VStack(alignment: .leading, spacing: Spacing.s2) {
+            heading(Destination.schedules.title, rows.isEmpty ? "Set one up" : "All schedules") { model.go(.schedules) }
+            if rows.isEmpty {
+                Text("Nothing runs by itself yet. A morning brief is a good first one.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+            } else {
+                RowGroup {
+                    ForEach(Array(rows.prefix(5).enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { RowDivider() }
+                        Button { model.go(.schedules) } label: {
+                            HStack(spacing: Spacing.s3) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.name).font(HeronFont.body.weight(.medium)).foregroundStyle(theme.ink).lineLimit(1)
+                                    Text(item.trigger).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
+                                }
+                                Spacer(minLength: Spacing.s2)
+                                if let next = item.nextRun { Text("Next \(HomeWords.moment(next))").font(HeronFont.callout).monospacedDigit().foregroundStyle(theme.ink2) }
+                                Image(systemName: "chevron.right").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, Spacing.s4).padding(.vertical, 10).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func section(_ title: String, _ rows: [SharedRow], link: String? = nil, action: @escaping () -> Void = {}) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s2) {
+            if let link { heading(title, link, action: action) } else { SectionLabel(title) }
             RowGroup {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { RowDivider() }
@@ -71,7 +104,7 @@ struct JobsView: View {
     }
 
     private func jobRow(_ row: SharedRow) -> some View {
-        HStack(alignment: .top, spacing: Spacing.s3) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Spacing.s2) {
                     Text(row.job.name).foregroundStyle(theme.ink).lineLimit(2)
