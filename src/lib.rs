@@ -129,6 +129,7 @@ pub mod server_tls;
 pub mod session_search;
 pub mod share;
 pub mod show;
+pub mod side_by_side;
 pub mod self_evolution;
 pub mod skills;
 mod shell_read;

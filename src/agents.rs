@@ -827,6 +827,7 @@ pub fn roster_block(store: &Store, me: Option<&NamedAgent>, main: &str, can_ask:
             "When the user gives an order to one of them, to several or to everyone, hand it over with `delegate` and the agent's name in `agent`, one call for each. \
              A message with @ and a name is for that agent. An agent does not see this conversation, so put everything it needs in `task`. \
              Only you get its answer: the user does not see it, so give each agent's answer in your reply under that agent's name. \
+             When several of them only have to look something up or give their view, set `look_only` and hand it all out in one reply, so that they work at the same time. \
              Never say what an agent did, thinks or answered unless it told you. Work the user gave to no one in particular is yours; hand over a part only when it clearly suits one of them better.\n",
         );
     }
@@ -1237,9 +1238,43 @@ impl Drop for AtWork {
     }
 }
 
-/// The agent doing handed work in this conversation now.
-pub fn at_work(session_id: &str) -> Option<String> {
-    AT_WORK.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(s, _)| s == session_id).map(|(_, a)| a.clone())
+/// The agents doing handed work in this conversation now, each once. Several can look things up at the
+/// same time; otherwise the last one works and those before it wait for its answer.
+pub fn at_work(session_id: &str) -> Vec<String> {
+    let all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<String> = vec![];
+    for (_, agent) in all.iter().filter(|(s, _)| s == session_id) {
+        out.retain(|a| a != agent);
+        out.push(agent.clone());
+    }
+    out
+}
+
+/// Of several agents at work at the same time, the one whose question the owner sees. In memory only.
+static ASKS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
+/// Shows that it is `agent` who asks in `session_id`, until it is dropped.
+pub(crate) struct Asks(String);
+
+impl Asks {
+    pub(crate) fn start(session_id: &str, agent: String) -> Self {
+        ASKS.lock().unwrap_or_else(|e| e.into_inner()).push((session_id.into(), agent));
+        Asks(session_id.into())
+    }
+}
+
+impl Drop for Asks {
+    fn drop(&mut self) {
+        // One asks at a time in a conversation.
+        ASKS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(s, _)| *s != self.0);
+    }
+}
+
+/// Whose question waits in this conversation: of those at work on what it was handed, the one that asks.
+/// None when nothing was handed out.
+pub fn who_asks(session_id: &str) -> Option<String> {
+    let asks = ASKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(s, _)| s == session_id).map(|(_, a)| a.clone());
+    asks.or_else(|| at_work(session_id).pop())
 }
 
 /// Tools whose work runs later, outside the conversation that asked for it.

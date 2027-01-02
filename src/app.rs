@@ -1605,6 +1605,7 @@ impl App {
             handed_to: vec![],
             handed: None,
             settings: None,
+            beside: None,
         }
     }
 

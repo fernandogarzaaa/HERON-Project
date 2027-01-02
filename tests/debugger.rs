@@ -54,6 +54,7 @@ async fn a_scripted_turn_leaves_a_redacted_trace() {
         handed_to: vec![],
         handed: None,
         settings: None,
+        beside: None,
     };
     let mut session = Session::create(&store, "debug").unwrap();
     agent.run_turn(&mut session, "read the note", &heron::agent::null_sink()).await.unwrap();
@@ -96,6 +97,7 @@ fn agent_for(store: Store, ws: std::path::PathBuf, cfg: Config, llm: Arc<dyn her
         handed_to: vec![],
         handed: None,
         settings: None,
+        beside: None,
     }
 }
 
