@@ -88,9 +88,11 @@ class Owner:
         return [json.loads(line) for line in answer.stdout.splitlines()]
 
     def words(self, window=None, pid=None):
-        """All the text on the screen, as one string."""
+        """All the text on the screen, as one string, but for the release notes of an update on offer: they name what the older release lacks."""
         lines = []
         for e in self.look(pid):
+            if e["window"] == "Software Update" and e["role"] == "AXTextArea":
+                continue
             if window is None or e["window"] == window:
                 lines += [x for x in [*e["labels"], e["value"]] if x]
         return "\n".join(dict.fromkeys(lines))
