@@ -27,8 +27,8 @@
 - On Mac, the sidebar can show all your conversations, not only the 8 newest: press **Show all**.
 - On Mac, opening a conversation picks the agent it belongs to, so your reply stays in it. In a new conversation, "@Name" talks to that agent.
 - The note about subscription logins under **Keep working while I'm away** now opens Settings > Model, where that switch is.
-- On iPhone, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
-- On iPhone, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
+- With the next iPhone version, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
+- With the next iPhone version, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
 
 ## 0.4.2 — 2027-01-01
 
