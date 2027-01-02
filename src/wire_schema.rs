@@ -183,6 +183,8 @@ pub struct ApprovalRequestWire {
     pub can_session: bool,
     pub tainted: bool,
     pub session_id: Option<String>,
+    pub asker: Option<String>,
+    pub quiet: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -201,6 +203,7 @@ pub struct ParkedApprovalWire {
     pub always_text: Option<String>,
     pub always_site: Option<String>,
     pub always_site_text: Option<String>,
+    pub chat: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]

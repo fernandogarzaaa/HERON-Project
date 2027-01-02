@@ -35,9 +35,9 @@ final class NotificationSenderTests: XCTestCase {
             return grants
         }
 
-        func add(identifier: String, title: String, body: String, suggestion: Int?) async throws {
+        func add(_ note: OwnerNote) async throws {
             if addFails { throw Failure() }
-            lock.withLock { _added.append((identifier, title, body)) }
+            lock.withLock { _added.append((note.identifier, note.title, note.body)) }
         }
     }
 
@@ -49,7 +49,7 @@ final class NotificationSenderTests: XCTestCase {
     }
 
     private func send(_ center: FakeCenter, _ log: Log) async -> NotificationSender.Outcome {
-        await NotificationSender(center: center, log: { log.append($0) }).send(title: "Digest", body: "All done.", identifier: "heron.notification.0.3")
+        await NotificationSender(center: center, log: { log.append($0) }).send(OwnerNote(title: "Digest", body: "All done.", identifier: "heron.notification.0.3"))
     }
 
     func test_allowedPostsWithoutAskingAgain() async {

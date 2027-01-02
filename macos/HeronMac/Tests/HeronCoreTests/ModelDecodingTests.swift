@@ -385,6 +385,7 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(a.detail, "later.txt")
         XCTAssertEqual(a.risk, "write")
         XCTAssertEqual(a.sessionID, "d7b37882d0ad")
+        XCTAssertEqual(a.chat, "Save a plan as plan.md")
         XCTAssertEqual(a.origin, "user")
         XCTAssertEqual(a.status, "new")
         XCTAssertFalse(a.tainted)
@@ -617,6 +618,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertFalse(request.tainted)
         XCTAssertEqual(request.sessionID, "session-1")
         XCTAssertTrue(request.detail.hasPrefix("Create plan.md (75 bytes)\n"))
+        XCTAssertEqual(request.asker, "Heron")
+        XCTAssertFalse(request.quiet)
 
         XCTAssertEqual(events[3].kind, .approvalResolved(id: "approval-1", decision: "once"))
         XCTAssertEqual(events[4].kind, .toolStart(id: "tool-1", name: "write_file", summary: "plan.md", risk: "write"))

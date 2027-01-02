@@ -263,6 +263,38 @@ public final class PhoneModel {
             Task { await enrol() }
         }
     }
+    /// Whether iOS lets Heron notify. Nil until the owner was asked.
+    public var mayNotify: Bool? {
+        didSet {
+            guard oldValue != mayNotify else { return }
+            if mayNotify == true { enrolled = [] }
+            hushed = []
+            Task { await enrol() }
+        }
+    }
+    /// Apple would not take this phone for notifications, for now.
+    public var appleRefused = false
+    /// The last try to give the computer this phone's address failed.
+    private(set) var enrolFailed = false
+    /// The computers that were told to send nothing here, since iOS would not show it.
+    @ObservationIgnored private var hushed: Set<String> = []
+
+    /// How notifications from the computer on screen stand.
+    enum Notices: Equatable {
+        /// iOS doesn't allow them.
+        case off
+        /// Something failed on the way. It is tried again.
+        case failed
+        /// The computer sends none.
+        case unused
+        case waiting, on
+    }
+    var notices: Notices {
+        if mayNotify == false { return .off }
+        if status == .awake, pushRelay == nil { return .unused }
+        if appleRefused || enrolFailed { return .failed }
+        return address == nil ? .waiting : .on
+    }
     @ObservationIgnored private let pushKeys: any PushKeys
     @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
     @ObservationIgnored private let registerCard: @Sendable (URL, String, String) async throws -> String
@@ -330,9 +362,14 @@ public final class PhoneModel {
         let list = [paired] + computers.filter { $0.fingerprint != made.fingerprint }
         try save(list)
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
+            // Only the old pairing's own link can end its notifications. Nothing waits for it, so pairing goes on when nobody answers.
+            let before = connect(old)
+            Task { try? await before.notify(at: nil) }
+            pushKeys.forget(old.id)
             signer.forget(old.id)
             outbox.pageEdits(for: old.id).map(pages.letGo)
             outbox.move(from: old.id, to: made.id)
+            reach.move(from: old.id, to: made.id)
         }
         computers = list
         choose(made.id)
@@ -373,7 +410,7 @@ public final class PhoneModel {
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
         clearEvolutionStudio()
         ring(nil)
-        (heardAt, askedFor, address) = (nil, nil, nil)
+        (heardAt, askedFor, address, enrolFailed) = (nil, nil, nil, false)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
         (ai, asksAI, allowedAI, kept) = (nil, false, Self.allowed(id, settings), [])
@@ -432,6 +469,8 @@ public final class PhoneModel {
     func resume(foreground: Bool) {
         try? read()
         reach.places.reread()
+        // An empty list may be one that could not be made out, so it takes nothing away.
+        if hasRead, !computers.isEmpty { reach.places.keep(only: Set(computers.map(\.id) + [Self.demoID])) }
         guard let link else { return }
         if foreground { focus?.publish(waiting: focusWaiting) }
         if listening != nil {
@@ -596,6 +635,14 @@ public final class PhoneModel {
         guard !enrolling else { return }
         enrolling = true
         defer { enrolling = false }
+        if mayNotify == false {
+            // Otherwise the computer goes on believing that its questions are seen here.
+            guard reads.connected, let id = chosen, let link, !hushed.contains(id) else { return }
+            hushed.insert(id)
+            address = nil
+            do { try await link.notify(at: nil) } catch { hushed.remove(id) }
+            return
+        }
         while reads.connected, let id = chosen, let link, let relay = pushRelay,
               let token = pushToken, !enrolled.contains(id) {
             let session = notificationSession, selection = linkSelection, connection = reads.session
@@ -609,9 +656,10 @@ public final class PhoneModel {
                 try await link.notify(at: PushAddress(address: address, key: key))
                 guard current() else { continue }
                 self.address = address
+                enrolFailed = false
                 enrolled.insert(id)
             } catch {
-                if current(), connection == reads.session { return }
+                if current(), connection == reads.session { return enrolFailed = true }
             }
         }
     }

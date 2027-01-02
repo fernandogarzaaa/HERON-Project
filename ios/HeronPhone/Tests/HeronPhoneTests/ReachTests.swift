@@ -342,6 +342,32 @@ final class ReachTests: XCTestCase {
         XCTAssertNil(later.unconfirmed)
     }
 
+    func testPairingAgainKeepsTheSwitchesAndPlaceJobsAndDropsThoseOfNoComputer() async throws {
+        let reach = made(), suite = "heron-tests-\(UUID().uuidString)"
+        let one = Computer(id: "one", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        let model = PhoneModel(vault: MemoryVault([one]), pushKeys: OfficeKeys(), signer: OpenSigner(), settings: settings,
+                               outbox: Outbox(folder: FileManager.default.temporaryDirectory.appending(path: suite)),
+                               reach: reach, connect: { _ in DemoLink() })
+        defer { model.pause() }
+        await flip(reach, .calendar)
+        await flip(reach, .places)
+        let job = PlaceJob(computer: "one", spot: phone.spots[0], leaving: true, words: "Tell me what is open")
+        _ = await reach.places.save(job)
+        reach.places.miss(job)
+        _ = await reach.places.save(PlaceJob(computer: "gone", spot: phone.spots[0], leaving: true, words: "Nobody can do this"))
+
+        model.resume()
+        XCTAssertEqual(reach.places.all.map(\.computer), ["one"])
+        XCTAssertEqual(watcher.watched.map(\.computer), ["one"], "iOS no longer watches for it")
+
+        try model.keep(Computer(id: "two", name: "one", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k2"))
+        XCTAssertEqual(reach.places.jobs(for: "two").map(\.id), [job.id])
+        XCTAssertEqual(reach.places.missed(for: "two").map(\.id), [job.id])
+        XCTAssertEqual(watcher.watched.map(\.computer), ["two"])
+        XCTAssertTrue(reach.isOn(.calendar, for: "two") && reach.isOn(.places, for: "two"))
+        XCTAssertFalse(reach.isOn(.calendar, for: "one"))
+    }
+
     func testTheWordsForACalendar() throws {
         var day = Calendar(identifier: .gregorian)
         day.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Lisbon"))

@@ -14,7 +14,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 
 | | |
 |---|---|
-| **Local-first** | One process, one SQLite file in `~/.heron`. No account, no telemetry, no server. Conversations go to the AI model you choose. Web search and page fetches are on from the start and send the query or address to the search service or the site; you can turn them off under Settings › Abilities. Things you switch on send what they need to the service involved: a remote embedding model (the text being remembered), Telegram (your messages and Heron's replies), an email or calendar account you connect (your sign-in, to your own provider), and any app you connect on the Plugins page or through MCP. |
+| **Local-first** | One process, one SQLite file in `~/.heron`. No account, no telemetry, no server. Conversations go to the AI model you choose. Web search and page fetches are on from the start and send the query or address to the search service or the site; you can turn them off by asking Heron, or under Settings › Abilities in the browser app. Things you switch on send what they need to the service involved: a remote embedding model (the text being remembered), Telegram (your messages and Heron's replies), an email or calendar account you connect (your sign-in, to your own provider), and any app you connect on the Plugins page or through MCP. |
 | **Uses the CLI you already pay for** | The main way to connect a model is a CLI you are already logged in to, such as Claude Code or Codex. Heron never reads the CLI's login, and runs the CLI with its own tools off, inside a sandbox on macOS. Any OpenAI-compatible endpoint works too: OpenRouter, OpenAI, or a model running entirely on your machine (Ollama, LM Studio), with automatic retry and fallback models. |
 | **Memory that works offline** | Hybrid retrieval (SQLite FTS5 keyword search + vector similarity, fused and weighted by importance and recency). Embeddings are computed locally with no API call; a remote embedding model is optional. Near-duplicates are merged, and credentials are redacted before anything is stored. |
 | **Safety you can reason about** | Every tool call is classified (safe / network / write / exec / dangerous / forbidden) and checked against the permission mode and your allow/deny rules. Catastrophic commands are blocked in every mode. File writes are checkpointed and undoable. Fetches cannot reach localhost or your LAN. |
@@ -101,7 +101,7 @@ Notes:
 - On Windows and Linux, Heron keeps its earlier behaviour and shows no risk notice. Windows binaries are unsigned and SmartScreen may require More info → Run anyway; Windows also has no command sandbox.
 - The window is the Mac app. Windows and Linux packages are the command-line tool.
 - Your data lives in the `.heron` folder in your home folder. Uninstalling Heron leaves it in place.
-- To remove Heron: drag it out of Applications (macOS), use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
+- To remove Heron: on a Mac, turn off **Launch Heron at login** in Settings › General if you turned it on, then drag it out of Applications. Or use "Add or remove programs" or delete `%LOCALAPPDATA%\Programs\Heron` (Windows), or run `~/.local/share/heron/install.sh --uninstall` (Linux).
 
 ### Build from source
 

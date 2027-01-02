@@ -110,6 +110,9 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
             if let Some(said) = Some(m).filter(|m| m.role == "user").and_then(|m| m.text().strip_prefix(crate::link::SPOKEN_MARK)) {
                 shown["content"] = json!(said.trim_start());
             }
+            if let Some(said) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::app::shown_approved_later(m.text())) {
+                shown["content"] = json!(said);
+            }
             // The model's marks become the sources the owner can open.
             if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);
@@ -118,7 +121,7 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
             shown
         })
         .collect();
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "borrowed": crate::show::borrowed(&st.app.store, &id), "team": crate::team::is_team(&st.app.store, &id)})))
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "agent": crate::agents::session_agent(&st.app.store, &id), "borrowed": crate::show::borrowed(&st.app.store, &id), "team": crate::team::is_team(&st.app.store, &id)})))
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
@@ -162,7 +165,8 @@ impl WebApprover {
         let app = &self.state.app;
         let (tx, mut rx) = oneshot::channel();
         let event = json!({"type": "approval", "id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail,
-            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "always_site": req.always_site.as_ref().filter(|_| req.always_site_rule().is_some()), "always_site_text": req.always_site_text(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot});
+            "always_rule": req.always_rule, "can_always": req.can_always(), "always_text": req.always_text(), "always_serious": req.always_serious(), "always_site": req.always_site.as_ref().filter(|_| req.always_site_rule().is_some()), "always_site_text": req.always_site_text(), "can_session": req.can_session(), "tainted": req.tainted, "bot": self.bot,
+            "asker": self.bot.clone().unwrap_or_else(|| super::phone_push::who(&self.state, &self.session_id)), "quiet": app.cfg().quiet_now()});
         self.state.approvals.lock().unwrap().insert(id.to_string(), super::PendingApproval { session_id: self.session_id.clone(), run_id: self.run_id.clone(), event: event.clone(), call: super::approvals::AskedCall::of(req), tx });
         // The approval waits on the bus, not on one connection: any client can answer it.
         app.events.publish(&self.session_id, &self.run_id, event);
@@ -712,7 +716,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
     let origin = if remote { "Phone" } else { "Shortcuts" };
-    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: origin.into() }));
+    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover::new(st.app.store.clone(), origin, Some(st.app.events.clone()))));
     // A turn asked from another device runs under that channel's ceiling (ask by default), as a
     // Telegram turn does, not at the desktop mode.
     if remote {

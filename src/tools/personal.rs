@@ -297,17 +297,26 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
         let id = ctx.store.add_trigger(&name, &trigger, prompt, "")?;
         ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
         changes::note_row(&ctx.store, RowTable::Schedules, id, None);
-        return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).", crate::schedule::describe_trigger(&trigger)));
+        return Ok(format!("set up #{id} '{name}': {}. It is checked while Heron is running (files within a minute, email about every half hour).{}", crate::schedule::describe_trigger(&trigger), will_wait(ctx)));
     }
     let when = parse_when(when_text, chrono::Local::now())?;
     let id = ctx.store.add_schedule(&name, &when.cron, prompt, when.next_run, "")?;
     ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
     changes::note_row(&ctx.store, RowTable::Schedules, id, None);
     Ok(format!(
-        "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.",
+        "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.{}",
         if when.cron.is_empty() { "one time".to_string() } else { format!("recurring ({})", when.cron) },
-        fmt_ts(when.next_run)
+        fmt_ts(when.next_run),
+        will_wait(ctx)
     ))
+}
+
+/// What to add when a new schedule would be held, so the owner hears it now and not when it is due.
+fn will_wait(ctx: &ToolCtx) -> String {
+    if !crate::accounts::subscription_held(&ctx.cfg) {
+        return String::new();
+    }
+    format!(" But it will wait instead of running, because schedules may not use the subscription login yet. Tell the user now, and that they can allow it in {}.", crate::accounts::UNATTENDED_SWITCH)
 }
 
 /// Whether a page watch that looks until something happens has seen it.
@@ -322,7 +331,7 @@ async fn schedule_list(_args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Ok("nothing scheduled".into());
     }
     let state = |s: &crate::store::Schedule| {
-        let over = if s.cron.is_empty() { s.next_run.is_none() } else { page_watch_is_over(&ctx.store, s) };
+        let over = if s.cron.is_empty() { s.next_run.is_none() && !s.enabled } else { page_watch_is_over(&ctx.store, s) };
         if !s.enabled && over {
             return "finished".to_string();
         }
@@ -1618,4 +1627,17 @@ mod tests {
         assert!(task_update(&json!({"id": id, "title": "  "}), &ctx).await.is_err());
     }
 
+
+    #[tokio::test]
+    async fn a_new_schedule_says_when_it_will_wait_for_the_subscription_switch() {
+        let mut cfg = crate::config::Config::default();
+        cfg.llm.provider = "claude-cli".into();
+        let mut ctx = ToolCtx { cfg: std::sync::Arc::new(cfg.clone()), ..crate::permissions::test_ctx(false) };
+        let said = schedule_add(&serde_json::json!({"when": "in 30m", "prompt": "call mom"}), &ctx).await.unwrap();
+        assert!(said.contains("will wait") && said.contains("Let schedules use a subscription login"), "{said}");
+        cfg.llm.allow_unattended_subscription = true;
+        ctx.cfg = std::sync::Arc::new(cfg);
+        let said = schedule_add(&serde_json::json!({"when": "in 30m", "prompt": "call mom"}), &ctx).await.unwrap();
+        assert!(!said.contains("will wait"), "{said}");
+    }
 }

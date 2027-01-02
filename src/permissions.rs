@@ -1049,12 +1049,48 @@ pub struct ParkingApprover {
     pub store: crate::store::Store,
     /// What Heron was doing (shown to the user with the request).
     pub origin: String,
+    /// Where a new request is announced, as a chat's question is. `None` announces nothing.
+    pub events: Option<crate::events::EventBus>,
+    /// What it kept so far.
+    pub asked: std::sync::Arc<Asked>,
+}
+
+/// What a [`ParkingApprover`] kept for the owner.
+#[derive(Default)]
+pub struct Asked {
+    first: std::sync::OnceLock<i64>,
+    first_new: std::sync::OnceLock<i64>,
+}
+
+impl Asked {
+    /// The waiting request to show: the first new one, else the first that waited already.
+    pub fn step(&self) -> Option<i64> {
+        self.first_new.get().or(self.first.get()).copied()
+    }
+
+    /// Whether a new request was announced.
+    pub fn announced(&self) -> bool {
+        self.first_new.get().is_some()
+    }
+}
+
+impl ParkingApprover {
+    pub fn new(store: crate::store::Store, origin: impl Into<String>, events: Option<crate::events::EventBus>) -> Self {
+        ParkingApprover { store, origin: origin.into(), events, asked: Default::default() }
+    }
 }
 
 #[async_trait]
 impl Approver for ParkingApprover {
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        let parked = self.store.park_approval(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &self.origin);
+        let parked = self.store.park_approval_once(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &self.origin);
+        if let Ok((id, new)) = &parked {
+            let _ = self.asked.first.set(*id);
+            if let Some(events) = self.events.as_ref().filter(|_| *new) {
+                events.publish(&req.session_id, "", serde_json::json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+                let _ = self.asked.first_new.set(*id);
+            }
+        }
         Approval::Deny(Some(match parked {
             Ok(_) => PARKED_FOR_LATER.into(),
             Err(_) => "no human is available to approve this (unattended run)".into(),

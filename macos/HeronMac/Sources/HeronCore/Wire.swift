@@ -155,7 +155,7 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String?; var sources: [FileSource]? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool?; var agent: String? }
         let d = try decode(DTO.self, data)
         let isTeam = d.team ?? false
 
@@ -196,7 +196,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false, agent: d.agent)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -232,12 +232,12 @@ public enum CoreWire {
         struct DTO: Decodable {
             var id: Int; var ts: Int; var sessionId: String; var tool: String; var summary: String; var detail: String
             var risk: String; var tainted: Bool; var origin: String; var status: String; var card: String; var alwaysText: String?
-            var alwaysSite: String?; var alwaysSiteText: String?
+            var alwaysSite: String?; var alwaysSiteText: String?; var chat: String?
         }
         return try decode([DTO].self, data).map {
             ParkedApproval(id: $0.id, timestamp: date($0.ts), sessionID: $0.sessionId, tool: $0.tool, summary: $0.summary, detail: $0.detail,
                            risk: $0.risk, tainted: $0.tainted, origin: $0.origin, status: $0.status, card: $0.card, alwaysText: $0.alwaysText,
-                           alwaysSite: $0.alwaysSite, alwaysSiteText: $0.alwaysSiteText)
+                           alwaysSite: $0.alwaysSite, alwaysSiteText: $0.alwaysSiteText, chat: $0.chat)
         }
     }
 
@@ -943,7 +943,8 @@ public enum CoreWire {
                                           tainted: o["tainted"] as? Bool ?? false, outsideSource: o["outside_source"] as? String,
                                           reason: o["reason"] as? String ?? (o["bot"] as? String).map { "\($0) is asking." }, sessionID: sessionID,
                                           alwaysText: o["always_text"] as? String, alwaysSerious: o["always_serious"] as? Bool ?? false,
-                                          alwaysSite: o["always_site"] as? String, alwaysSiteText: o["always_site_text"] as? String)
+                                          alwaysSite: o["always_site"] as? String, alwaysSiteText: o["always_site_text"] as? String,
+                                          asker: filled(o["asker"] as? String), quiet: o["quiet"] as? Bool ?? false)
             return make(.approval(request))
         case "approval_resolved": return make(.approvalResolved(id: try str("id"), decision: try str("decision")))
         case "approval_parked": return make(.approvalParked(id: try str("id"), parkedID: try int("parked_id")))
@@ -957,7 +958,8 @@ public enum CoreWire {
             }
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
-                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int))
+                                      kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int,
+                                      quiet: o["quiet"] as? Bool ?? false, parked: o["parked_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text"), line: filled(o["line"] as? String)))
