@@ -21,6 +21,7 @@ mod suggestions;
 mod kv;
 pub mod waiting;
 mod opinions;
+mod stand_in;
 mod organism;
 mod evolution;
 mod self_evolution;
@@ -34,6 +35,7 @@ mod measurement;
 pub use intelligence::{all_satisfied, Immutable, TaskBusy};
 
 pub use migrations::SCHEMA_VERSION;
+pub use stand_in::AskedStep;
 pub use pool::{backup_dir, damaged_database_guidance};
 pub(crate) use pool::{needs_upgrade, working_processes};
 
@@ -689,6 +691,7 @@ impl Store {
         }
         let opinions = opinions::about(id);
         tx.execute("DELETE FROM kv WHERE substr(k, 1, length(?1)) = ?1", [&opinions])?;
+        tx.execute("DELETE FROM kv WHERE substr(k, 1, length(?1)) = ?1", [&stand_in::about(id)])?;
         crate::changes::session_deleted(tx, id)?;
         for table in ["approvals", "checkpoints"] {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"), [id])?;

@@ -660,6 +660,10 @@ struct MemoryView: View {
     private var memory: MemoryStore { model.memory }
 
     var body: some View {
+        if model.standIn.isOpen { StandInView(model: model) } else { memories }
+    }
+
+    private var memories: some View {
         VStack(spacing: 0) {
             ScreenScaffold(loading: memory.loadState.isLoading, failure: memory.loadState.failureText,
                            isEmpty: memory.isFirstUse || memory.noResults,
@@ -669,6 +673,9 @@ struct MemoryView: View {
                         Text("What \(model.agentName) knows about you").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                         Text("Facts are saved on this Mac. Your AI provider may receive confirmed facts with your question. Use Review to renew expired facts or check new ones.")
                             .foregroundStyle(theme.ink2)
+                        Button("How well I know you") { model.standIn.isOpen = true }
+                            .buttonStyle(HButtonStyle(.link))
+                            .help("See how often \(model.agentName) guesses what you answer.")
                     }
                     controls
                     if !memory.toCheck.isEmpty { section("To check", memory.toCheck, checking: true) }
@@ -728,6 +735,7 @@ struct MemoryView: View {
                     reviewing = true
                 }
                 .buttonStyle(HButtonStyle(.secondary))
+                Button("How well I know you") { model.standIn.isOpen = true }.buttonStyle(HButtonStyle(.link))
             }
         }
     }

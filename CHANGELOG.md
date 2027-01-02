@@ -59,6 +59,9 @@
 - Settings › General has switches for the morning brief, meetings, urgent email and quiet hours. Turning on Agent Link for the first time turns the first three on, as its page says.
 - The "Phone connection" line in Settings is gone. It only ever meant Telegram, and said "Not connected" with an iPhone paired.
 - The button about schedules under "Keep working while I'm away" opens the page that has the switch.
+## Unreleased
+
+- **How well I know you**, in Memory on the Mac: Heron guesses how you answer its questions, without seeing your answer, and shows how often it is right compared with always guessing yes. It is off until you start it, keeps to a daily limit you choose, and a guess never sends, approves or pays anything. See [How well I know you](docs/features/how-well-i-know-you.md).
 
 ## 0.4.2 — 2027-01-01
 

@@ -119,6 +119,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var practiceHook: (@Sendable (PracticeRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var standInHook: (@Sendable (StandInRequest) async throws -> Data?)?
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
     private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
@@ -445,6 +446,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { showHook = hook }
     }
 
+    /// Tests: answers requests about guessed answers before the preview does. Returning nil falls through to it.
+    public func interceptStandIn(_ hook: (@Sendable (StandInRequest) async throws -> Data?)?) {
+        lock.withLock { standInHook = hook }
+    }
+
     /// Tests: answers follow-up requests before the preview does. Returning nil falls through to it.
     public func interceptFollowUps(_ hook: (@Sendable (FollowUpRequest) async throws -> Data?)?) {
         lock.withLock { followUpsHook = hook }
@@ -653,6 +659,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
         guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
         return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
+    }
+
+    public func standIn(_ request: StandInRequest) async throws -> Data {
+        if let hook = lock.withLock({ standInHook }), let data = try await hook(request) { return data }
+        return Data(#"{"on":false,"daily":100,"left_today":100,"answered":0,"to_guess":0,"calls":0,"dollars":null,"has_guesses":false,"waiting":0,"before":0,"score":{"total":0,"right":0,"yes":0,"yes_right":0,"no":0,"no_right":0,"verdict":"early"},"kinds":[],"guesses":[],"note":null}"#.utf8)
     }
 
     public func followUps(_ request: FollowUpRequest) async throws -> Data {

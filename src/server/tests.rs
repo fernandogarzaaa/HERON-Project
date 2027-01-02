@@ -18,6 +18,7 @@
     mod move_backup;
     mod debug;
     mod guardrails;
+    mod stand_in;
     mod model_privacy;
     mod paid_text_routes;
     use super::*;
