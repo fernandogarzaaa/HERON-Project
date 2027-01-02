@@ -137,8 +137,12 @@ pub struct EvolutionConfig {
     pub signing: String,
     /// How long an Accept nonce stays valid, in seconds.
     pub approval_ttl_secs: u64,
-    /// When a checkout is configured, a clean capability gap drafts a candidate on its own.
+    /// When a checkout is configured, a clean capability gap writes a note about it into a copy of the
+    /// checkout on its own. Off: a gap is remembered, and a real change is offered when the user asks.
     pub auto_draft: bool,
+    /// When Heron finished a change to its own code and its checks passed, open the draft pull request
+    /// without waiting for the owner to look first. Only the owner switches it, at the computer.
+    pub open_pull_request: bool,
 }
 
 impl Default for EvolutionConfig {
@@ -151,7 +155,8 @@ impl Default for EvolutionConfig {
             research: "offline".into(),
             signing: "unsigned".into(),
             approval_ttl_secs: 1800,
-            auto_draft: true,
+            auto_draft: false,
+            open_pull_request: false,
         }
     }
 }

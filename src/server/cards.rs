@@ -100,7 +100,10 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             let session = outside_session(store, &card.title)?;
             if crate::proactive::offer::is_own_code(&card) {
                 let cfg = st.app.cfg();
-                if let Err(e) = crate::project_copy::create(store, &cfg, &session.id, std::path::Path::new(cfg.evolution.repo_path.trim()), &card.title) {
+                let (db, sid, title) = (store.clone(), session.id.clone(), card.title.clone());
+                // It asks the remote for the newest code first, which can take a while.
+                let made = tokio::task::spawn_blocking(move || crate::evolution::own_change::start(&db, &cfg, &sid, &title)).await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                if let Err(e) = made {
                     store.delete_session(&session.id)?;
                     return Err(bad(&format!("Heron could not make a copy of its code: {e:#}")));
                 }
@@ -115,6 +118,10 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
             }
             // Two requests can both have read the card as open. The one that marks it starts the work.
             if !store.claim_card(card.id, &sid)? {
+                if crate::proactive::offer::is_own_code(&card) {
+                    let (db, id) = (store.clone(), sid.clone());
+                    let _ = tokio::task::spawn_blocking(move || crate::project_copy::discard(&db, &id, true)).await;
+                }
                 store.delete_session(&sid)?;
                 return stale();
             }

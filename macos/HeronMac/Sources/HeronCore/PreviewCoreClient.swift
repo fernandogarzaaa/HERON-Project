@@ -735,6 +735,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .idlePass: return Data(#"{"memory_proposals":[],"skill_proposals":[]}"#.utf8)
         case .consolidate, .distill: return Data(#"{"proposals":[]}"#.utf8)
         case .organismRuns: return Data(#"{"runs":[]}"#.utf8)
+        case .ownCode, .setOwnCode: return Data(#"{"version":"1.0.0-preview","commit":null,"repository":"https://github.com/fernandogarzaaa/HERON-Project","folder":null,"missing":false,"suggested":[],"official":false,"open_pull_request":false,"changes":[],"gaps":[]}"#.utf8)
         case .createOrganismRun: return Data(#"{"id":"","goal":"","status":"active","stop_reason":"","iteration":0,"created_at":0,"updated_at":0}"#.utf8)
         default: return Data(#"{"candidate":{"id":"","title":"","diagnosis":"","proposed_plan":"","diff_patch":"","fence_verdict":"deny","status":"Proposed","approval_nonce":"","approval_diff_hash":"","approval_expires_at":0,"origin_tainted":false,"research_tainted":true,"regression_test_summary":"","rollback_reason":"","references":[]}}"#.utf8)
         }

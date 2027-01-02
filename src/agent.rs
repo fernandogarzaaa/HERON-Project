@@ -2022,6 +2022,13 @@ impl Agent {
                     return Done::clean(refusal, Settled::Refused);
                 }
             }
+            // And a release that is not its maker's to prepare, or not asked for here.
+            if name == crate::own_code::release::TOOL {
+                if let Some(refusal) = crate::own_code::release::refusal(ctx) {
+                    self.audit(&ctx.session_id, name, "", "refused", refusal, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                    return Done::clean(format!("Not prepared: {refusal}."), Settled::Refused);
+                }
+            }
             let summary = tool.summary(&args);
             let risk = tool.risk(&args, ctx);
             let target = tool.read_target(&args, ctx);
@@ -3291,6 +3298,8 @@ pub(crate) mod tests {
             ("phone_add", json!({"kind": "reminder", "title": "Buy milk"}), ExternalWrite),
             ("phone_place_job", json!({"place": "Office", "when": "leaving", "job": "x"}), LocalRead),
             ("request_evolution", json!({"capability": "export a calendar", "why": "there is no ics tool"}), LocalStateWrite),
+            ("my_code", json!({"about": "updating"}), LocalRead),
+            ("prepare_release", json!({"version": "99.0.0"}), Privileged),
         ];
         // Built in on a Mac only (src/tools/mail_draft.rs).
         #[cfg(target_os = "macos")]

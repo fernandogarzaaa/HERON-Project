@@ -12,6 +12,20 @@ computer it runs on, whether you are writing from your phone or from here, the
 apps, phones and other computers that are connected, and which features and tools
 are off and how to switch them on. Your API keys are never part of the answer.
 
+## How it is made
+
+- "How do your approvals work in your own code?"
+- "What is new in this version?"
+- "How are you built and published?"
+- "How do I update you?"
+
+Every release carries a copy of its own source code, so Heron reads the code of the
+version you are running and needs no network for it. It names its version and the
+commit it was built from. Reading changes nothing, and the code is public anyway.
+
+Heron knows itself in this sense: its code, its state and its limits. It does not
+claim feelings or consciousness.
+
 ## Changing settings by asking
 
 - "Be quiet from ten at night until seven."
@@ -72,15 +86,6 @@ there. It waits five minutes. If someone once chose Don't Allow, Heron says so a
 where to switch it on, because the Mac does not ask again.
 
 **A change to Heron itself.** If nothing fits, Heron can offer to change its own
-code. This needs a copy of the code on this computer:
-
-```toml
-[evolution]
-repo_path = "/path/to/HERON-Project"
-```
-
-The offer is a card with the whole plan, and nothing starts until you approve it.
-The work is done in a separate copy, where Heron asks before it writes. You read
-the changes and decide whether to bring them into the project. The Heron you are
-running does not change by this. A conversation with outside content, a scheduled
-job, a shared room or a bot that works by itself can't make such an offer.
+code. See [Heron changes its own code](own-code.md). A conversation with outside
+content, a scheduled job, a shared room or a bot that works by itself can't make
+such an offer.

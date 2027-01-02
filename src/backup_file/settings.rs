@@ -306,7 +306,7 @@ mod tests {
         all.computer.enabled = true;
         all.llm.env_key_for = "https://x y".into();
         all.conversations.expire_after_days = 1;
-        all.evolution.auto_draft = false;
+        all.evolution.auto_draft = true;
         all.inherit.enabled = true;
         all.axiom.enabled = false;
         all.trace.otlp_endpoint = "http://127.0.0.1:4318/v1/traces".into();
