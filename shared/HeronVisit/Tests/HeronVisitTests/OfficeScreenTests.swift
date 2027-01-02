@@ -35,6 +35,9 @@ final class OfficeScreenTests: XCTestCase {
 
     func testAFingerBringsWhoeverIsOutOfSightIntoView() throws {
         let stage = office(team(12))
+        // Close enough that not everyone fits.
+        stage.zoom(by: 2.5)
+        stage.frame(1.0 / 60)
         let hidden = try XCTUnwrap(stage.heads().first { $0.away == .right || $0.away == .left })
         let way: CGFloat = hidden.away == .right ? -60 : 60
         var seen = false
@@ -48,6 +51,9 @@ final class OfficeScreenTests: XCTestCase {
 
     func testChoosingSomeoneBringsTheCameraToThem() throws {
         let stage = office(team(12))
+        // Close enough that not everyone fits.
+        stage.zoom(by: 2.5)
+        stage.frame(1.0 / 60)
         let hidden = try XCTUnwrap(stage.heads().first { $0.away != nil })
         stage.select(hidden.id)
         stage.frame(1.0 / 60)
