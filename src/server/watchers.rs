@@ -215,8 +215,6 @@ pub(super) async fn get_audit(State(st): super::S) -> super::ApiResult {
             (id, name)
         }).clone();
         let mut value = json!(row);
-        value["args"] = json!(crate::util::readable_activity_args(&row.tool, &row.args));
-        value["result"] = json!(crate::util::readable_activity_result(&row.result, row.tainted));
         value["agent_id"] = json!(agent_id);
         value["agent_name"] = json!(agent_name);
         value

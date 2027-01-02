@@ -809,7 +809,65 @@ public final class ActivityStore {
         case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }
-        return e.args.isEmpty ? verb : "\(verb) \(e.args)"
+        let args = readableArgs(tool: e.tool, e.args)
+        return args.isEmpty ? verb : "\(verb) \(args)"
+    }
+
+    /// The logged arguments as a short phrase for the Activity row. The entry itself keeps the full text.
+    static func readableArgs(tool: String, _ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+              let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return short(trimmed, 180)
+        }
+        let keys: [String]
+        switch tool {
+        case "shell": keys = ["command", "cmd"]
+        case "read_file", "write_file", "edit_file", "list_dir": keys = ["path", "file", "dir"]
+        case "search_files", "find_files", "web_search": keys = ["query", "pattern", "path"]
+        case "web_fetch", "browser_open": keys = ["url"]
+        case "send_email", "draft_email": keys = ["subject", "to"]
+        default: keys = ["command", "path", "query", "url", "title", "name", "subject", "to", "text"]
+        }
+        for key in keys {
+            if let value = (map[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return short(value, 140)
+            }
+        }
+        let pairs = map.keys.sorted().compactMap { key -> String? in
+            switch map[key] {
+            case let value as String where !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                return "\(key): \(short(value, 60))"
+            case let value as NSNumber:
+                return "\(key): \(value)"
+            default:
+                return nil
+            }
+        }.prefix(3)
+        return pairs.isEmpty ? short(trimmed, 180) : short(pairs.joined(separator: ", "), 140)
+    }
+
+    /// An Activity result in plain words: internal wrapper tags are not shown, and outside content stays marked as untrusted.
+    static func readableResult(_ raw: String, tainted: Bool) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrapped = trimmed.contains("<untrusted_content")
+        var text = trimmed.replacingOccurrences(of: "</?untrusted_content\b[^>]*>", with: " ", options: [.regularExpression, .caseInsensitive])
+        if text.contains("[offloaded tool output]") {
+            let rest = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter {
+                !$0.isEmpty && !$0.hasPrefix("[offloaded tool output]") && !$0.hasPrefix("handle:") && !$0.hasPrefix("Use read_offloaded")
+            }
+            text = rest.isEmpty ? "Large output saved locally." : "Large output saved locally: \(short(rest.joined(separator: " "), 140))"
+        }
+        let cleaned = short(text, 180)
+        if wrapped || (tainted && trimmed.contains("untrusted_content")) {
+            return cleaned.isEmpty ? "From outside content (untrusted)" : "From outside content (untrusted): \(cleaned)"
+        }
+        return cleaned
+    }
+
+    private static func short(_ text: String, _ limit: Int) -> String {
+        let oneLine = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return oneLine.count <= limit ? oneLine : String(oneLine.prefix(limit)) + "…"
     }
 
     /// Who allowed it: allowed by mode, allowed by grant, approved or refused.
