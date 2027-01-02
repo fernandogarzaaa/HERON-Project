@@ -111,7 +111,8 @@ public final class OfficeRoom {
             if !now {
                 let night = self.night
                 Task { [weak self] in
-                    guard let seen = await OfficeOutside.take(outside, night: night) else { return }
+                    // A room that is gone before its turn comes needs no view.
+                    guard self != nil, let seen = await OfficeOutside.take(outside, night: night) else { return }
                     view.diffuse.contents = seen
                     self?.onView?()
                 }
@@ -304,6 +305,8 @@ public final class OfficeRoom {
 @MainActor
 enum OfficeOutside {
     private static var taken: [String: OfficePlatform.Picture] = [:]
+    /// Pictures being taken right now, so that rooms opened one after another share one instead of each building the place.
+    private(set) static var underway: [String: Task<OfficePlatform.Picture?, Never>] = [:]
 
     /// For a test that takes the first one.
     static func forget() { taken = [:] }
@@ -331,14 +334,22 @@ enum OfficeOutside {
     /// The same without holding up the page: the place is built and photographed away from the main thread.
     static func take(_ place: String, night: Bool) async -> OfficePlatform.Picture? {
         if let known = known(place, night: night) { return known }
-        let hour = night ? "night" : "day"
+        let hour = night ? "night" : "day", key = place + " " + hour
+        if let job = underway[key] { return await job.value }
+        let job = Task { await shot(place, hour) }
+        underway[key] = job
+        let picture = await job.value
+        underway[key] = nil
+        if let picture { taken[key] = picture }
+        return picture
+    }
+
+    private static func shot(_ place: String, _ hour: String) async -> OfficePlatform.Picture? {
         guard let colors = colors(place, hour), let made = await PlaceScenery.made(place, hour: hour, colors: colors),
               let shoot = assemble(made.built, light: made.light) else { return nil }
         // Hand the finished scene over before another thread reads it.
         SCNTransaction.flush()
-        let picture = await Task.detached(priority: .userInitiated) { shoot.take() }.value
-        taken[place + " " + hour] = picture
-        return picture
+        return await Task.detached(priority: .userInitiated) { shoot.take() }.value
     }
 
     /// The picture, if it has been taken already.

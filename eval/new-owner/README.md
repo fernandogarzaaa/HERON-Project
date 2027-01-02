@@ -8,7 +8,7 @@ in 0.4.2.
 ## How to run it
 
 On GitHub: Actions, **New owner**, Run workflow. `tag` may be a draft release, so the signed file can be tried before it is
-public. With `before` set to an older release, that one is installed and used first, then replaced. One run takes one Mac
+public. With `before` set to an older release, that one is installed and used first, then replaced. With `button` Heron's own update button does that, which works only once the release is public. One run takes one Mac
 for about 10 minutes, and an hour more with `ref`, which builds that commit first.
 
 The run's page shows the report. Its download holds `report.md`, a picture of every screen (`pictures/`) and the words on
