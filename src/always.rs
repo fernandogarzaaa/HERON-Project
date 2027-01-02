@@ -16,14 +16,18 @@
 //! Paying and saved logins can also be allowed on one website: the rule then ends in `@<site>`
 //! (`browser_click@shop.example`) in place of `:*`, and another site asks as before.
 //!
+//! A strong rule can also be for a project: `always=exec:in:<folder>` (`in@<bot>:` for a bot other than Heron) covers reading there, and ordinary
+//! commands that start there and that the sandbox holds (the owner's choice of 2027-01-01). What deletes,
+//! installs, publishes or touches a secret asks as before.
+//!
 //! Neither answers for the owner's own "always ask" rules, a phone's turn, a spoken turn, a chat
 //! channel, or words someone else wrote. A call from a phone that proved its owner is there is the one
 //! exception ([`Policy::for_known_call`]): the rules answer on it, and no card there offers one. "Never" rules and what is blocked in every mode never get
 //! this far, because `decide` refuses them.
 
-use crate::permissions::{always_rule, is_compound, read_rule_covers, read_rule_folder, runs_commands, Call, Effect, Narrowing, Policy, Verdict, READ_TOOLS};
+use crate::permissions::{always_rule, is_compound, read_rule_covers, read_rule_folder, runs_commands, too_broad, Call, Effect, Narrowing, Policy, Verdict, READ_TOOLS};
 use crate::tools::ToolCtx;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const STRONG: &str = "always=";
 const SECRET: &str = "+secret";
@@ -88,12 +92,11 @@ impl Policy {
     pub fn always_allowed_on(&self, call: &Call, site: Option<&str>, ctx: &ToolCtx, narrowing: Option<&Narrowing>) -> bool {
         let rules = ctx.store.live_policy().map_or_else(|| self.allow_rules(), |live| live.allow_rules());
         let leaks = could_leak(call, ctx);
-        let kinds: Vec<&str> = rules
-            .iter()
-            .filter_map(|r| strong(r))
+        let usable = || rules.iter().filter_map(|r| strong(r)).filter(|s| s.secret || !leaks);
+        let in_project = usable().filter_map(|s| project_rule(s.kind)).any(|(bot, folder)| covers_in(Path::new(folder), call, ctx) && bot == ctx.doer());
+        let kinds: Vec<&str> = usable()
             // An address the owner gave is a smaller thing than one Heron made up.
             .filter(|s| s.effect == call.effect.label() || (s.effect == Effect::NetworkEgress.label() && call.effect == Effect::NetworkRead))
-            .filter(|s| s.secret || !leaks)
             .map(|s| s.kind)
             .collect();
         // On a call the owner is known to hold, others may speak near the phone: what orders, pays or adds a teammate asks each time.
@@ -101,7 +104,7 @@ impl Policy {
         // A call Heron made can go on in what it said when it rang, which may quote others: there it asks.
         let on_its_own_call = || ctx.store.session_origin(&ctx.session_id).as_deref() == Some(crate::agent::Origin::Phone.as_str()) && matches!(ctx.store.kv_read(&rang_key(&ctx.session_id)), Ok(None));
         let here = self.at_the_computer(ctx) || (self.is_known_call() && !self.is_spoken() && !asks_each_time && on_its_own_call());
-        here && !kinds.is_empty() && kinds_cover(&kinds, call, site) && self.always_holds(call, ctx, narrowing)
+        here && (in_project || (!kinds.is_empty() && kinds_cover(&kinds, call, site))) && self.always_holds(call, ctx, narrowing)
     }
 
     /// The rule an "always" answer to this question adds: a plain one when it would be enough, else a
@@ -113,6 +116,10 @@ impl Policy {
         if !self.at_the_computer(ctx) || !self.always_holds(call, ctx, narrowing) {
             return None;
         }
+        let secret = || if could_leak(call, ctx) { SECRET } else { "" };
+        if let Some(folder) = project_of(call, ctx) {
+            return Some(format!("{STRONG}{}{}:{}{}", Effect::ProcessExec.label(), secret(), project_kind(&ctx.doer()), folder.display()));
+        }
         if let Some(plain) = always_rule(call.tool, call.summary, call.read_target).filter(|_| !later) {
             let with_it = Policy::new(self.mode_narrowed(narrowing), std::slice::from_ref(&plain), &[]).with_review(self.local_review());
             if with_it.decide(call, ctx) == Verdict::Allow {
@@ -122,10 +129,71 @@ impl Policy {
         let kind = match call.read_target {
             // A secret, or a folder too broad to open as a whole: that one place.
             Some(target) if READ_TOOLS.contains(&call.tool) => always_rule(call.tool, call.summary, Some(target)).filter(|_| call.effect == Effect::OutsideRead).unwrap_or_else(|| format!("read=:{}", target.display())),
+            // A command that only asks for a folder: a yes for good opens that folder, or nothing.
+            Some(_) if runs_commands(call.tool) && call.effect == Effect::OutsideRead => always_rule(call.tool, call.summary, call.read_target)?,
             _ if runs_commands(call.tool) => command_rule(call.tool, call.summary),
             _ => format!("{}:*", call.tool),
         };
-        Some(format!("{STRONG}{}{}:{kind}", call.effect.label(), if could_leak(call, ctx) { SECRET } else { "" }))
+        Some(format!("{STRONG}{}{}:{kind}", call.effect.label(), secret()))
+    }
+}
+
+// ---------- a whole project ----------
+
+const IN: &str = "in";
+
+/// A yes for a project is for the bot that asked, so work another bot hands on does not carry it:
+/// `in:<folder>` for Heron, `in@<bot>:<folder>` for a bot of the owner's.
+fn project_kind(bot: &str) -> String {
+    if bot == "heron" { format!("{IN}:") } else { format!("{IN}@{bot}:") }
+}
+
+fn project_rule(kind: &str) -> Option<(&str, &str)> {
+    let (head, folder) = kind.split_once(':')?;
+    let bot = head.strip_prefix(IN)?;
+    if bot.is_empty() { Some(("heron", folder)) } else { bot.strip_prefix('@').map(|bot| (bot, folder)) }
+}
+
+/// The repository a folder is in: the nearest folder with a `.git`, unless it is too broad to open.
+pub(crate) fn project_root(folder: &Path) -> Option<PathBuf> {
+    folder.ancestors().take_while(|a| !too_broad(a)).find(|a| a.join(".git").exists()).map(Path::to_path_buf)
+}
+
+/// The project folder a yes for good to this command is offered for. None where the command is not an
+/// ordinary one, or starts where Heron may not work or read.
+fn project_of(call: &Call, ctx: &ToolCtx) -> Option<PathBuf> {
+    if call.tool != "shell" || !matches!(call.effect, Effect::ProcessExec | Effect::Privileged) || !crate::tools::shell::ordinary(call.summary, ctx) {
+        return None;
+    }
+    let start = crate::tools::shell::starts_in(call.summary, ctx)?;
+    let mut open = ctx.cfg.work_folders(&ctx.workspace);
+    open.push(crate::permissions::resolve_path(&ctx.workspace, "."));
+    open.extend(call.read_target.map(Path::to_path_buf));
+    open.extend(ctx.read_grants().into_iter().filter_map(|g| match g {
+        crate::sandbox::ReadGrant::Folder(folder) => Some(folder),
+        crate::sandbox::ReadGrant::Exact(_) => None,
+    }));
+    let around = open.into_iter().filter(|f| start.starts_with(f)).max_by_key(|f| f.components().count())?;
+    let folder = project_root(&start).filter(|root| root.starts_with(&around)).unwrap_or(around);
+    Some(folder).filter(|f| covers_in(f, call, ctx))
+}
+
+/// Whether a yes for the project `folder` covers a call: a read there, or an ordinary command that
+/// starts there and asks for no folder elsewhere.
+fn covers_in(folder: &Path, call: &Call, ctx: &ToolCtx) -> bool {
+    // A job does not say which bot made it, so there a yes covers the programs in a command, as elsewhere.
+    let a_job = [crate::agent::Origin::Schedule, crate::agent::Origin::Automation].iter().any(|o| ctx.store.session_origin(&ctx.session_id).as_deref() == Some(o.as_str()));
+    // A link put in its place since leads somewhere else.
+    if a_job || too_broad(folder) || dunce::canonicalize(folder).ok().as_deref() != Some(folder) {
+        return false;
+    }
+    let reads_there = call.read_target.is_some_and(|t| t.starts_with(folder));
+    match call.effect {
+        Effect::OutsideRead => (call.tool == "shell" || READ_TOOLS.contains(&call.tool)) && reads_there,
+        Effect::ProcessExec | Effect::Privileged => {
+            call.tool == "shell" && (call.read_target.is_none() || reads_there) && crate::tools::shell::ordinary(call.summary, ctx) && crate::tools::shell::starts_in(call.summary, ctx).is_some_and(|start| start.starts_with(folder))
+        }
+        _ => false,
     }
 }
 
@@ -167,6 +235,10 @@ pub fn told_each_time(tool: &str, effect: Effect) -> bool {
 }
 
 fn kinds_cover(kinds: &[&str], call: &Call, site: Option<&str>) -> bool {
+    // A command that asks for a folder is covered by a yes for that folder, never by its program.
+    if let Some(folder) = call.read_target.filter(|_| runs_commands(call.tool) && call.effect == Effect::OutsideRead) {
+        return kinds.iter().any(|kind| read_rule_covers(kind, folder));
+    }
     if runs_commands(call.tool) {
         return command_covered(kinds, call.tool, call.summary);
     }
@@ -181,6 +253,14 @@ fn kinds_cover(kinds: &[&str], call: &Call, site: Option<&str>) -> bool {
 pub(crate) fn covers_value(rule: &str, tool: &str, value: &str) -> bool {
     let kind = strong(rule).map_or(rule, |s| s.kind);
     let path = Path::new(value);
+    if let Some((_, folder)) = project_rule(kind) {
+        // The log does not say where a command without a `cd` started.
+        let elsewhere = value.trim_start().strip_prefix("cd ").is_some_and(|to| {
+            let to = to.trim_start().split([';', '&', '\n']).next().unwrap_or("").trim().trim_matches(['"', '\'']);
+            to.starts_with(['/', '~']) && !crate::permissions::expand_tilde(to).starts_with(folder)
+        });
+        return (tool == "shell" && !elsewhere) || (READ_TOOLS.contains(&tool) && path.starts_with(folder));
+    }
     let site = on_websites(tool).then(|| crate::login_broker::Origin::parse(value).ok()).flatten();
     kinds_cover(&[kind], &Call { tool, summary: value, effect: Effect::ProcessExec, read_target: path.is_absolute().then_some(path) }, site.as_ref().map(|s| s.host()))
 }
@@ -391,6 +471,14 @@ pub fn describe(rule: &str) -> String {
     let of = tool_and_site(s.kind);
     let pays = of.is_some_and(|(tool, _)| pays(tool, s.effect));
     let signs_in = of.is_some_and(|(tool, _)| signs_in(tool));
+    if let Some((bot, folder)) = project_rule(s.kind) {
+        let who = if bot == "heron" { "Other bots still ask.".to_string() } else { format!("This is for the bot \"{bot}\" only.") };
+        let secret = if s.secret { " This holds after it has read a password or key too, which it could then send out." } else { "" };
+        return format!(
+            "Heron stops asking before reading files and running ordinary commands in {folder}, also after it has read web pages, mail or other outside content. {who} Scheduled jobs still ask too. Commands that start there can also use the other folders Heron may work in. \
+             It still asks before a command that deletes, installs, publishes, pushes with git or names a password file.{secret} Programs and scripts it runs there can still change or delete files in those folders, and in the download folders your build tools share. A harmful web page or message could misuse this to run code there or send your files out."
+        );
+    }
     let mut out = format!("Heron stops asking before {}, also after it has read web pages, mail or other outside content.", what(s.kind, s.effect));
     out.push_str(if pays {
         " It can spend your money without asking you."
@@ -748,5 +836,155 @@ mod tests {
         assert!(!body.contains(['[', '(', '/', '<']), "{body}");
         assert!(ran_on_a_rule("mcp__alpaca__submit_order", "x", None, false).1.contains("Check whether it went through."));
         assert_eq!(ran_on_a_rule("browser_sign_in", "x", Some("a.example"), true).0, "Heron used a saved login on a.example without asking");
+    }
+
+    /// A project of the owner's outside the working folder, with a repository in it.
+    #[cfg(unix)]
+    fn project() -> Option<(tempfile::TempDir, PathBuf, ToolCtx, tempfile::TempDir)> {
+        let home = tempfile::Builder::new().prefix("heron-project-").tempdir_in(dirs::home_dir()?).ok()?;
+        let root = dunce::canonicalize(home.path()).unwrap().join("anchor");
+        for dir in ["blood/core", "crates/src", ".git/objects", ".git/refs", "docs"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (file, text) in [("blood/core/budget.blood", "struct Usage"), ("blood/core/status.blood", "enum Status"), ("crates/src/contracts.rs", "EvaluationResult"), (".git/HEAD", "ref: refs/heads/main"), (".git/config", "[core]\n\tbare = false\n")] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx(true);
+        ctx.workspace = dunce::canonicalize(ws.path()).unwrap();
+        crate::tools::shell::HELD.set(true);
+        (crate::permissions::classify_path(&root, &ctx.workspace, &ctx.cfg, false) == Effect::OutsideRead).then_some((home, root, ctx, ws))
+    }
+
+    #[cfg(unix)]
+    fn shell() -> std::sync::Arc<dyn crate::tools::Tool> {
+        std::sync::Arc::new(crate::tools::shell::tools().into_iter().next().unwrap())
+    }
+
+    /// The effect of a command, whether it runs unasked, and the rule its card offers.
+    #[cfg(unix)]
+    fn asked(p: &Policy, args: serde_json::Value, ctx: &ToolCtx) -> (Effect, bool, Option<String>) {
+        let tool = shell();
+        let (summary, effect, target) = (tool.summary(&args), tool.risk(&args, ctx), tool.read_target(&args, ctx));
+        let c = Call { tool: "shell", summary: &summary, effect, read_target: target.as_deref() };
+        (effect, runs(p, &c, ctx), p.always_offer(&c, ctx, None, false))
+    }
+
+    /// The owner's two cards of 2027-01-01: after web pages were read, commands that look through a
+    /// project were called risky, and each yes covered only that text or its programs.
+    #[cfg(unix)]
+    #[test]
+    fn one_yes_to_reading_a_project_covers_the_next_look_into_it() {
+        let Some((_home, root, ctx, _ws)) = project() else { return };
+        let at = root.display();
+        let first = format!("cd {at}/blood/core && grep -n -B2 -A12 'struct Usage' budget.blood; grep -n 'Usage' budget_tests.blood | head -5; grep -n -A12 'enum Status' status.blood | head -25; grep -n -A25 'EvaluationResult' ../../crates/src/contracts.rs | head -60");
+        let (effect, runs_now, rule) = asked(&policy(&[]), serde_json::json!({"command": first, "read_folders": [root.to_str()]}), &ctx);
+        assert_eq!((effect, runs_now), (Effect::OutsideRead, false), "reading is no risky command, and it asks");
+        let rule = rule.unwrap();
+        assert_eq!(rule, format!("read:{at}/**"));
+
+        let p = policy(&[&rule]);
+        for next in [
+            format!("cd {at} 2>&1 && git status -sb | head -30 && git branch -a && git log --oneline -12 && ls docs && git diff --stat"),
+            format!("cd {at}\nsed -n '1,40p' crates/src/contracts.rs\necho ---\nfind . -name '*.rs' -type f | wc -l"),
+            format!("grep -rn 'a\\|b' {at}/docs 2>/dev/null || echo none"),
+        ] {
+            let (effect, runs_now, _) = asked(&p, serde_json::json!({"command": next, "read_folders": [format!("{at}/docs"), at.to_string()]}), &ctx);
+            assert_eq!((effect, runs_now), (Effect::OutsideRead, true), "{next}");
+        }
+        // It opens nothing else: another folder, a command that changes something, a secret.
+        let beside = root.parent().unwrap().join("other");
+        std::fs::create_dir(&beside).unwrap();
+        for (command, folder) in [(format!("ls {}", beside.display()), &beside), (format!("cd {at} && touch x"), &root), (format!("cat {at}/.env"), &root), (format!("ls {at} {}", beside.display()), &beside)] {
+            assert!(!asked(&p, serde_json::json!({"command": command, "read_folders": [folder.to_str()]}), &ctx).1, "{command}");
+        }
+        // Two folders in one command: a yes for one of them does not open the other.
+        assert!(!asked(&p, serde_json::json!({"command": format!("ls {at} {}", beside.display()), "read_folders": [root.to_str(), beside.to_str()]}), &ctx).1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_yes_to_a_project_covers_ordinary_commands_started_there_and_nothing_hard_to_undo() {
+        let Some((_home, root, ctx, _ws)) = project() else { return };
+        let at = root.display().to_string();
+        // A conversation of its own each time: one that touched a password asks for that reason alone.
+        let fresh = || ToolCtx { session_id: uuid::Uuid::new_v4().to_string(), ..ctx.clone() };
+        let ask = |p: &Policy, command: &str| asked(p, serde_json::json!({"command": command, "read_folders": [at]}), &fresh());
+        let (_, runs_now, rule) = ask(&policy(&[]), &format!("cd {at}/crates && cargo test"));
+        let rule = rule.unwrap();
+        assert_eq!((runs_now, rule.as_str()), (false, format!("always=exec:in:{at}").as_str()));
+        assert!(describe(&rule).contains(&at) && describe(&rule).contains("still asks before a command that deletes"));
+
+        let p = policy(&[&rule]);
+        assert_eq!(p.allow_rules(), vec![rule.clone()]);
+        let long = format!("cd {at} && python3 - <<'EOF'\n{}EOF", "print(1)\n".repeat(20));
+        for command in [format!("cd {at} && git add -A && git commit -m \"x\""), format!("cd '{at}/docs'; for f in *; do wc -l \"$f\"; done"), format!("cd {at} && ls"), format!("cd {at} && git checkout -b clean-up && git commit -m 'clean up'"), long] {
+            assert!(ask(&p, &command).1, "{command}");
+        }
+        for command in [
+            format!("cd {at} && rm a.txt"), format!("cd {at} && rm -rf docs"), format!("cd {at} && git push"), format!("cd {at} && git reset --hard"), format!("cd {at} && npm install left-pad"),
+            format!("cd {at} && cp .env x"), format!("cd {at} && cargo publish"), format!("cd {at} && sudo make"), "cd / && make".into(), "make".into(), format!("cd {at}/gone && make"), format!("cd {at}/.. && make"),
+            format!("cd {at} && git pu\"sh\""), format!("cd {at} && r'm' a"), format!("cd {at} && r\\m a"), format!("cd {at} && npm ci"), format!("cd {at} && npm install"), format!("cd {at} && pip install -r requirements.txt"),
+            format!("cd {at} && git \\\npush"), format!("cd {at} && git -c x='a;b' push"), format!("cd {at} && a=pu; git ${{a}}sh"), format!("cd {at} && $x y"), format!("cd {at} && git pus?"), format!("cd {at} && git -c a=b p[u]sh"), format!("cd {at} && git restore ."), format!("cd {at} && git checkout -- ."), format!("cd {at} && git stash drop"), format!("cd {at} && npm unpublish"),
+            format!("cd {at} && brew install x"), format!("cd {at} && twine upload d"), format!("cd {at} && uv publish"), format!("cd {at} && gh release create v1"), format!("cd {at} && yarn"), format!("cd {at} && make\u{a0}x"),
+            format!("echo; cd {at} && make"), format!("cd \"$HOME\" && cd {at} && make"),
+        ] {
+            assert!(!ask(&p, &command).1, "{command}");
+        }
+        // Another folder asked for in the same command.
+        let beside = root.parent().unwrap().join("other");
+        std::fs::create_dir(&beside).unwrap();
+        assert!(!asked(&p, serde_json::json!({"command": format!("cd {at} && make"), "read_folders": [beside.to_str()]}), &ctx).1);
+        // `read_file` there, and nowhere else.
+        let read = |file: &Path, effect| runs(&p, &Call { tool: "read_file", summary: "x", effect, read_target: Some(file) }, &fresh());
+        assert!(read(&root.join("docs/a.md"), Effect::OutsideRead) && !read(&beside.join("a"), Effect::OutsideRead) && !read(&root.join(".env"), Effect::SensitiveRead));
+
+        // After a password was read it asks again, and so it does on a phone, by voice and without the sandbox.
+        let command = format!("cd {at} && make");
+        let call_of = |c: &ToolCtx| asked(&p, serde_json::json!({"command": command, "read_folders": [at]}), c).1;
+        assert!(call_of(&ctx));
+        assert!(!call_of(&ToolCtx { from_phone: true, ..ctx.clone() }));
+        for other in [policy(&[&rule]).spoken(), policy(&[&rule]).for_own_work()] {
+            assert!(!asked(&other, serde_json::json!({"command": command, "read_folders": [at]}), &ctx).1);
+        }
+        crate::tools::shell::HELD.set(false);
+        assert!(!call_of(&ctx));
+        crate::tools::shell::HELD.set(true);
+        crate::egress::gate::note_secret(&ctx);
+        assert!(!call_of(&ctx));
+        // It is for the bot that asked, in each of its conversations, and for no other.
+        let of = |bot: &str| {
+            let ctx = fresh();
+            ctx.store.kv_set(&format!("session_agent:{}", ctx.session_id), bot).unwrap();
+            ctx
+        };
+        assert!(!call_of(&of("mango")));
+        // A job may be another bot's.
+        for origin in ["schedule", "automation"] {
+            let job = ToolCtx { session_id: ctx.store.create_session("", origin).unwrap(), ..ctx.clone() };
+            assert!(!call_of(&job), "{origin}");
+        }
+        let (_, _, rule) = asked(&p, serde_json::json!({"command": command, "read_folders": [at]}), &of("mango"));
+        let rule = rule.unwrap();
+        assert_eq!(rule, format!("always=exec:in@mango:{at}"));
+        assert!(describe(&rule).contains("mango"));
+        let mangos = policy(&[&rule]);
+        for (bot, covered) in [("mango", true), ("kiwi", false), ("heron", false)] {
+            assert_eq!(asked(&mangos, serde_json::json!({"command": command, "read_folders": [at]}), &of(bot)).1, covered, "{bot}");
+        }
+        // Work handed to a bot in Heron's conversation is that bot's: Heron's yes does not cover it, its own does,
+        // and a new yes is kept for it.
+        let handed = |bot: &str| ToolCtx { handed: Some(crate::tools::Handed { agent: bot.into(), ..Default::default() }), ..fresh() };
+        let args = serde_json::json!({"command": command, "read_folders": [at]});
+        let (_, runs_now, offered) = asked(&p, args.clone(), &handed("mango"));
+        assert_eq!((runs_now, offered), (false, Some(rule.clone())));
+        assert!(asked(&mangos, args.clone(), &handed("mango")).1);
+        assert!(!asked(&mangos, args, &handed("kiwi")).1);
+        // The folder moved away and a link stands in its place.
+        let ctx = fresh();
+        assert!(call_of(&ctx));
+        std::fs::rename(&root, beside.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&beside, &root).unwrap();
+        assert!(!call_of(&ctx));
     }
 }

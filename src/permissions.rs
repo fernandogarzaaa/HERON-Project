@@ -399,6 +399,14 @@ impl Narrowing {
     pub fn read_only() -> Self {
         Narrowing { ceiling: Mode::ReadOnly, deny: vec![], ask: vec![] }
     }
+
+    /// Both at once: the lower ceiling, and the rules of each.
+    pub fn and(mut self, other: Narrowing) -> Self {
+        self.ceiling = cap_mode(self.ceiling, other.ceiling);
+        self.deny.extend(other.deny);
+        self.ask.extend(other.ask);
+        self
+    }
 }
 
 impl Policy {
@@ -1026,6 +1034,10 @@ pub trait Approver: Send + Sync {
     fn approval_surface(&self) -> Option<&'static str> {
         None
     }
+    /// The same approver with `name` on what it asks, for work handed to a named agent. None: it names nobody.
+    fn for_bot(&self, _name: &str) -> Option<std::sync::Arc<dyn Approver>> {
+        None
+    }
 }
 
 /// Non-interactive contexts (scheduled jobs): anything that would need a human is declined.
@@ -1049,12 +1061,32 @@ pub struct ParkingApprover {
     pub store: crate::store::Store,
     /// What Heron was doing (shown to the user with the request).
     pub origin: String,
+    /// Where a new request is announced, as a chat's question is. `None` announces nothing.
+    pub events: Option<crate::events::EventBus>,
+    /// Set once this approver has kept a request, new or not.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set once this approver has announced a new request.
+    pub announced: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ParkingApprover {
+    pub fn new(store: crate::store::Store, origin: impl Into<String>, events: Option<crate::events::EventBus>) -> Self {
+        ParkingApprover { store, origin: origin.into(), events, asked: Default::default(), announced: Default::default() }
+    }
 }
 
 #[async_trait]
 impl Approver for ParkingApprover {
     async fn approve(&self, req: &ApprovalRequest) -> Approval {
-        let parked = self.store.park_approval(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &self.origin);
+        use std::sync::atomic::Ordering::SeqCst;
+        let parked = self.store.park_approval_once(&req.session_id, &req.tool, &req.args.to_string(), &req.summary, &req.detail, req.risk.label(), req.tainted, &self.origin);
+        if let Ok((id, new)) = &parked {
+            self.asked.store(true, SeqCst);
+            if let Some(events) = self.events.as_ref().filter(|_| *new) {
+                events.publish(&req.session_id, "", serde_json::json!({"type": "approval_parked", "id": uuid::Uuid::new_v4().to_string(), "parked_id": id, "tool": req.tool, "summary": req.summary, "risk": req.risk.label(), "detail": req.detail, "tainted": req.tainted}));
+                self.announced.store(true, SeqCst);
+            }
+        }
         Approval::Deny(Some(match parked {
             Ok(_) => PARKED_FOR_LATER.into(),
             Err(_) => "no human is available to approve this (unattended run)".into(),
@@ -1084,7 +1116,11 @@ impl Approver for AllowAll {
 /// be granted.
 pub fn always_rule(tool: &str, summary: &str, target: Option<&Path>) -> Option<String> {
     if runs_commands(tool) {
-        Some(crate::always::command_rule(tool, summary))
+        // A command that only reads, and names a folder it must read: that folder, or the project it is in.
+        let Some(target) = target else { return Some(crate::always::command_rule(tool, summary)) };
+        let target = data_volume_normalized(target);
+        let folder = crate::always::project_root(&target).unwrap_or(target);
+        (!too_broad(&folder)).then(|| format!("read:{}/**", folder.display()))
     } else if READ_TOOLS.contains(&tool) {
         let target = data_volume_normalized(target?);
         let folder = if tool == "read_file" { target.parent()? } else { target.as_path() };
@@ -1168,6 +1204,7 @@ pub(crate) fn test_ctx(tainted: bool) -> ToolCtx {
         tainted: Arc::new(std::sync::atomic::AtomicBool::new(tainted)),
         seen_urls: Default::default(),
         from_phone: false,
+        handed: None,
     }
 }
 
@@ -1275,6 +1312,19 @@ fn short_flags(cmd: &str) -> String {
         .join(" ")
 }
 
+/// What a command names that no yes for a whole project covers, and that no proof of only reading excuses.
+pub(crate) fn names_secrets(cmd: &str) -> bool {
+    static C: OnceLock<Regex> = OnceLock::new();
+    let private = C.get_or_init(|| Regex::new(r"(?i)(^|[\s/])\.(ssh|aws|gnupg)\b|\.env\b|id_rsa|id_ed25519|\.netrc|/etc/(shadow|sudoers)|\.heron\b|secrets\.json").unwrap());
+    private.is_match(cmd) || private.is_match(&short_flags(cmd)) || names_sensitive_path(cmd)
+}
+
+/// Whether the words of a command say that it is hard to undo. Its length does not count.
+pub(crate) fn looks_harmful(cmd: &str) -> bool {
+    let short = short_flags(cmd);
+    forbidden_patterns().iter().chain(danger_patterns()).any(|r| r.is_match(cmd) || r.is_match(&short))
+}
+
 pub fn classify_shell(cmd: &str) -> Effect {
     let c = cmd.trim();
     let short = short_flags(c);
@@ -1364,7 +1414,7 @@ pub fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
 }
 
 /// The path as written, from the working folder, with `~` and `..` worked out and links left alone.
-fn written_from(workspace: &Path, raw: &str) -> PathBuf {
+pub(crate) fn written_from(workspace: &Path, raw: &str) -> PathBuf {
     let raw = raw.trim();
     let expanded = if raw == "~" {
         dirs::home_dir().unwrap_or_default()

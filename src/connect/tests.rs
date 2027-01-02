@@ -848,3 +848,39 @@ async fn a_callback_queued_after_disconnect_cannot_restore_the_account() {
     assert!(desk.hub.get(&id).is_err());
     assert!(!crate::mcp::app_has_token(&desk.cfg, &token_name(&id)));
 }
+
+/// Google lists its tools to anyone, which used to read as "Connected".
+#[tokio::test]
+async fn gmail_and_google_calendar_point_to_the_google_connection() {
+    let desk = desk(true);
+    for id in ["gmail", "google-calendar"] {
+        let request = Request { id: id.into(), ..Default::default() };
+        let err = desk.hub.connect(&request, BACK).await.err().unwrap().to_string();
+        assert!(err.contains("Settings › Connections › Google"), "{err}");
+    }
+    assert!(desk.hub.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_listed_app_with_no_saved_sign_in_is_not_opened_as_connected() {
+    let desk = desk(true);
+    for id in ["gmail", "notion"] {
+        let entry = catalog::find(id).unwrap();
+        desk.hub.update(|apps| {
+            apps.push(Connection { id: id.into(), name: entry.name.into(), endpoint: entry.url.into(), enabled: true, ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        let err = desk.hub.open(id).await.unwrap_err().to_string();
+        assert!(err.contains("sign in again") || err.contains("Settings › Connections › Google"), "{err}");
+        assert!(desk.hub.is_signed_out(id));
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_can_begin_at_a_service_that_lists_its_tools_to_anyone() {
+    let (desk, mock) = (desk(true), start(Options { register: true, ..Default::default() }).await);
+    let client = crate::mcp::app_client("app_open", &mock.url(), "", &desk.cfg.home).unwrap();
+    let pending = client.begin_oauth(BACK, |_| Ok(())).await.unwrap();
+    assert!(pending.authorize_url().to_string().starts_with(&mock.origin));
+}

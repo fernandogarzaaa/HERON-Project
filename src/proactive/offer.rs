@@ -36,24 +36,24 @@ pub fn is_own_code(card: &crate::store::Card) -> bool {
 
 /// Offer a change to Heron's own code. The owner asked for what it adds in this conversation, so it
 /// does not wait for suggestions to be on, or for room among them.
-pub fn save_own_code(store: &Store, session_id: &str, title: &str, why: &str, brief: &str, now: i64) -> Result<i64> {
+pub fn save_own_code(store: &Store, by: (&str, &str), title: &str, why: &str, brief: &str, now: i64) -> Result<i64> {
     let title = if parse::text_ok(title, "") { title } else { "Teach Heron something new" };
     let why = if parse::text_ok(title, why) { why } else { "You asked for something Heron can't do yet." };
-    add(store, session_id, title, why, brief, now, true)
+    add(store, by, title, why, brief, now, true)
 }
 
-/// Save an offer made in `session_id`. An error is worded for the bot that made it.
-pub fn save(store: &Store, cfg: &Config, session_id: &str, title: &str, why: &str, brief: &str, now: i64) -> Result<i64> {
+/// Save an offer, `by` being the conversation and the agent that made it. An error is worded for the bot that made it.
+pub fn save(store: &Store, cfg: &Config, by: (&str, &str), title: &str, why: &str, brief: &str, now: i64) -> Result<i64> {
     if cfg.agent.proactive == "off" {
         bail!("the owner has suggestions turned off; mention the idea in your reply instead");
     }
     if room(store, cfg, now)? == 0 {
         bail!("enough suggestions are already waiting for the owner; mention the idea in your reply instead");
     }
-    add(store, session_id, title, why, brief, now, false)
+    add(store, by, title, why, brief, now, false)
 }
 
-fn add(store: &Store, session_id: &str, title: &str, why: &str, brief: &str, now: i64, own_code: bool) -> Result<i64> {
+fn add(store: &Store, (session_id, agent): (&str, &str), title: &str, why: &str, brief: &str, now: i64, own_code: bool) -> Result<i64> {
     let (title, why, brief) = (title.trim(), why.trim(), brief.trim());
     if !parse::text_ok(title, why) {
         bail!("write a plain title of 4 to 80 characters and a reason of at most 200, with no link, address, phone number or path in either");
@@ -65,15 +65,14 @@ fn add(store: &Store, session_id: &str, title: &str, why: &str, brief: &str, now
     if recent.iter().any(|c| c.title.eq_ignore_ascii_case(title)) {
         bail!("this was already offered; do not offer it again");
     }
-    let agent = crate::agents::session_agent(store, session_id);
-    let name = crate::agents::agent_label(store, &agent);
+    let name = crate::agents::agent_label(store, agent);
     let item = Evidence {
         id: "E1".into(),
         source: Source::Bot,
         origin: "bot".into(),
         reference: format!("session:{session_id}#{}", &crate::util::sha256_hex(title.to_lowercase().as_bytes())[..12]),
         label: format!("Offered by {name}, {}", crate::util::fmt_ts(now)),
-        key: agent,
+        key: agent.into(),
         title: title.to_string(),
         excerpt: brief.to_string(),
         ts: now,
@@ -104,7 +103,7 @@ mod tests {
     }
 
     fn offer(store: &Store, cfg: &Config, title: &str) -> Result<i64> {
-        save(store, cfg, "s1", title, "The tests are red.", "Run the tests, find why they fail, and fix it.", 1_000_000)
+        save(store, cfg, ("s1", "heron"), title, "The tests are red.", "Run the tests, find why they fail, and fix it.", 1_000_000)
     }
 
     #[test]

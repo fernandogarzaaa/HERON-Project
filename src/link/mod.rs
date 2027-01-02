@@ -146,8 +146,17 @@ impl LinkState {
         let now = input.utterance.end;
         // Heron's own voice may say a name. That calls nobody and answers nobody.
         let echo = input.source == Source::Desk && addressing::is_own_voice(&input, &played.last());
+        let mut to = addressee(store, cfg, &input.text)?;
+        // A misheard name counts only hands-free, with one person in view and no other sound: with
+        // company, or from a video, "Karen, ..." is more likely meant for a Karen.
+        if to.is_none() && input.source == Source::Desk && !echo && !input.others_playing && self.presence.current(clock::now_ms()).faces == 1 {
+            let names: Vec<String> = all_names(store, cfg)?.into_iter().map(|(_, name)| name).collect();
+            if let Some(text) = addressing::misheard_name(&input.text, &names) {
+                to = addressee(store, cfg, &text)?;
+            }
+        }
         let mut talking = self.talking.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(to) = addressee(store, cfg, &input.text)? {
+        if let Some(to) = to {
             // Talk is meant for someone already, so a name there has to sound like calling them:
             // "Mango, ..." and not "Mango smoothies are good".
             if to.called || input.source == Source::Desk {
@@ -442,15 +451,21 @@ pub struct Addressee {
     pub called: bool,
 }
 
-/// The agent whose name or call name starts `text`, Heron included. The longest name wins. A
-/// recognizer writes "Hey Mango what's up" as readily as "Mango, what's up?", so both are read.
-pub fn addressee(store: &Store, cfg: &crate::config::AgentConfig, text: &str) -> Result<Option<Addressee>> {
-    let greeted = ["hey", "hi", "ok", "okay"].iter().find_map(|w| crate::wake::strip_prefix(w, text));
+/// Every agent's names and call names, each with the agent's id, Heron's first.
+fn all_names(store: &Store, cfg: &crate::config::AgentConfig) -> Result<Vec<(String, String)>> {
     let mut names: Vec<(String, String)> = vec![("heron".into(), cfg.name.clone()), ("heron".into(), "Heron".into())];
     for agent in crate::agents::list(store)? {
         names.extend(agent.call_names.iter().map(|n| (agent.id.clone(), n.clone())));
         names.push((agent.id, agent.name));
     }
+    Ok(names)
+}
+
+/// The agent whose name or call name starts `text`, Heron included. The longest name wins. A
+/// recognizer writes "Hey Mango what's up" as readily as "Mango, what's up?", so both are read.
+pub fn addressee(store: &Store, cfg: &crate::config::AgentConfig, text: &str) -> Result<Option<Addressee>> {
+    let greeted = ["hey", "hi", "ok", "okay"].iter().find_map(|w| crate::wake::strip_prefix(w, text));
+    let names = all_names(store, cfg)?;
     let find = |text: &str| {
         let hits = names.iter().filter_map(|(id, name)| crate::wake::strip_prefix(name, text).map(|rest| (id.clone(), name.clone(), rest)));
         hits.min_by_key(|(_, _, rest)| rest.len())
@@ -1043,6 +1058,35 @@ mod tests {
         let video = link.direct(&store, &cfg, &played, video).unwrap();
         assert_eq!(screen_utterance(&store, &cfg, &played, &video).unwrap(), Screened::Dropped(Dropped::Unaddressed));
         assert_eq!(hear("what is the time", 304_000).1, Screened::Forward("what is the time".into()));
+    }
+
+    #[test]
+    fn a_misheard_name_counts_only_with_one_person_in_view() {
+        let (store, cfg) = two_agents();
+        let played = addressing::PlayedStore::default();
+        let hear = |faces: u8, edit: &dyn Fn(&mut UtteranceInput), text: &str| {
+            let link = LinkState::default();
+            let now = clock::now_ms();
+            link.presence.record(Presence { faces, owner: false, received_ms: now }, now);
+            let mut input = heard(Source::Desk, text, 1_000);
+            edit(&mut input);
+            let input = link.direct(&store, &cfg, &played, input).unwrap();
+            (input.agent_id.clone(), screen_utterance(&store, &cfg, &played, &input).unwrap())
+        };
+        let same = |_: &mut UtteranceInput| {};
+        let dropped = Screened::Dropped(Dropped::Unaddressed);
+        assert_eq!(hear(1, &same, "Karen, what time is it?"), (Some("heron".into()), Screened::Forward("what time is it?".into())));
+        assert_eq!(hear(1, &same, "Mengo, what's new?"), (Some("mango".into()), Screened::Forward("what's new?".into())));
+        assert_eq!(hear(1, &same, "Aaron, stop").1, Screened::Stop(Stop::Stop));
+        assert_eq!(hear(1, &same, "Karen said so").1, dropped);
+        for faces in [0, 2] {
+            assert_eq!(hear(faces, &same, "Karen, what time is it?").1, dropped, "{faces} in view");
+            assert_eq!(hear(faces, &same, "Heron, what time is it?").1, Screened::Forward("what time is it?".into()), "its real name always counts");
+        }
+        assert_eq!(hear(1, &|i| i.others_playing = true, "Karen, what time is it?").1, dropped, "a video may say it");
+        // An agent that is called Karen is who is meant.
+        crate::agents::create(&store, "Karen", "", "ask", vec!["Karen".into()]).unwrap();
+        assert_eq!(hear(1, &same, "Karen, what time is it?").0.as_deref(), Some("karen"));
     }
 
     #[test]

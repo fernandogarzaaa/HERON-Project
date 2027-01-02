@@ -464,6 +464,7 @@ struct SidebarView: View {
             if model.chat.showsConversations {
                 Section {
                     ForEach(model.chat.sidebarConversations) { s in conversationRow(s) }
+                    showAllRow(model.chat.conversations.count, isOn: model.chat.showsAllConversations) { model.chat.showsAllConversations.toggle() }
                     Button { Task { await model.chat.toggleArchived() } } label: {
                         Label(model.chat.showsArchived ? "Hide archived" : "Archived",
                               systemImage: model.chat.showsArchived ? "chevron.down" : "chevron.right")
@@ -499,6 +500,7 @@ struct SidebarView: View {
             if !model.chat.heardAtDesk.isEmpty {
                 Section {
                     ForEach(model.chat.sidebarDeskConversations) { s in conversationRow(s) }
+                    showAllRow(model.chat.heardAtDesk.count, isOn: model.chat.showsAllDesk) { model.chat.showsAllDesk.toggle() }
                 } header: { SectionLabel(Self.heardAtDeskTitle) }
             }
         }
@@ -523,6 +525,17 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+    }
+
+    /// "Show all (12)" under a list that is cut short. Select mode already lists everything.
+    @ViewBuilder private func showAllRow(_ count: Int, isOn: Bool, toggle: @escaping () -> Void) -> some View {
+        if !model.chat.isSelecting, count > ChatStore.sidebarLimit {
+            Button(action: toggle) {
+                Label(isOn ? "Show fewer" : "Show all (\(count))", systemImage: isOn ? "chevron.down" : "chevron.right")
+                    .font(HeronFont.sub).foregroundStyle(theme.ink3)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     static func title(_ s: SessionSummary) -> String { s.title.isEmpty ? "New conversation" : s.title }

@@ -34,7 +34,7 @@ pub async fn watch<F: Future>(call: F) -> (F::Output, bool) {
 }
 
 /// Shown to the owner under an answer that stops early.
-pub const NOTICE: &str = "This reply reached the model's length limit and stops early. Say \"continue\" for the rest. For longer replies, raise max_tokens in Settings.";
+pub const NOTICE: &str = "This reply reached the model's length limit and stops early. Say \"continue\" for the rest.";
 
 /// What the model is told when its tool call arrived without the end of its arguments.
 pub fn incomplete_call(tool: &str) -> String {

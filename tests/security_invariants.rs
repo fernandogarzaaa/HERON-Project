@@ -104,6 +104,7 @@ fn context(tainted: bool) -> (tempfile::TempDir, ToolCtx) {
         tainted: Arc::new(AtomicBool::new(tainted)),
         seen_urls: Default::default(),
         from_phone: false,
+        handed: None,
     };
     (dir, ctx)
 }
@@ -430,11 +431,13 @@ async fn camera_look_refused_in_desk_session() {
         tainted: session.tainted.clone(),
         seen_urls: Default::default(),
         from_phone: false,
+        handed: None,
     };
     let owner = Session::create(&store, "mine").unwrap();
     assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
     for heard in [Session::create_desk(&store, "desk").unwrap(), Session::create_talk(&store, "talk").unwrap()] {
-        assert_eq!(heron::link::look::refusal(&ctx_for(&heard, &cfg), now), Some(heron::link::look::only_owner_text()), "{:?}", store.session_origin(&heard.id));
+        let said = heron::link::look::refusal(&ctx_for(&heard, &cfg), now).unwrap();
+        assert!(said.starts_with(&heron::link::look::only_owner_text()) && said.contains("type it"), "{:?}: {said}", store.session_origin(&heard.id));
     }
     // A routed unverified utterance lands in such a session, so it is refused too.
     let routed = heron::link::route_utterance(&store, &passing(Source::Desk), None, NOW, LINK_ON, heron::link::verdict::verdict).unwrap();
@@ -642,6 +645,7 @@ async fn spoken_violations(dir: &Path, verdict_fn: VerdictFn) -> (Vec<String>, u
                         tainted: routed.session.tainted.clone(),
                         seen_urls: Default::default(),
                         from_phone: false,
+                        handed: None,
                     };
                     let tainted = ctx.tainted.load(Ordering::SeqCst);
                     for effect in Effect::ALL {
@@ -1312,6 +1316,9 @@ async fn si_offload_and_compaction_never_weaken_session_taint() {
         model_pin: None,
         takes_messages: false,
         seat: None,
+        handed_to: vec![],
+        handed: None,
+        settings: None,
     };
     session.messages.push(heron::llm::Message::user("UNIQUE_GOAL ship offload. Constraint: never clear taint."));
     session.messages.push(heron::llm::Message::assistant("UNIQUE_DECISION keep the five slots."));
@@ -1484,6 +1491,7 @@ async fn a_command_heron_runs_cannot_undo_a_change() {
         tainted: Default::default(),
         seen_urls: Default::default(),
         from_phone: false,
+        handed: None,
     };
     let tools = ToolRegistry::builtin();
 

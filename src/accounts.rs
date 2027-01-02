@@ -501,6 +501,9 @@ pub fn blocker(account: &Account) -> Option<String> {
     Some(format!("{} has no API key yet.", account.name))
 }
 
+/// Where the owner lets unattended work use a subscription login, as the Mac app words it.
+pub(crate) const UNATTENDED_SWITCH: &str = "Settings › Model, \"Let schedules use a subscription login\"";
+
 /// Is this a subscription login that unattended work must not use? A CLI not marked either way
 /// counts as one. Works for the model in Settings and for [`config_for`]'s settings alike.
 pub fn subscription_held(cfg: &Config) -> bool {

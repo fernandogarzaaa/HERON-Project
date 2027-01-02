@@ -52,7 +52,7 @@ at what is already here:
 - a skill, a plugin or a connected app that may do it,
 - a setting or a tool that is off, which it offers to switch on,
 - a plugin of Heron's own, or an app it can connect to, which you add in
-  Settings › Plugins,
+  the Plugins page in the sidebar,
 - its own tools, used in steps, which it can keep as a skill once you approve it.
 
 It remembers what it couldn't do. Ask "what couldn't you do so far?" and it lists

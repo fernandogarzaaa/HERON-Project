@@ -1319,8 +1319,9 @@ impl HttpMcpClient {
             return Ok(www);
         }
         match self.rpc("server/discover", json!({}), false).await {
-            Err(RpcError::Unauthorized) => {}
-            Ok(_) => bail!("this server did not ask for sign-in"),
+            // Some services answer anyone and ask for a sign-in only on a real call. Their sign-in
+            // is then found at the usual addresses.
+            Ok(_) | Err(RpcError::Unauthorized | RpcError::Refused(_) | RpcError::Unsupported { .. }) => {}
             Err(err) => return Err(err.into()),
         }
         Ok(self
@@ -2924,6 +2925,7 @@ mod tests {
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
+            handed: None,
         }
     }
 
