@@ -454,7 +454,7 @@ def agents(o):
         o.ax(way, "Pineapple question", *(["AXButton"] if way != "row" else []))
         if o.wait_for("ECHO: Pineapple", seconds=3):
             break
-        print(f"           “{way}” does not open the older chat", flush=True)
+        print(f"           “{way}” does not open the older chat: {o.ax('why', 'Pineapple question', 'AXButton').stdout.strip()}", flush=True)
     shot = o.picture("mango chat again")
     if not o.has("ECHO: Pineapple"):
         return o.note("not tried", "Whether a reply in an agent's chat goes to that agent", "the try-out could not open the older chat", shot)

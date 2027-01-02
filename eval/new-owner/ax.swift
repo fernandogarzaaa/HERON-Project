@@ -72,8 +72,11 @@ func find(_ pid: pid_t, _ label: String, _ role: String?) -> AXUIElement? {
 func click(_ e: AXUIElement) {
     let r = frame(e), at = CGPoint(x: r.midX, y: r.midY)
     for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
-        usleep(60_000)
+        let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)
+        if kind != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }  // a list ignores a press without a count
+        e?.flags = []
+        e?.post(tap: .cghidEventTap)
+        usleep(120_000)
     }
 }
 
@@ -139,6 +142,14 @@ case "close":
     guard let window = (value(AXUIElementCreateApplication(pid), "AXWindows") as? [AXUIElement] ?? []).first(where: { string($0, "AXTitle") == label }),
           let button = value(window, "AXCloseButton") else { done(false) }
     done(AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success)
+case "why":
+    // For the one who mends the try-out: what stands there, and what the screen has at that very point.
+    guard let e = find(pid, label, role) else { done(false) }
+    var names: CFArray?, over: AXUIElement?
+    AXUIElementCopyActionNames(e, &names)
+    let r = frame(e)
+    AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(r.midX), Float(r.midY), &over)
+    print("\(string(e, "AXRole")) at \(r), actions \(names as? [String] ?? []), in front there: \(over.map { string($0, "AXRole") + " " + string($0, "AXTitle") + " " + string($0, "AXDescription") } ?? "nothing"), held keys \(CGEventSource.flagsState(.combinedSessionState).rawValue), pointer \(CGEvent(source: nil)?.location ?? .zero)")
 case "show":
     guard let e = find(pid, label, role) else { done(false) }
     AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)

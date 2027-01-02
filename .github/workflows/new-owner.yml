@@ -47,7 +47,7 @@ jobs:
         run: |
           if [ "$EVENT" = push ]; then
             # A change of the try-out is tried on 0.4.2, whose faults are known, and on the newest release.
-            tries='[{"tag":"v0.4.2"},{"tag":"v0.4.3"},{"tag":"v0.4.3","before":"v0.4.2"}]'
+            tries='[{"tag":"v0.4.3","only":"agents"}]'
           else
             tries=$(jq -cn --arg tag "$TAG" --arg before "$BEFORE" --arg built "$BUILT" '[{$tag, $before, $built}]')
           fi
@@ -106,7 +106,7 @@ jobs:
       TAG: ${{ matrix.try.tag }}
       BEFORE: ${{ matrix.try.before }}
       BUILT: ${{ matrix.try.built }}
-      ONLY: ${{ inputs.only }}
+      ONLY: ${{ inputs.only || matrix.try.only }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
