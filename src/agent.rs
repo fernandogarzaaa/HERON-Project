@@ -1943,6 +1943,9 @@ impl Agent {
         let receipt = crate::done_check::Receipt { outcome, command: check.command.clone(), tries, at: crate::util::now_ts() };
         if session.persist {
             crate::done_check::note(&self.store, &session.id, &receipt);
+            if outcome == Outcome::Passed {
+                crate::staged_trust::checkpoint_passed(&self.store);
+            }
         }
         if go_on {
             return (receipt, None);
@@ -2402,12 +2405,19 @@ impl Agent {
     /// do something riskier, or to a file that has changed, it is not run.
     async fn ask(&self, req: &ApprovalRequest, lead: &str, tool: &dyn crate::tools::Tool, ctx: &ToolCtx) -> Approval {
         let answer = self.approver.approve(req).await;
-        if matches!(answer, Approval::Deny(_)) {
-            return answer;
-        }
-        let riskier = crate::permissions::stricter(req.risk, tool.risk(&req.args, ctx)) != req.risk;
-        if riskier || reveal(&format!("{lead}{}", tool.detail(&req.args, ctx))) != req.detail {
-            return Approval::Deny(Some(CHANGED_WHILE_ASKED.into()));
+        let answer = if matches!(answer, Approval::Deny(_)) {
+            answer
+        } else {
+            let riskier = crate::permissions::stricter(req.risk, tool.risk(&req.args, ctx)) != req.risk;
+            if riskier || reveal(&format!("{lead}{}", tool.detail(&req.args, ctx))) != req.detail {
+                Approval::Deny(Some(CHANGED_WHILE_ASKED.into()))
+            } else {
+                answer
+            }
+        };
+        // Shadow only: log what a sealed class would have done. The answer above is unchanged.
+        if self.approver.live() {
+            crate::staged_trust::observe_live(&self.store, req, &answer);
         }
         answer
     }

@@ -320,6 +320,9 @@ pub(super) async fn answer(st: &Arc<super::ServerState>, from: From, id: i64, b:
             if !st.app.store.dismiss_approval(id)? {
                 return Err(super::bad("That request is no longer waiting."));
             }
+            if let Some(parked) = parked.as_ref() {
+                crate::staged_trust::observe_parked(&st.app.store, parked, false);
+            }
             if let Some(handler) = parked.as_ref().and_then(|p| crate::journal::resume_handler(&p.tool)) {
                 if let Some(resumer) = crate::journal::resumer(handler) {
                     let subject = parked.as_ref().and_then(|p| serde_json::from_str::<Value>(&p.args).ok()).and_then(|a| a.get("subject").and_then(|s| s.as_str()).map(String::from)).unwrap_or_default();

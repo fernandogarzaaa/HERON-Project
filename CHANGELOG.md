@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Heron can watch how you answer permission requests and keep a private note of what a later standing class would have done. Nothing is allowed that was not allowed before. You can read the agreement report with `heron staged-trust report`. See [Staged trust](docs/features/staged-trust.md).
+- The watch note does not count toward a sealed class's use caps.
+
 ## 0.4.3 — 2027-01-02
 
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.
