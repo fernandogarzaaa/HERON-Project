@@ -84,6 +84,8 @@ struct HomeView: View {
                 .padding(.horizontal, Spacing.s6).padding(.top, Spacing.s5).padding(.bottom, Spacing.s6)
             }
         }
+        // The lake runs to the edge of the window, so no bar beside it.
+        .scrollIndicators(.never)
         .task { await model.lake.watch() }
         .task { await keepFresh() }
         // The time is over, and Heron brings a fish to celebrate.
