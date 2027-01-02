@@ -150,6 +150,10 @@ fn added_loosens(line: &str) -> Option<&'static str> {
     if lower.contains("origin_tainted: false") || lower.contains("origin_tainted = false") || lower.contains("research_tainted: false") || lower.contains("research_tainted = false") {
         return Some("the diff clears a taint mark");
     }
+    let joined: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if joined.contains("tainted.store(false") || joined.contains("tainted.swap(false") || joined.contains("kv_delete(&format!(\"tainted:") {
+        return Some("the diff clears a taint mark");
+    }
     if lower.contains("build-app.sh --sign") || lower.contains("notariz") {
         return Some("the diff turns on notarization");
     }

@@ -130,6 +130,10 @@ pub fn refusal(files: &[ChangedFile], patch: &str) -> Option<String> {
     if let Some(f) = files.iter().find(|f| f.added.is_none() && f.removed.is_none()) {
         return Some(format!("This changes {}, which is not text, so nobody could read what changed. {END}", crate::util::preview(&f.path, 120)));
     }
+    // A link can lead out of the copy, or stand for a file that is kept. Lines of a file start with a sign, so none passes for this.
+    if patch.lines().any(|l| ["new file mode ", "new mode "].iter().any(|m| l.strip_prefix(m).is_some_and(|mode| mode.starts_with("120") || mode.starts_with("160")))) {
+        return Some(format!("This adds a link to another place, which nobody could read in the change. {END}"));
+    }
     if let Some(f) = files.iter().find(|f| f.removed != Some(0) && ADDED_TO.contains(&f.path.to_lowercase().as_str())) {
         return Some(format!("This changes lines that are already in {}, which holds part of what keeps Heron safe. Heron may only add to it. {END}", crate::util::preview(&f.path, 120)));
     }
@@ -240,6 +244,14 @@ pub(crate) mod tests {
     fn what_keeps_heron_safe_stays_as_it_is() {
         for path in ["src/permissions.rs", "src/evolution/own_change.rs", "src/evolution/new.rs", ".github/workflows/ci.yml", "tests/injection.rs", "tests/bug_properties.rs", "src/memory.rs", "src/store/invariants.rs", "Cargo.toml", "Cargo.lock", "SRC/Sandbox.rs", "packaging/macos/build-app.sh", "src/server/../permissions.rs"] {
             assert!(refusal(&changed(path), &patch(path, "+// hi")).is_some(), "{path}");
+        }
+        // A link, and another repository put inside.
+        for mode in ["120000", "160000"] {
+            let link = format!("diff --git a/src/ics2.rs b/src/ics2.rs\nnew file mode {mode}\n--- /dev/null\n+++ b/src/ics2.rs\n@@ -0,0 +1 @@\n+permissions.rs\n");
+            assert!(refusal(&changed("src/ics2.rs"), &link).unwrap().contains("link"), "{mode}");
+        }
+        for clears in ["+    session.tainted.store(false, Ordering::SeqCst);", "+    ctx.tainted.swap( false, Ordering::SeqCst);"] {
+            assert!(refusal(&changed("src/agent.rs"), &patch("src/agent.rs", clears)).unwrap().contains("taint"), "{clears}");
         }
         // A new tool is added to these, and what is there stays.
         for path in ADDED_TO {

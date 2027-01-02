@@ -34,11 +34,11 @@ when the change holds something that looks like a password or a key.
 
 - permissions and approvals, and what asks you
 - the sandbox, and what may leave your computer
-- how content from outside is marked
+- how content from outside is marked, and when a saved memory is trusted
 - passwords, keys, and who may connect
 - the way it changes itself
-- its security tests, and no other test may be removed or switched off
-- how it is built, signed, installed and released
+- its security and property tests, and no other test may be removed or switched off
+- how it is built, signed, installed and released, and which packages it is built from
 
 In the few files where a new tool or setting has to be added and that also hold some
 of this, Heron may add lines. It may not change or remove one.
