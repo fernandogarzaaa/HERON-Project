@@ -87,7 +87,7 @@ struct CloneVoice: View {
 
     private func point(_ symbol: String, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(Look.accent).frame(width: 24).accessibilityHidden(true)
+            Image(systemName: symbol).foregroundStyle(Look.accent).frame(width: 24).fixedPlace().accessibilityHidden(true)
             Text(text)
         }
     }

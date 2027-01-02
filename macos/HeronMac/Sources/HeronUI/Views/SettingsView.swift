@@ -190,7 +190,7 @@ private struct GeneralTab: View {
                 }
             }
             group("Conversations") {
-                Picker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
+                HPicker("Delete old conversations", selection: Binding(get: { model.settings.conversationExpiryDays },
                                                                      set: { days in Task { await model.settings.chooseConversationExpiry(days: days) } })) {
                     ForEach(SettingsStore.expiryChoices, id: \.days) { Text($0.label).tag($0.days) }
                     if !SettingsStore.expiryChoices.contains(where: { $0.days == model.settings.conversationExpiryDays }) {
@@ -359,15 +359,11 @@ private struct AppearanceTab: View {
             if model.preferences.avatarStyle == .figure { HeronLookSection(model: model) }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Light or dark")
-                Picker("Light or dark", selection: Bindable(model.preferences).appearance) {
-                    ForEach(AppearanceChoice.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                HSegments("Light or dark", selection: Bindable(model.preferences).appearance, AppearanceChoice.allCases, name: \.title).frame(maxWidth: HeronText.room(280))
             }
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Text size")
-                Picker("Text size", selection: Bindable(model.preferences).textSize) {
-                    ForEach(TextSizeChoice.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                HSegments("Text size", selection: Bindable(model.preferences).textSize, TextSizeChoice.allCases, name: \.title).frame(maxWidth: HeronText.room(280))
                 Text("Changes the words on every page. Menus and some buttons keep the size macOS gives them. ⌘+ and ⌘− do it too.").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
         }
@@ -540,10 +536,8 @@ private struct PermissionsTab: View {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Permission mode")
                 // None is selected in unrestricted mode, so that choosing any of them ends it.
-                Picker("Permission mode", selection: Binding<PermissionMode?>(get: { store.unrestricted ? nil : store.mode },
-                                                                              set: { m in if let m { Task { await store.setMode(m); await model.refreshState() } } })) {
-                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                HSegments("Permission mode", selection: Binding<PermissionMode?>(get: { store.unrestricted ? nil : store.mode },
+                                                                              set: { m in if let m { Task { await store.setMode(m); await model.refreshState() } } }), PermissionMode.allCases.map(Optional.some)) { $0?.title ?? "" }.frame(maxWidth: HeronText.room(420))
                 Text(store.unrestricted ? UnrestrictedCopy.underneath(store.mode.title) : store.mode.sentence).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
             UnrestrictedSection(model: model)
@@ -694,10 +688,7 @@ private struct SavedLoginsSection: View {
                 }
                 TextField("https://github.com", text: $store.draftSite).textFieldStyle(.roundedBorder)
                 HStack(spacing: Spacing.s2) {
-                    Picker("Kept in", selection: $store.draftUsesOnePassword) {
-                        Text("Keychain").tag(false)
-                        Text("1Password").tag(true)
-                    }.pickerStyle(.segmented).fixedSize()
+                    HSegments("Kept in", selection: $store.draftUsesOnePassword, [false, true], showsTitle: true) { $0 ? "1Password" : "Keychain" }.fixedSize()
                     TextField(store.draftUsesOnePassword ? "1Password item" : "Keychain item name", text: $store.draftItem).textFieldStyle(.roundedBorder)
                     TextField(store.draftUsesOnePassword ? "Vault (optional)" : "Account (optional)", text: $store.draftAccount).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
                 }

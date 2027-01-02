@@ -18,7 +18,7 @@ struct PracticeView: View {
                     .padding(.horizontal).padding(.top, Spacing.s3)
             }
             if model.practice.isActive, case .stopped = model.coreStatus, let restart = model.restartCore {
-                Button("Restart the core", action: restart)
+                Button(words: "Restart the core", action: restart)
             }
             if model.practice.isVoice {
                 if let warning = model.voice.echoLine { Text(warning).font(HeronFont.callout) }

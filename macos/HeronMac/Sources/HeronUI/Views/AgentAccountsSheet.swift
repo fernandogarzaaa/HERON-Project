@@ -12,7 +12,7 @@ struct AgentAccountsSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("AI accounts").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(words: "Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             HScroll {
                 ModelAccountsSection(store: model.teams, mainModelChanged: { await model.refreshState() })
@@ -210,7 +210,7 @@ struct ModelAccountsSection: View {
     private var addForm: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Add an account").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
-            Picker("Provider", selection: $store.draftKind) {
+            HPicker("Provider", selection: $store.draftKind) {
                 Section("Subscription") {
                     ForEach(store.accounts.clis) { Text($0.installed ? $0.name : "\($0.name) (not installed)").tag("cli:" + $0.id) }
                 }

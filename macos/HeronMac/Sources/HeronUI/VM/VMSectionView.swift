@@ -53,12 +53,7 @@ struct VMSectionView: View {
     }
 
     private var kindPicker: some View {
-        Picker("VM", selection: $kind) {
-            ForEach(VMBackendKind.allCases, id: \.self) { item in
-                Text(item.title).tag(item)
-            }
-        }
-        .pickerStyle(.segmented)
+        HSegments("VM", selection: $kind, VMBackendKind.allCases, showsTitle: true, name: \.title)
         .onChange(of: kind) { _, newKind in
             let backend: any HeronVMBackend = newKind == .linux ? VMHost.shared.linux : VMHost.shared.macosDesktop
             store = VMStore(backend: backend, workspace: workspace)

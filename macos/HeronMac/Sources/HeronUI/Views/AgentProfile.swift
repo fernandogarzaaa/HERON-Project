@@ -27,7 +27,7 @@ struct AgentProfileView: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack {
                 Spacer()
-                Button("Close") { desk.sheet = nil }.keyboardShortcut(.cancelAction)
+                Button(words: "Close") { desk.sheet = nil }.keyboardShortcut(.cancelAction)
             }
             HScroll {
                 VStack(alignment: .leading, spacing: Spacing.s5) {
@@ -220,7 +220,7 @@ private struct AgentAIPickers: View {
     }
 
     private var providerPicker: some View {
-        Picker("AI provider", selection: Binding(get: { account }, set: { choose($0) })) {
+        HPicker("AI provider", selection: Binding(get: { account }, set: { choose($0) })) {
             if !agent.isDefault {
                 Text("Same as \(model.agentName)").tag("")
             } else if account.isEmpty {

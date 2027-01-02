@@ -20,8 +20,8 @@ struct RunHandoffSheet: View {
             HStack {
                 Text("Run handoff").font(HeronFont.title2.bold())
                 Spacer()
-                Button("Refresh") { Task { await refresh() } }.disabled(busy)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+                Button(words: "Refresh") { Task { await refresh() } }.disabled(busy)
+                Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
             }
             Text("Reads checks on the linked pull request. Only the redacted preview can be saved. It keeps short commit IDs and counts, and leaves out names, notes and trace contents.")
                 .foregroundStyle(.secondary)
@@ -34,10 +34,7 @@ struct RunHandoffSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .disabled(busy)
             }
-            Picker("Preview", selection: $redacted) {
-                Text("Local note").tag(false)
-                Text("Redacted copy").tag(true)
-            }.pickerStyle(.segmented).disabled(busy)
+            HSegments("Preview", selection: $redacted, [false, true], showsTitle: true) { $0 ? "Redacted copy" : "Local note" }.disabled(busy)
             ScrollView {
                 if let handoff {
                     Text(verbatim: handoff.note(expected: expected, decisions: decisions, redacted: redacted))
@@ -50,7 +47,7 @@ struct RunHandoffSheet: View {
                 Text(message).font(HeronFont.callout)
                 Spacer()
                 if redacted, let handoff {
-                    Button("Save redacted copy…") { save(handoff) }.disabled(busy)
+                    Button(words: "Save redacted copy…") { save(handoff) }.disabled(busy)
                 }
             }
         }

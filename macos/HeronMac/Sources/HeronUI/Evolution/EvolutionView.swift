@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Heron's own code and what it is changing about itself, then what waits for the owner. Everything
@@ -134,13 +135,8 @@ struct EvolutionView: View {
 
     private var timeline: some View {
         section("Memory & Evolution timeline") {
-            Picker("Filter", selection: Bindable(store).timelineFilter) {
-                ForEach(TimelineStudioFilter.allCases) { filter in
-                    Text(filter.title).tag(filter)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 320)
+            HSegments("Filter", selection: Bindable(store).timelineFilter, TimelineStudioFilter.allCases, showsTitle: true, name: \.title)
+            .frame(maxWidth: HeronText.room(320))
             if let error = store.loadErrors[.timeline] { unavailable(.timeline, error) }
             if let error = store.loadErrors[.memoryTimeline] { unavailable(.memoryTimeline, error) }
             if store.filteredTimeline.isEmpty && store.loadErrors[.timeline] == nil && store.loadErrors[.memoryTimeline] == nil {

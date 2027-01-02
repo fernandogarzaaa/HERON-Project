@@ -473,7 +473,7 @@ private struct AppStep: View {
                                 }
                             }
                             Spacer()
-                            Picker("When agents want to use \(tool.title)", selection: Binding(get: { tool.setting }, set: { setting in
+                            HPicker("When agents want to use \(tool.title)", selection: Binding(get: { tool.setting }, set: { setting in
                                 Task { await store.setTool(app.id, tool.name, setting) }
                             })) {
                                 Text(asks).tag("ask")
@@ -652,7 +652,7 @@ private struct ReportMonthForm: View {
             } else {
                 Text("Only the month will be added to this lookup. It grants no new permissions.")
                     .fixedSize(horizontal: false, vertical: true)
-                Picker("Month", selection: $month) {
+                HPicker("Month", selection: $month) {
                     Text("Choose a month").tag(0)
                     ForEach(1...12, id: \.self) { number in
                         Text(Calendar(identifier: .gregorian).monthSymbols[number - 1]).tag(number)

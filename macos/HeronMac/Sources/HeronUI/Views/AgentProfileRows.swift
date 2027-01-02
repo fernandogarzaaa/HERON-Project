@@ -95,7 +95,7 @@ struct AgentProfileRows: View {
     private var characterFields: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             if !store.starters.isEmpty {
-                Menu("Copy profile text from") {
+                Menu(words: "Copy profile text from") {
                     ForEach(store.starters) { starter in
                         Button(starter.title) {
                             store.start(from: starter)
@@ -139,7 +139,7 @@ struct AgentProfileRows: View {
         if agent.borrowed {
             note("This one is from someone else, so its limits stay as they are.")
         } else {
-            Picker("What it may do", selection: Bindable(store).draftCeiling) {
+            HPicker("What it may do", selection: Bindable(store).draftCeiling) {
                 ForEach(desktop.ceilingChoices, id: \.self) { Text(AgentDeskStore.mayWords($0)).tag($0) }
             }
             .pickerStyle(.radioGroup)

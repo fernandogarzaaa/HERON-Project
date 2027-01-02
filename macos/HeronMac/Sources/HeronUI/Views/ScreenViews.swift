@@ -282,10 +282,7 @@ struct InboxView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Filter", selection: Bindable(inbox).filter) {
-                    ForEach(InboxStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                HSegments("Filter", selection: Bindable(inbox).filter, InboxStore.Filter.allCases, name: \.rawValue).frame(maxWidth: HeronText.room(260))
                 Toggle("Group by decision", isOn: Bindable(inbox).byDecision)
                     .toggleStyle(.checkbox)
                     .help("Use local rules to group items. All also includes your open follow-ups.")
@@ -307,7 +304,7 @@ struct InboxView: View {
                 } else if model.followUps.loadError != nil {
                     HStack {
                         Text("Couldn’t load follow-ups.").foregroundStyle(theme.danger)
-                        Button("Retry") { Task { await loadFollowUps() } }
+                        Button(words: "Retry") { Task { await loadFollowUps() } }
                     }
                     .padding(.bottom, Spacing.s2)
                 }
@@ -753,9 +750,7 @@ struct MemoryView: View {
     }
 
     private var filterPicker: some View {
-        Picker("Filter", selection: Bindable(memory).filter) {
-            ForEach(MemoryStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).labelsHidden()
+        HSegments("Filter", selection: Bindable(memory).filter, MemoryStore.Filter.allCases, name: \.rawValue)
     }
 
     @ViewBuilder private var searchAndReview: some View {
@@ -816,7 +811,7 @@ struct MemoryView: View {
                     Text(sourceLine(m, checking: checking)).font(HeronFont.sub).foregroundStyle(theme.ink3)
                     Spacer()
                     if checking { Button("Confirm") { Task { await memory.confirm(m) } }.buttonStyle(HButtonStyle(.secondary)) }
-                    Button("Why?") { explanationID = m.id; showsExplanation = true }
+                    Button(words: "Why?") { explanationID = m.id; showsExplanation = true }
                     Button("Edit…") { draft = m.content; editing = m }.buttonStyle(HButtonStyle(.link)).disabled(editing != nil)
                     Button(checking ? "Forget…" : "End date or forget…") { selectedMemory = m }
                         .buttonStyle(HButtonStyle(.link))
@@ -929,7 +924,7 @@ struct TasksView: View {
                 .buttonStyle(.plain).accessibilityLabel("Mark \(t.title) as done")
             Text(t.title).foregroundStyle(theme.ink)
             SlackTaskButton(task: t, model: model)
-            Button("Plan…") { planningTask = t.id; showsPlan = true }
+            Button(words: "Plan…") { planningTask = t.id; showsPlan = true }
             Spacer()
             HTag(tag.title, tone: tag == .overdue ? .danger : tag == .today ? .accent : .neutral)
         }
@@ -1168,17 +1163,13 @@ struct ActivityView: View {
     private var activity: ActivityStore { model.activity }
 
     private var filterPicker: some View {
-        Picker("Filter", selection: Bindable(activity).filter) {
-            ForEach(ActivityStore.Filter.allCases, id: \.self) { filter in
-                Text(filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue).tag(filter)
-            }
-        }.pickerStyle(.segmented).labelsHidden()
+        HSegments("Filter", selection: Bindable(activity).filter, ActivityStore.Filter.allCases) { filter in filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue }
     }
 
     /// Words that are never broken: with larger text they take a row of their own.
     private var rules: some View {
         HStack {
-            Button("Executions…") { showsExecutions = true }
+            Button(words: "Executions…") { showsExecutions = true }
             Button("Always ask…") { showsAskRules = true }
                 .buttonStyle(HButtonStyle(.secondary))
                 .help("Rules that make one action ask every time, in every mode.")
@@ -1334,7 +1325,7 @@ struct RunsView: View {
                         HStack(alignment: .top, spacing: Spacing.s2) {
                             StepDot(state: state).padding(.top, 6)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(run.title.isEmpty ? "Untitled run" : run.title).foregroundStyle(theme.ink).lineLimit(1)
+                                Text(run.title.isEmpty ? "Untitled run" : run.title).nativeWords().foregroundStyle(theme.ink).lineLimit(1)
                                 HStack(spacing: Spacing.s2) {
                                     HTag(state.label, tone: state.tone)
                                     Text(Fmt.time(run.started)).font(HeronFont.sub).monospacedDigit().foregroundStyle(theme.ink3)
@@ -1345,7 +1336,7 @@ struct RunsView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(state.label)")
                     }
-                    .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+                    .frame(minWidth: 220, idealWidth: HeronText.room(260), maxWidth: HeronText.room(320))
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }

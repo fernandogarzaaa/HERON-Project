@@ -50,11 +50,7 @@ struct OfficeDecorator: View {
                     Button("Redo") { room.redo() }.buttonStyle(HButtonStyle(.secondary)).disabled(!room.canRedo)
                     Button("Start again") { room.startAgain() }.buttonStyle(HButtonStyle(.link))
                 }
-                Picker("What to change", selection: $page) {
-                    ForEach(Page.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                HSegments("What to change", selection: $page, Page.allCases, name: \.rawValue)
                 if let plan = room.plan {
                     switch page {
                     case .style: styles(plan)
@@ -177,7 +173,7 @@ struct OfficeDecorator: View {
 
     @ViewBuilder private func furniture(_ plan: OfficePlan) -> some View {
         section("In your office") {
-            Picker("Choose a piece in the office", selection: Binding(get: { room.picked }, set: { room.pick($0) })) {
+            HPicker("Choose a piece in the office", selection: Binding(get: { room.picked }, set: { room.pick($0) })) {
                 Text("Choose a piece to change").tag(String?.none)
                 ForEach(named) { Text($0.name).tag(Optional($0.id)) }
             }

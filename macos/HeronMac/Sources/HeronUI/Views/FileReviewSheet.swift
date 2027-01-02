@@ -60,8 +60,8 @@ struct FileReviewSheet: View {
             HStack {
                 Text("File review").font(HeronFont.title2.bold())
                 Spacer()
-                Button("Refresh") { request = UUID() }.disabled(refreshing)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(words: "Refresh") { request = UUID() }.disabled(refreshing)
+                Button(words: "Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("Marks stay on this Mac. Refresh after a push. A new base commit reopens every file.")
                 .foregroundStyle(.secondary)
@@ -84,14 +84,14 @@ struct FileReviewSheet: View {
                     } else {
                         Section("Files returned") {
                             ForEach(Array(snapshot.files.enumerated()), id: \.offset) { _, file in
-                                Text(verbatim: file.path)
+                                Text(verbatim: file.path).nativeWords()
                             }
                         }
                     }
                     Section("Checks on this commit") {
-                        if !snapshot.hasFullChecks { Text("Check evidence is missing or incomplete. Passes are withheld.") }
+                        if !snapshot.hasFullChecks { Text("Check evidence is missing or incomplete. Passes are withheld.").nativeWords() }
                         ForEach(Array(snapshot.currentChecks.enumerated()), id: \.offset) { _, check in
-                            LabeledContent { Text(check.state.rawValue.capitalized) } label: { Text(verbatim: check.name) }
+                            LabeledContent { Text(check.state.rawValue.capitalized).nativeWords() } label: { Text(verbatim: check.name).nativeWords() }
                         }
                     }
                 }

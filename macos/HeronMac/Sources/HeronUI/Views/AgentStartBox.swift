@@ -69,7 +69,7 @@ struct AgentStartBox: View {
                 ForEach(model.agents.agents) { agent in choice(.agent(agent.id), agent.name) }
             }
         } label: {
-            Label(whoTitle, systemImage: "person.2")
+            Label(whoTitle, systemImage: "person.2").nativeWords()
         }
         .fixedSize()
         .accessibilityLabel("Who does it")
@@ -159,7 +159,7 @@ private struct TeamChoices: View {
 
     private func rolePicker(_ role: TeamRole, plan: TeamPlan, roles: TeamRoles, showsReason: Bool) -> some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
-            Picker(role.title, selection: Binding(get: { roles[role] }, set: { store.roles?[role] = $0 })) {
+            HPicker(role.title, selection: Binding(get: { roles[role] }, set: { store.roles?[role] = $0 })) {
                 ForEach(Array(plan.members.enumerated()), id: \.offset) { index, bot in Text(bot.name).tag(index) }
             }
             .frame(width: HeronText.room(220))

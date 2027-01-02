@@ -11,7 +11,7 @@ struct WorkFields: View {
             VStack(alignment: .leading, spacing: Spacing.s3) {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text("Who leads the work").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
-                    Picker("Who leads the work", selection: $store.harness) {
+                    HPicker("Who leads the work", selection: $store.harness) {
                         if store.isConversation { Text("Same as the bot (\(store.botsHarness))").tag("") }
                         ForEach(store.harnesses) { Text($0.name).tag($0.id) }
                     }

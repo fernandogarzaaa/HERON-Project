@@ -62,7 +62,7 @@ struct BillsView: View {
                 .disabled(!list.on && !list.canReadMail)
             Text("Heron looks through your mail for subjects such as “receipt”, “invoice” and “renewal”, up to 13 months back. The lines about money go to your AI model. Heron keeps the company, the price, the days and one sentence from each mail, not the mail.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
-            Picker("Tell me before a bill is due", selection: Binding(get: { list.days }, set: { days in Task { await store.setDays(days) } })) {
+            HPicker("Tell me before a bill is due", selection: Binding(get: { list.days }, set: { days in Task { await store.setDays(days) } })) {
                 ForEach(Set([1, 2, 3, 5, 7, 14, list.days]).sorted(), id: \.self) { Text($0 == 1 ? "1 day" : "\($0) days").tag($0) }
             }
             .fixedSize()
@@ -159,7 +159,7 @@ private struct BillCard: View {
                     .buttonStyle(HButtonStyle(bill.events.isEmpty || bill.has("due") || saysCancelled ? .secondary : .primary))
             }
             if !bill.events.isEmpty && !bill.has("due") && !saysCancelled && bill.askedToCancel == nil { say("Keep it", .settled) }
-            Menu("More") {
+            Menu(words: "More") {
                 if bill.subscription && bill.askedToCancel == nil && !saysCancelled {
                     Button("Already cancelled") { Task { await store.mark(bill, .ended) } }
                 }

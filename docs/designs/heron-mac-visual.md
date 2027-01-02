@@ -126,7 +126,7 @@ The UI uses the system font (SF Pro) in the sizes of `shared/HeronText`, never a
 
 Numbers in counts and times use `.monospacedDigit()`.
 
-**Text size.** The sizes above are the standard ones, a point or two over the macOS defaults. Settings › Appearance has a Text size control (S, M, L, XL), and ⌘+ and ⌘− change it too. macOS ignores `dynamicTypeSize`, so `HeronText` multiplies every size itself, and nothing to read is under 11 points. A column measured for words uses `HeronText.room`. On iPhone the system's text size rules, one step larger than iOS would draw it.
+**Text size.** The sizes above are the standard ones, a point or two over the macOS defaults. Settings › Appearance has a Text size control (S, M, L, XL), and ⌘+ and ⌘− change it too. macOS ignores `dynamicTypeSize`, so `HeronText` multiplies every size itself, and nothing to read is under 11 points. A column measured for words uses `HeronText.room`. On iPhone the system's text size rules, one step larger than iOS would draw it. macOS draws its own controls at 13 points whatever font surrounds them, so screens use `Button(words:)`, `Menu(words:)`, `HPicker` and `HSegments` (`NativeControls.swift`); up to M they are exactly macOS's own.
 
 ### Spacing
 

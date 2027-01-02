@@ -49,7 +49,7 @@ struct RingingView: View {
             }
         } label: {
             VStack(spacing: 6) {
-                Image(systemName: symbol).font(.title2).frame(width: 70, height: 70).background(back, in: .circle)
+                Image(systemName: symbol).font(.title2).frame(width: 70, height: 70).fixedPlace().background(back, in: .circle)
                 Text(label).font(.footnote).multilineTextAlignment(.center)
             }
             .frame(width: 88)
