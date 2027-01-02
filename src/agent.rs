@@ -737,6 +737,36 @@ pub fn repair_transcript(messages: &mut Vec<Message>) -> bool {
     changed
 }
 
+/// Whether what a tool call returned holds words from outside, which the conversation then counts.
+pub(crate) fn outside_output(tool: &dyn crate::tools::Tool, ok: bool, raw: &str, args: &Value, ctx: &ToolCtx) -> bool {
+    let name = tool.name();
+    // `upcoming_events` is trusted for an event the owner organized. A listing that
+    // includes an invite taints the turn, the same as any other outside text.
+    // A stored result is tainted when the tool that produced it was. Reading it back
+    // does not clear the session mark.
+    let fetched = crate::tools::shell::take_outside_output(&ctx.session_id, args);
+    let (outside_artifact, secret_artifact) = crate::artifacts::marks_of_call(&ctx.store, name, args);
+    if ok && secret_artifact {
+        crate::egress::gate::note_secret(ctx);
+    }
+    if ok {
+        tool.untrusted_output()
+            || fetched
+            || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(args))
+            || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
+            || (name == "request_evolution" && crate::evolution::tool::shows_research(raw))
+            || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(raw))
+            || (name == "task_list" && crate::tools::personal::lists_outside_tasks(raw))
+            || (name == "work_status" && crate::pieces::shows_outside_content(raw))
+            || (name == "use_skill" && crate::plugins::is_outside_method(raw))
+            || outside_artifact
+            || (name == "session_search" && crate::session_search::result_is_tainted(raw))
+            || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
+    } else {
+        tool.untrusted_errors() || fetched || name == crate::computers::TOOL
+    }
+}
+
 /// A compacted preview of outside content keeps the wrapper the original tool result had.
 fn seal_untrusted_preview(tool: &str, original: &str, preview: String, tainted: bool) -> String {
     if !tainted {
@@ -1505,6 +1535,12 @@ impl Agent {
         if repair_transcript(&mut session.messages) && session.persist {
             let _ = self.store.replace_messages(&session.id, &session.messages);
         }
+        // Notes that arrived while a reply was under way, such as the result of a step approved later.
+        if self.depth == 0 && session.persist {
+            for note in self.store.take_queued_messages(&session.id) {
+                self.push(session, note, sink);
+            }
+        }
         if session.persist && session.messages.is_empty() && self.store.session_title(&session.id).is_empty() {
             let _ = self.store.set_session_title(&session.id, &preview(input, 60));
         }
@@ -2249,31 +2285,7 @@ impl Agent {
                     (false, text)
                 }
             };
-            // `upcoming_events` is trusted for an event the owner organized. A listing that
-            // includes an invite taints the turn, the same as any other outside text.
-            // A stored result is tainted when the tool that produced it was. Reading it back
-            // does not clear the session mark.
-            let fetched = crate::tools::shell::take_outside_output(&ctx.session_id, &args);
-            let (outside_artifact, secret_artifact) = crate::artifacts::marks_of_call(&ctx.store, name, &args);
-            if ok && secret_artifact {
-                crate::egress::gate::note_secret(ctx);
-            }
-            let outside = if ok {
-                tool.untrusted_output()
-                    || fetched
-                    || (name == crate::browser::page_check::TOOL && crate::browser::page_check::shows_outside_content(&args))
-                    || crate::vm::shell_output_is_untrusted(name, ctx.cfg.agent.shell_target())
-                    || (name == "request_evolution" && crate::evolution::tool::shows_research(&raw))
-                    || (name == "upcoming_events" && crate::sources::upcoming_listing_is_untrusted(&raw))
-                    || (name == "task_list" && crate::tools::personal::lists_outside_tasks(&raw))
-                    || (name == "work_status" && crate::pieces::shows_outside_content(&raw))
-                    || (name == "use_skill" && crate::plugins::is_outside_method(&raw))
-                    || outside_artifact
-                    || (name == "session_search" && crate::session_search::result_is_tainted(&raw))
-                    || (name == crate::context_arch::READ_TOOL && crate::context_arch::output_is_tainted(&ctx.cfg.home, &ctx.session_id, args.get("handle").and_then(|v| v.as_str()).unwrap_or("")))
-            } else {
-                tool.untrusted_errors() || fetched || name == crate::computers::TOOL
-            };
+            let outside = outside_output(tool.as_ref(), ok, &raw, &args, ctx);
             if outside && !ctx.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 let _ = ctx.store.kv_set(&format!("tainted:{}", ctx.session_id), "1");
             }
@@ -2755,6 +2767,9 @@ pub(crate) mod tests {
             assert_eq!(*asked.lock().unwrap(), 0, "{origin:?}: no frame asked for");
             let result = s.messages.iter().find(|m| m.role == "tool").unwrap().text().to_string();
             assert!(result.contains(&crate::link::look::only_owner_text()), "{origin:?}: {result}");
+            // What to do: type it when it was spoken, and enroll while nobody is.
+            assert_eq!(result.contains("type it"), origin != Origin::User, "{origin:?}: {result}");
+            assert!(result.contains("Settings › Agent Link"), "{origin:?}: {result}");
             assert!(llm.requests.lock().unwrap().iter().all(|r| r.messages.iter().all(|m| m.images.is_empty())));
         }
         // Agent Link off: no camera at all.
@@ -5522,7 +5537,7 @@ pub(crate) mod tests {
         let ws = tempfile::tempdir().unwrap();
         let (args, call) = write_call("a.txt");
         let (mut agent, _) = agent_with(ScriptedLlm::new(vec![call, Message::assistant("ok")]), Mode::Ask, Arc::new(DenyAll), ws.path());
-        agent.approver = Arc::new(crate::permissions::ParkingApprover { store: agent.store.clone(), origin: "nightly".into() });
+        agent.approver = Arc::new(crate::permissions::ParkingApprover::new(agent.store.clone(), "nightly", None));
         let mut s = Session::create(&agent.store, "").unwrap();
         waiting_ask_again(&agent, &s.id, "write_file", &args);
         agent.run_turn(&mut s, "write a", &null_sink()).await.unwrap();

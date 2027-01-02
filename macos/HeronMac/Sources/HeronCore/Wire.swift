@@ -155,7 +155,7 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String?; var sources: [FileSource]? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool?; var agent: String? }
         let d = try decode(DTO.self, data)
         let isTeam = d.team ?? false
 
@@ -196,7 +196,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false, agent: d.agent)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -959,7 +959,7 @@ public enum CoreWire {
         case "notification":
             return make(.notification(title: try str("title"), body: o["body"] as? String ?? "",
                                       kind: o["kind"] as? String ?? "other", priority: o["priority"] as? String ?? "normal", suggestion: o["suggestion_id"] as? Int,
-                                      quiet: o["quiet"] as? Bool ?? false))
+                                      quiet: o["quiet"] as? Bool ?? false, parked: o["parked_id"] as? Int))
         case "presence": return make(.presence(faces: try int("faces"), owner: o["owner"] as? Bool ?? false))
         case "look_request": return make(.lookRequest(id: try str("id")))
         case "speak": return make(.speak(kind: o["kind"] as? String ?? "other", key: o["key"] as? String ?? "", text: try str("text"), line: filled(o["line"] as? String)))

@@ -9,6 +9,18 @@
 - A job that keeps failing tells you the first time and then once a day, not at every run.
 - A step from a chat that waits in the Inbox names the chat, not a job called “user”.
 - **Launch Heron at login** is now called **Keep schedules running after I quit**, which is what it does. Its text no longer contradicts the one above it.
+- Opened from Finder or started at login, Heron now finds `node`, `npx`, Homebrew and similar tools, so Codex, Gemini CLI, MCP servers and shell commands that need them run.
+- Gmail and Google Calendar under Apps and services no longer say "Connected" when you never signed in. Heron points you to Settings › Connections › Google instead. Other apps that sign in through the browser now always ask you to sign in.
+- A schedule or reminder that has to wait (for example on a subscription login) now sends you a notification, once, and says where to allow it. A one-time reminder stays in the list so you can press "Run now". When you ask for a reminder in chat, Heron says right away if it will have to wait.
+- A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked. Click the Mac's notification to open that step.
+- After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
+- Removed advice to change a setting that does not exist when a reply is cut off, and corrected directions that named screens Heron does not have.
+- When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.
+- On Mac, the sidebar can show all your conversations, not only the 8 newest: press **Show all**.
+- On Mac, opening a conversation picks the agent it belongs to, so your reply stays in it. In a new conversation, "@Name" talks to that agent.
+- The note about subscription logins under **Keep working while I'm away** now opens Settings > Model, where that switch is.
+- On iPhone, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
+- On iPhone, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
 
 ## 0.4.2 — 2027-01-01
 

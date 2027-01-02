@@ -101,6 +101,10 @@ A new agent gets a voice no other agent has, and you can
 [talk to it by its name](talk-and-share.md). The list says whether its model can
 see pictures and hear recordings.
 
+A conversation belongs to the agent it is with. On Mac, opening it picks that agent
+above the message box, so your reply stays there. Pick another one to start a new
+conversation with it, or begin a new conversation with `@Name`.
+
 An agent you make again under an old name starts fresh. It doesn't get the
 conversations or jobs of the one you removed.
 

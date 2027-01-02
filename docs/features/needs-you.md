@@ -24,6 +24,11 @@ In quiet hours, notifications on the Mac arrive without a sound, except urgent o
 stops a reply still makes a sound, because the reply goes on without the step after 15 minutes. A step that was put
 aside waits for you, so it is silent.
 
+## Jobs that wait for your yes
+
+A scheduled job that reaches a step only you may allow says that it is waiting. Click the notification on the Mac to
+open that step. It keeps one notification however often the job runs, and it goes away when you answer.
+
 ## Jobs that fail
 
 A job that fails tells you the first time. If it goes on failing, it tells you once a day until it works. Each

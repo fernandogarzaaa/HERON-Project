@@ -308,7 +308,8 @@ for Answer and In 10 minutes, or tap it to answer. It is not a phone call, so Fo
 
 Five things, all off at first. Each is offered once, on a card, the first time Heron needs it. The card says where
 the answer goes. After a "Not now" Heron doesn't ask again. All five are in Settings, under "What Heron can reach",
-for each paired computer by itself. Switching one off stops it at once.
+for each paired computer by itself. Switching one off stops it at once. Pairing the same computer again keeps the
+switches and its jobs at places. Jobs of a computer that is no longer paired are removed.
 
 | | What Heron gets | What it can change |
 |---|---|---|
@@ -350,6 +351,8 @@ while the app is closed. It is asked for nothing else.
 The code works once, for five minutes. The phone gets a key of its own, kept in its Keychain. Heron keeps
 only that key's SHA-256. Up to ten phones can be paired, and one phone can be paired with several computers.
 "Remove" in the same place ends a phone's key at once, also for a reply it is reading.
+
+When you pair the same computer again, the phone tells it to stop notifying the old pairing. If it can't be reached just then, remove the older entry there.
 
 "Look around first" shows the app with made-up data and no computer.
 

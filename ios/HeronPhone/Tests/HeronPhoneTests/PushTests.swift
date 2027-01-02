@@ -34,6 +34,7 @@ private final class Kept: PushKeys, @unchecked Sendable {
     func hear(_ address: PushAddress?) { lock.withLock { said.append(address) } }
     func key(for computer: String) -> Data { lock.withLock { keys[computer, default: Data(repeating: UInt8(keys.count + 1), count: 32)] } }
     func forget(_ computer: String) { lock.withLock { keys[computer] = nil } }
+    func has(_ computer: String) -> Bool { lock.withLock { keys[computer] != nil } }
 }
 
 /// The demo, but it sends notifications.
@@ -225,5 +226,23 @@ final class PushTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(PushTarget(["heron-note": note.payload])).need)
         note.need = "parked-7"
         XCTAssertEqual(try XCTUnwrap(PushTarget(["heron-note": note.payload])).need, "parked-7")
+    }
+
+    func testPairingTheSameComputerAgainEndsTheOldPairingsNotifications() async throws {
+        let old = Kept(), new = Kept()
+        let suite = "heron-notifications-\(UUID().uuidString)"
+        let settings = UserDefaults(suiteName: suite)!
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let one = Computer(id: "one", name: "Mac", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k")
+        let model = PhoneModel(vault: MemoryVault([one]), pushKeys: old, signer: OpenSigner(), settings: settings,
+                               outbox: Outbox(folder: FileManager.default.temporaryDirectory.appending(path: suite)),
+                               reach: PhoneReach(data: NoPhoneData(), places: PlaceJobs(), settings: settings),
+                               connect: { NotifyingLink($0.id == "one" ? old : new) })
+        _ = old.key(for: "one")
+        try model.keep(Computer(id: "two", name: "Mac", hosts: ["one.local"], port: 7879, fingerprint: "A", key: "k2"))
+        XCTAssertFalse(old.has("one"), "what the old pairing still sends can't be opened")
+        for _ in 0..<500 where old.told.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(old.told, [nil], "the computer is told over the old pairing")
+        XCTAssertTrue(new.told.isEmpty)
     }
 }

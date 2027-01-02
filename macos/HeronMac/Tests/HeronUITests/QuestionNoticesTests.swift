@@ -115,6 +115,16 @@ final class QuestionNoticesTests: XCTestCase {
         XCTAssertEqual(model.selection, .inbox)
     }
 
+    func test_aJobThatWaitsKeepsOneNotificationThatOpensItsStep() async {
+        let model = makeModel()
+        for _ in 0..<2 { send(model, .notification(title: "Weekly is waiting for your yes", body: "", parked: 1)) }
+        XCTAssertEqual(Set(recorder.shown), ["heron.question.parked-1"], "the later one replaces the earlier")
+        await model.openQuestion("parked-1")
+        XCTAssertEqual(model.inbox.selection, .parked(1))
+        model.questions?.parkedEnded(1)
+        XCTAssertEqual(recorder.shown, [])
+    }
+
     func test_afterMissedEventsAnAnsweredQuestionIsTakenBack() async {
         let model = makeModel()
         ask(model, question())

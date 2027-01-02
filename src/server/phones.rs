@@ -1061,6 +1061,11 @@ pub(super) mod tests {
         assert_eq!([counts(0), counts(1)], [(Some(0), Some(1)), (Some(0), Some(0))], "for the widgets: first a question, then nothing");
         assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
 
+        // A notice about a request the phone was just told of is not sent too.
+        mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal", "phones_told": true}));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(got.lock().unwrap().len(), 2, "told once");
+
         phone.json("DELETE", "/phone/push", Value::Null).await;
         mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal"}));
         tokio::time::sleep(Duration::from_millis(500)).await;

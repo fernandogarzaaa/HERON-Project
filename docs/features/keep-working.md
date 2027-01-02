@@ -22,11 +22,14 @@ While it is on:
   can't show notifications or reach your iPhone, so look in the Inbox for what it did.
 - Someone signed in. After a restart, a Mac waits at the sign-in screen, and Heron cannot start before that.
 - For schedules, and for teams after a restart, on a Claude, ChatGPT or other subscription: "Let schedules use a
-  subscription login" in Settings › Permissions. Without it they wait for you. An API key needs nothing more.
+  subscription login" in Settings › Model. Without it they wait for you, and Heron notifies you the first time a
+  job waits. A one-time reminder stays under Schedules until you press "Run now". An API key needs nothing more.
 
 ## What does not change
 
-- Steps that need your OK still wait for it. A team that goes on by itself follows the mode for background work in
+- Steps that need your OK still wait for it. A job that stops at one notifies you that it is waiting for your yes,
+  and your iPhone is asked. Once you approve a step later, what came of it is written into its conversation, where
+  you and Heron both see it. A team that goes on by itself follows the mode for background work in
   Settings › Permissions, even if you left Heron in a freer one, until you write in its chat.
 - "Pause Heron" still holds everything that Heron would start by itself, teams after a restart included.
 - A team goes on by itself after a restart at most three times a day. After that it waits for you, so that work which brings

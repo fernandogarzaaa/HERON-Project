@@ -47,6 +47,7 @@ fn new_schedule_id(db: &rusqlite::Connection) -> Result<i64> {
 fn clear_schedule_bindings(db: &rusqlite::Connection, job: i64) -> rusqlite::Result<()> {
     db.execute("DELETE FROM kv WHERE k IN (?,?)", [format!("job_model_policy:{job}"), format!("result_model_policy:{job}")])?;
     db.execute("DELETE FROM kv WHERE k GLOB 'habit_job:*' AND v=?", [job.to_string()])?;
+    db.execute("DELETE FROM kv WHERE k=?", [format!("held_job:{job}")])?;
     db.execute(
         "DELETE FROM kv WHERE k IN (?1, ?2, ?3, ?4, ?5)",
         params![format!("trigger_cursor:{job}"), format!("trigger_cursor:{job}:all"), format!("trigger_cursor_v2:{job}"), super::awareness::file_trigger_key(job), super::awareness::file_trigger_since(job)],
@@ -387,6 +388,24 @@ impl Store {
         Ok(())
     }
 
+
+    /// Note that a job could not run unattended. True the first time since it last ran. A one-time job
+    /// is switched off when it is claimed, so it is switched on again, with no next time, to keep it
+    /// listed for "Run now".
+    pub(crate) fn hold_job(&self, id: i64) -> Result<bool> {
+        let db = self.db();
+        db.execute("UPDATE schedules SET enabled=1 WHERE id=? AND cron='' AND next_run IS NULL", [id])?;
+        Ok(db.execute("INSERT OR IGNORE INTO kv(k,v) VALUES (?,'1')", [format!("held_job:{id}")])? == 1)
+    }
+
+    /// A held job has run: a one-time one is switched off, as after any run.
+    pub(crate) fn held_job_ran(&self, id: i64) -> Result<()> {
+        let db = self.db();
+        if db.execute("DELETE FROM kv WHERE k=?", [format!("held_job:{id}")])? == 1 {
+            db.execute("UPDATE schedules SET enabled=0 WHERE id=? AND cron='' AND next_run IS NULL", [id])?;
+        }
+        Ok(())
+    }
 
     /// Take a due job for running. In one transaction the schedule moves on to its next time and a
     /// "running" record is written, and only if the job is still due at the time that was seen. So

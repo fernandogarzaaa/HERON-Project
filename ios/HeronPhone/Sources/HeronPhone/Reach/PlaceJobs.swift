@@ -172,6 +172,20 @@ public final class PlaceJobs {
         store()
     }
 
+    func move(from old: String, to new: String) {
+        for i in kept.jobs.indices where kept.jobs[i].computer == old { kept.jobs[i].computer = new }
+        for i in kept.missed.indices where kept.missed[i].computer == old { kept.missed[i].computer = new }
+        store()
+    }
+
+    /// Jobs of a computer that is no longer paired can't start, and can't be seen or removed either.
+    func keep(only computers: Set<String>) {
+        guard (kept.jobs + kept.missed).contains(where: { !computers.contains($0.computer) }) else { return }
+        kept.jobs.removeAll { !computers.contains($0.computer) }
+        kept.missed.removeAll { !computers.contains($0.computer) }
+        store()
+    }
+
     /// The phone crossed the edge of a place. The job to start, unless it just did.
     func crossed(_ id: String, leaving: Bool, now: Date = .now) -> PlaceJob? {
         reread()

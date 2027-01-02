@@ -542,8 +542,10 @@ public struct SessionDetail: Sendable, Equatable {
     public var waiting: [WaitingMessage]
     /// It follows a job or a bot someone else wrote.
     public var borrowed: Bool
+    /// The id of the agent it belongs to, also one that was removed. Nil from an older core.
+    public var agent: String?
 
-    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = [], borrowed: Bool = false) {
+    public init(id: String, title: String, messages: [SessionMessage], busy: Bool, interrupted: Bool, tainted: Bool, origin: String = SessionSummary.typedOrigin, isTeam: Bool = false, waiting: [WaitingMessage] = [], borrowed: Bool = false, agent: String? = nil) {
         self.id = id
         self.title = title
         self.messages = messages
@@ -554,6 +556,7 @@ public struct SessionDetail: Sendable, Equatable {
         self.isTeam = isTeam
         self.waiting = waiting
         self.borrowed = borrowed
+        self.agent = agent
     }
 
     /// A conversation a schedule or an automation wrote. Opening one is read-only.

@@ -414,7 +414,7 @@ async fn a_copy_thrown_away_can_be_recovered_and_its_conversation_stops() {
 async fn a_step_approved_later_happens_in_the_copy() {
     let b = bench(vec![call("write_file", json!({"path": "later.txt", "content": "x"})), say("waiting")]).await;
     let c = b.copy("a");
-    let mut agent = b.app.agent(Arc::new(ParkingApprover { store: b.app.store.clone(), origin: "test".into() }));
+    let mut agent = b.app.agent(Arc::new(ParkingApprover::new(b.app.store.clone(), "test", None)));
     agent.policy = Arc::new(Policy::new(Mode::Ask, &[], &[]));
     agent.run_turn(&mut Session::load(&b.app.store, &c.session_id).unwrap(), "go", &null_sink()).await.unwrap();
     let waiting = b.app.store.pending_approvals().unwrap();

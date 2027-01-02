@@ -263,7 +263,7 @@ public final class AppModel {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let notifier: (any NotificationPosting)?
-    @ObservationIgnored private var questions: QuestionNotices?
+    @ObservationIgnored private(set) var questions: QuestionNotices?
     /// Whether Heron's window is in front of the owner. The app says so; without it nothing is told that may be on screen.
     @ObservationIgnored public var ownerSeesHeron: @MainActor () -> Bool = { true }
     /// The highest `seq` already shown as a notification, so one event never posts twice. Each core
@@ -817,8 +817,8 @@ public final class AppModel {
             Task { await refreshOffice() }
             return
         }
-        if case .notification(let title, let body, let kind, _, let suggestion, let quiet) = event.kind {
-            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion, quiet: quiet)
+        if case .notification(let title, let body, let kind, _, let suggestion, let quiet, let parked) = event.kind {
+            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion, quiet: quiet, parked: parked)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
             if kind == "connector_month", selection == .plugins { Task { await plugins.refreshVisible() } }
             return
@@ -1127,12 +1127,15 @@ public final class AppModel {
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.
-    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?, quiet: Bool = false) {
+    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?, quiet: Bool = false, parked: Int? = nil) {
         if seq > 0 {
             guard seq > lastNotifiedSeq else { return }
             lastNotifiedSeq = seq
         }
-        notifier?.post(OwnerNote(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)", suggestion: suggestion, quiet: quiet))
+        // A waiting step keeps one notification, however often its job asks, and loses it when it is answered.
+        let question = parked.map(QuestionNotices.parkedQuestion)
+        let identifier = question.map(QuestionNotices.identifier) ?? "heron.notification.\(notificationGeneration).\(seq)"
+        notifier?.post(OwnerNote(title: title, body: body, identifier: identifier, suggestion: suggestion, question: question, quiet: quiet))
     }
 
     private func addToFeed(_ event: CoreEvent) {

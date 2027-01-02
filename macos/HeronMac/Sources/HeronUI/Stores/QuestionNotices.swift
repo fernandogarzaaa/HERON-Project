@@ -30,6 +30,9 @@ final class QuestionNotices {
 
     static func identifier(_ id: String) -> String { "heron.question.\(id)" }
 
+    /// What a job's step in the Inbox is called in its notification; the iPhone's notes use the same words.
+    static func parkedQuestion(_ parked: Int) -> String { "parked-\(parked)" }
+
     /// The questions a reply is stopped at, as far as is known here.
     var live: Set<String> { Set(questions.filter { $0.value.parked == nil }.keys) }
 
@@ -72,6 +75,7 @@ final class QuestionNotices {
     /// A step in the Inbox was allowed or dismissed.
     func parkedEnded(_ parked: Int) {
         for (id, question) in questions where question.parked == parked { ended(id) }
+        notifier?.withdraw(Self.identifier(Self.parkedQuestion(parked)))
     }
 
     /// After events were missed: what is waiting now. `known` is what was live before it was asked for, so that a
@@ -83,6 +87,7 @@ final class QuestionNotices {
     }
 
     func place(of id: String) -> Place {
+        if id.hasPrefix("parked-"), let parked = Int(id.dropFirst("parked-".count)) { return .parked(parked) }
         guard let question = questions[id] else { return .gone }
         return question.parked.map(Place.parked) ?? .live(question.request)
     }
