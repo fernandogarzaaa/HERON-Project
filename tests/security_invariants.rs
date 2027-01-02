@@ -436,7 +436,8 @@ async fn camera_look_refused_in_desk_session() {
     let owner = Session::create(&store, "mine").unwrap();
     assert_eq!(heron::link::look::refusal(&ctx_for(&owner, &cfg), now), None, "the owner at the desk may be asked");
     for heard in [Session::create_desk(&store, "desk").unwrap(), Session::create_talk(&store, "talk").unwrap()] {
-        assert_eq!(heron::link::look::refusal(&ctx_for(&heard, &cfg), now), Some(heron::link::look::only_owner_text()), "{:?}", store.session_origin(&heard.id));
+        let said = heron::link::look::refusal(&ctx_for(&heard, &cfg), now).unwrap();
+        assert!(said.starts_with(&heron::link::look::only_owner_text()) && said.contains("type it"), "{:?}: {said}", store.session_origin(&heard.id));
     }
     // A routed unverified utterance lands in such a session, so it is refused too.
     let routed = heron::link::route_utterance(&store, &passing(Source::Desk), None, NOW, LINK_ON, heron::link::verdict::verdict).unwrap();

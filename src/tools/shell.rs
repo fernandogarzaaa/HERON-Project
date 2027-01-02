@@ -1244,7 +1244,7 @@ pub(crate) mod tests {
         assert!(!first.contains("[toolchain]"), "{first}");
         let changed = in_home(&home, &ctx, &format!("printf x >> {}", q(&rustc_of(&home))), None).await.unwrap();
         assert!(
-            changed.contains("[toolchain] the Rust toolchain stable-test changed during this command (bin/rustc). Heron won't use it until you trust it in Settings › Sandbox."),
+            changed.contains("[toolchain] the Rust toolchain stable-test changed during this command (bin/rustc). Heron won't use it until you trust it in Settings › Permissions, under Sandbox."),
             "{changed}"
         );
         let later = in_home(&home, &ctx, "echo again", None).await.unwrap();
@@ -1273,7 +1273,7 @@ pub(crate) mod tests {
         let (_h, home) = fake_toolchain_home();
         in_home(&home, &ctx, "echo hi", None).await.unwrap();
         std::fs::write(rustc_of(&home), "rustc v2").unwrap();
-        let refusal = "Heron won't run the Rust toolchain: stable-test changed since you last trusted it (bin/rustc). Check it, then trust it in Settings › Sandbox.";
+        let refusal = "Heron won't run the Rust toolchain: stable-test changed since you last trusted it (bin/rustc). Check it, then trust it in Settings › Permissions, under Sandbox.";
         for command in ["cargo --version", "ls | env FOO=1 cargo build", "echo x && rustc -V"] {
             let err = in_home(&home, &ctx, command, None).await.unwrap_err().to_string();
             assert_eq!(err, refusal, "{command}");
@@ -1398,7 +1398,7 @@ pub(crate) mod tests {
             return;
         }
         let out = sh_within(&ctx, "curl -sS -m 20 -o /dev/null https://example.com/; echo curl-rc=$?", 60).await;
-        let line = "[network] blocked example.com:443: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Sandbox.";
+        let line = "[network] blocked example.com:443: not on the sandbox's egress allowlist. Don't work around this; tell the user, who can add the host in Settings › Permissions, under Sandbox.";
         assert!(out.contains(line), "{out}");
         assert_eq!(out.matches("[network] blocked").count(), 1, "{out}");
         assert!(out.contains("curl-rc=") && !out.contains("curl-rc=0"), "{out}");

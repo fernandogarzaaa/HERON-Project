@@ -1454,8 +1454,13 @@ fn is_broken_pipe_print(said: &str) -> bool {
         || rest.starts_with("The pipe is being closed")
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Changing the environment is only safe while there is one thread, so this comes before the runtime.
+    heron::cli_llm::add_tool_dirs_to_path();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("could not start the runtime").block_on(run());
+}
+
+async fn run() {
     // `heron audit | head` closes our output early. That is the reader being done, not a crash: leave
     // quietly instead of printing a panic and a backtrace. Only a broken pipe is the reader being
     // done: any other output failure (a full disk, a bad device) must still report the error, so

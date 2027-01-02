@@ -491,7 +491,7 @@ struct JobChecks {
 impl JobChecks {
     fn new(app: &crate::app::App, job: &crate::store::Schedule, opts: &crate::job_opts::JobOpts, has_event: bool) -> Result<Self> {
         let store = crate::store::Store::in_memory()?;
-        let agent = app.agent(std::sync::Arc::new(crate::permissions::ParkingApprover { store: store.clone(), origin: job.name.clone() }));
+        let agent = app.agent(std::sync::Arc::new(crate::permissions::ParkingApprover::new(store.clone(), job.name.clone(), None)));
         let ctx = || -> Result<crate::tools::ToolCtx> {
             let session = store.create_session("dry run", crate::agent::Origin::Automation.as_str())?;
             let mut ctx = agent.tool_ctx(&session);

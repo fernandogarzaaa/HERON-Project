@@ -178,7 +178,7 @@ impl HttpLlm {
         if acc.is_empty() && !(self.use_for == super::retry::ModelUse::Comparison && acc.explicit_stop) {
             // Thinking arrived but no answer: asking again the same way would end the same way.
             if acc.thought() {
-                return Err(CallError::fatal("the model used its whole reply allowance on thinking and gave no answer. Raise max_tokens in Settings, or choose a model that thinks less".into(), 0));
+                return Err(CallError::fatal("the model used its whole reply allowance on thinking and gave no answer. Choose a model that thinks less, or ask for less at once".into(), 0));
             }
             return Err(CallError::retryable("empty response from model".into()));
         }

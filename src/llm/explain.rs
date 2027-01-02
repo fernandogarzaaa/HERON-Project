@@ -121,7 +121,7 @@ fn sentence(problem: Problem, p: &Parts<'_>) -> String {
             match found_in(p.rest) {
                 // Nobody entered this key in Heron: say where it came from, or the advice to "enter it again" misleads.
                 Some(var) => format!("Heron used an API key it found on this computer (the variable {var}), not one you entered, and that key {refused} at {service}. Enter the key you want Heron to use in Settings, under Model; it is then used instead."),
-                None => format!("Your API key {refused} at {service}. Enter a working key in Settings, under Model (or run `heron doctor`), and check with the provider that it is still active."),
+                None => format!("Your API key {refused} at {service}. Enter a working key in Settings, under Model, and check with the provider that it is still active."),
             }
         }
         Problem::Credit => "The account behind your API key is out of credit or over its quota. Add credit with the provider, or choose another model in Settings.".to_string(),
@@ -194,7 +194,7 @@ const NEEDS_KEY: [(&str, &str, &str); 3] = [("openrouter.ai", "OpenRouter", "OPE
 pub fn no_key(base_url: &str) -> Option<String> {
     let host = url::Url::parse(base_url).ok()?.host_str()?.to_ascii_lowercase();
     let (_, name, var) = NEEDS_KEY.iter().find(|(h, _, _)| *h == host)?;
-    Some(format!("No model is connected yet, so Heron has nothing to answer with. Add your {name} API key in Settings (or set {var}), or connect a different model there. `heron providers` lists the ways to connect one, and the demo works with no key at all."))
+    Some(format!("No model is connected yet, so Heron has nothing to answer with. Add your {name} API key in Settings (or set {var}), or connect a different model there. The demo works with no key at all."))
 }
 
 /// Which kind of failure this is, when it is a model call's.
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn the_key_hint_is_not_said_twice() {
         let shown = for_user("[m] 401 Unauthorized from https://openrouter.ai/api/v1: missing\nCheck your API key (see `heron doctor`).");
-        assert_eq!(shown.matches("heron doctor").count(), 1, "{shown}");
+        assert_eq!(shown.matches("heron doctor").count(), 0, "{shown}");
         assert!(shown.contains("Details: [m] 401 Unauthorized"), "{shown}");
     }
 
@@ -307,7 +307,7 @@ mod tests {
         for raw in [
             "Heron's risk notice has not been accepted yet. Accept it in the Mac app or by running `heron` in a terminal.",
             "Claude Code is not logged in. Run `claude auth login`.",
-            "[m] the model used its whole reply allowance on thinking and gave no answer. Raise max_tokens in Settings, or choose a model that thinks less",
+            "[m] the model used its whole reply allowance on thinking and gave no answer. Choose a model that thinks less, or ask for less at once",
             "[m] 418 I'm a teapot from http://x: short and stout",
             "[] 500 x",
             "",

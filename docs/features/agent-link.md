@@ -47,13 +47,13 @@ This page describes what Phases 1 and 2 shipped, and Phase 3's identity and "loo
 
 ## Look at this
 
-"Heron, look at this" (typed or spoken) lets the agent call `camera_look`, which sends one camera
+Typing "Heron, look at this", once you have enrolled your face and voice, lets the agent call `camera_look`, which sends one camera
 frame to the model.
 
 *   **It always asks.** `camera_look` asks once only in every permission mode, with "Send one camera
     frame to {provider}?". No allow rule, conversation grant or mode skips the card.
 *   **It refuses** with Agent Link off, in Talk and desk conversations (anyone in the room could have
-    asked), when the owner is not at the desk, and when the agent's model can't take pictures
+    asked, so type it instead), when the owner is not at the desk or nobody is enrolled, and when the agent's model can't take pictures
     ([which can](talk-and-share.md#which-agent-can-see-and-hear)).
 *   **One frame, once.** An approved look gets a single-use id that expires after 5 seconds. The app
     takes the next camera frame, sends it as a JPEG (long edge at most 1,024 px), plays the shutter

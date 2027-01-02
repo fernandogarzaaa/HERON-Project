@@ -684,7 +684,7 @@ impl Store {
         tx.execute("DELETE FROM kv WHERE k=?", [format!("tainted:{id}")])?;
         // Its folder grants and marks, and what it parked or saved, go with it. The egress ledger
         // stays beside the activity log: the database refuses changes to it.
-        for key in ["answer_context", "answer_ticket", "memory_summary", "grants", "egress-gate:secret-read", "session_from", "handed_out", "script_only", "session_model_policy", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside", "heron_rang", "asks_first", "opened_here", "harness", "check", "check_result", "summarized"] {
+        for key in ["answer_context", "answer_ticket", "memory_summary", "grants", "egress-gate:secret-read", "session_from", "handed_out", "script_only", "session_model_policy", "session_account", "session_covering", "team", "team_phone", "team_member", "waiting", "copy_of", "piece", "words_outside", "heron_rang", "asks_first", "opened_here", "harness", "check", "check_result", "summarized", "later_notes"] {
             tx.execute("DELETE FROM kv WHERE k=?", [format!("{key}:{id}")])?;
         }
         let opinions = opinions::about(id);

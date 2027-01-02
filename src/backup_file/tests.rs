@@ -695,12 +695,12 @@ const MOVES: &[&str] = &[
     // About conversations and the work in them.
     "archived:", "pinned:", "files_marks", "calendar_link:", "tainted:", "opinion:", "words_outside:", "heron_rang:", "script_only:", "egress-gate:", "session_account:", "session_agent:", "session_covering:", "session_from:", "handed_out:", "harness:", "check_result:", "verify:", "verify_pass:", "verify_work:", "habit_job:",
     "team:", "team_member:", "team_phone:", "team_resumes:", "waiting:", "run:", "runs:", "call:", "calls:", "meeting:", "meetings:", "conversations_expired_at",
-    "practice:", "model_answer:", "session_model_policy:", "job_model_policy:", "result_model_policy:", "memory_until:", "memory_revision:", "answer_context:", "memory_summary:", "summarized:",
+    "practice:", "model_answer:", "session_model_policy:", "job_model_policy:", "result_model_policy:", "memory_until:", "memory_revision:", "answer_context:", "memory_summary:", "summarized:", "later_notes:",
     // What the owner made or chose.
     "followups:", "money:", "deny_rules", "deny_rules_last_good", "deny_rules_damaged", "paused", "onboarded", "named_agents", "retired_agents", "model_accounts", "heron_look", "harness_heron", "office_room", "place", "visit", "lake_choices", "focus", "manner:", "show_learned", "asks_first:", "shared_jobs", "shared_job_values", "watch:", "spending_", "spend_guardrails", "spend_price_overrides", "provider_failover", "skill_card:", "corrects:", "habits",
     // How far a job has read, and what was already said or counted.
     "account_limit:", "account_trouble:", "alert:", "axiom:", "bg_tokens:", "daemon:", "evolution-memory:", "gap:", "hermes_proposals", "knowledge_last_id", "work_kinds:", "tasks_max_deleted_id", "observer_last", "page_watch:", "proactive_", "reflect_last",
-    "awareness:", "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:",
+    "awareness:", "recap:", "skill_check:", "skill_used:", "self_evolution:", "sources_last", "trigger_cursor:", "trigger_cursor_v2:", "held_job:",
 ];
 /// Names that only tests use.
 const MADE_UP: &[&str] = &["", "first", "kept", "mcpXpin:", "not_a_switch", "reject", "xyzzy"];
