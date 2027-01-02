@@ -790,3 +790,7 @@ fn note(st: &super::ServerState, phone: &Phone, card: &Open, call: &AskedCall, s
 
 #[cfg(test)]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "../bug_props/signed_approvals.rs"]
+mod signed_props;
