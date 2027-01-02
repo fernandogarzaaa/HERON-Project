@@ -1,0 +1,17 @@
+name: Probe menus
+on:
+  push:
+    branches: [claude/project-thread-gee603]
+    paths: ["probe/**"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - run: mkdir -p out && swiftc -swift-version 5 -target arm64-apple-macosx14.0 shared/HeronText/Sources/HeronText/*.swift probe/main.swift -o probe-app && ./probe-app out
+      - uses: actions/upload-artifact@v4
+        with: { name: pictures, path: out, retention-days: 1 }
