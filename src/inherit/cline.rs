@@ -27,7 +27,7 @@ pub(super) fn sessions_db(path: &Path, since: i64, scan: &mut Scan) -> Result<Ve
     let logs = scan.cline_logs.entry(path.to_owned()).or_default();
     for row in found {
         let Ok((id, updated, subagent, parent, messages)) = row else {
-            scan.limited = true;
+            scan.limited.mark(super::registry::UNREADABLE);
             continue;
         };
         if subagent != 0 || parent.is_some_and(|p| !p.is_empty()) {
@@ -98,7 +98,7 @@ pub(super) fn read(path: &Path, scan: &mut Scan) -> Result<Option<Parsed>> {
     if scan.searching() {
         for input in [path, metadata.as_path()] {
             let Some((_, size)) = super::guard::stamp(input) else {
-                scan.limited = true;
+                scan.limited.mark(super::registry::UNREADABLE);
                 return Ok(None);
             };
             if !scan.reserve(size) {

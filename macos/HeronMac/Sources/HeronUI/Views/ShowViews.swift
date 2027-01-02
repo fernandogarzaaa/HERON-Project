@@ -67,7 +67,7 @@ struct ShowView: View {
                         .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
                         .accessibilityLabel("Name of the task")
                         .onSubmit { Task { await store.start() } }
-                    Button("Start showing") { Task { await store.start() } }.buttonStyle(HButtonStyle(.primary))
+                    Button("Start showing") { Task { await store.start() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.missingSight || store.missingHearing)
                 }
             }
             HCheckbox(isOn: Bindable(store).skipsBrowsers, label: "Leave out my web browsers this time")

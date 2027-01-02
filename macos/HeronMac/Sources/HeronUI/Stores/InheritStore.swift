@@ -112,14 +112,16 @@ public final class InheritStore {
         public var name: String
         public var readable: Bool
         public var partial: Bool
+        public var partialReason: String? = nil
         public var sessions: [InheritedSession]
         public var count: Int { sessions.count }
         public var preview: InheritedSession? { sessions.first }
 
         var countLine: String {
-            if partial && sessions.isEmpty { return "Scan incomplete. Count unavailable." }
+            let why = partialReason ?? "Some session files were skipped or hit the scan limit."
+            if partial && sessions.isEmpty { return "Scan incomplete. Count unavailable. \(why)" }
             let number = "\(count) \(count == 1 ? "session" : "sessions")"
-            return partial ? "Scan incomplete. \(number) found." : number
+            return partial ? "Scan incomplete. \(number) found. \(why)" : number
         }
     }
 
@@ -130,8 +132,22 @@ public final class InheritStore {
         // Session keys begin with the source ID. Two installations can have the same display name.
         let byID = Dictionary(grouping: found.sessions) { String($0.key.prefix { $0 != ":" }) }
         return tools.map { tool in
-            let name = byName[tool.name]?.count == 1 ? tool.name : "\(tool.name) (\(tool.id))"
-            return SourcePreview(id: tool.id, name: name, readable: tool.readable, partial: tool.partial == true, sessions: byID[tool.id] ?? [])
+            let name = byName[tool.name]?.count == 1 ? tool.name : "\(tool.name) (\(Self.friendlySourceSuffix(id: tool.id, name: tool.name)))"
+            return SourcePreview(id: tool.id, name: name, readable: tool.readable, partial: tool.partial == true, partialReason: tool.partialReason, sessions: byID[tool.id] ?? [])
+        }
+    }
+
+    private static func friendlySourceSuffix(id: String, name: String) -> String {
+        let prefix = name.lowercased().replacingOccurrences(of: " ", with: "-") + "-"
+        let raw = id.lowercased().hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : id
+        switch raw.lowercased() {
+        case "db": return "Database"
+        case "ide": return "IDE"
+        case "cli": return "CLI"
+        case "app": return "App"
+        case "desktop": return "Desktop"
+        case "web": return "Web"
+        default: return raw.replacingOccurrences(of: "-", with: " ").capitalized
         }
     }
 

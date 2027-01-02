@@ -14,7 +14,7 @@ struct InheritView: View {
     var mainModelTitle: String { "\(model.agentName)'s model" }
 
     var body: some View {
-        ScreenScaffold(loading: store.loadState.isLoading, failure: nil, isEmpty: store.found == nil && store.error == nil,
+        ScreenScaffold(loading: store.loadState.isLoading || (store.found == nil && store.error == nil), failure: nil, isEmpty: false,
                        empty: EmptyStateView(title: "AI sessions", text: "Looking for the AI tools on this Mac.")) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 Text("Pick up work you started in another AI tool. \(model.agentName) can continue where you left off using any of your model accounts.")

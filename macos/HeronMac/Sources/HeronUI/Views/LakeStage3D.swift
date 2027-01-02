@@ -973,6 +973,7 @@ final class LakeCanvas: NSView {
 
     override func layout() {
         super.layout()
+        guard bounds.width >= 1, bounds.height >= 1 else { return }
         picture.frame = bounds
         stage.fit(bounds.size)
         stale = true

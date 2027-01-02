@@ -13,7 +13,7 @@ pub(super) fn inputs(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
         .chain(dir.parent().map(|group| group.join(".cwd")))
 }
 
-pub fn sessions(root: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile> {
+pub fn sessions(root: &Path, since: i64, limited: &mut super::registry::Limited) -> Vec<SessionFile> {
     if super::guard::regular_file(root) && (root.file_name().is_some_and(|n| n == "data.sqlite") || root.extension().is_some_and(|e| e == "sqlite")) {
         return super::cursor::sessions(root, since, limited).unwrap_or_default();
     }
@@ -24,7 +24,7 @@ pub fn sessions(root: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile>
     let Ok(groups) = std::fs::read_dir(&root) else { return out };
     for group in groups.flatten() {
         if left == 0 {
-            *limited = true;
+            limited.mark(super::registry::SCAN_LIMIT);
             break;
         }
         left -= 1;
@@ -35,7 +35,7 @@ pub fn sessions(root: &Path, since: i64, limited: &mut bool) -> Vec<SessionFile>
         let Ok(sessions) = std::fs::read_dir(group.path()) else { continue };
         for session in sessions.flatten() {
             if left == 0 {
-                *limited = true;
+                limited.mark(super::registry::SCAN_LIMIT);
                 break;
             }
             left -= 1;

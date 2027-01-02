@@ -212,6 +212,9 @@ struct ModelAccountsSection: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Add an account").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
             HPicker("Provider", selection: $store.draftKind) {
+                if store.draftKind.isEmpty {
+                    Text("Choose a provider").tag("")
+                }
                 Section("Subscription") {
                     ForEach(store.accounts.clis) { Text($0.installed ? $0.name : "\($0.name) (not installed)").tag("cli:" + $0.id) }
                 }

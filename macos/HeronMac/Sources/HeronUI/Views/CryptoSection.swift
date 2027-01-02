@@ -257,10 +257,16 @@ private struct CryptoTradeForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Trade").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-            HPicker("With", selection: $account) { ForEach(store.places) { Text($0.name).tag($0.id) } }.fixedSize()
+            HPicker("With", selection: $account) {
+                if !store.places.contains(where: { $0.id == account }) { Text(account.isEmpty ? "Choose account" : account).tag(account) }
+                ForEach(store.places) { Text($0.name).tag($0.id) }
+            }.fixedSize()
             HSegments("Side", selection: $buy, [true, false]) { $0 ? "Buy" : "Sell" }.fixedSize()
             CryptoField(title: "Coin", text: $coin, example: "BTC")
-            HPicker("Paid in", selection: $quote) { ForEach(store.quotes(for: account), id: \.self) { Text($0).tag($0) } }.fixedSize()
+            HPicker("Paid in", selection: $quote) {
+                if !store.quotes(for: account).contains(quote) { Text(quote.isEmpty ? "Currency" : quote).tag(quote) }
+                ForEach(store.quotes(for: account), id: \.self) { Text($0).tag($0) }
+            }.fixedSize()
             CryptoField(title: buy ? "How much to spend" : "How much of the coin", text: $much)
             if account == "practice" { CryptoNote(purse) }
             Button("Show the total") {

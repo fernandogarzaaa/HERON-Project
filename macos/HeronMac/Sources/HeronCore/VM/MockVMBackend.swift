@@ -40,7 +40,7 @@ public final class MockVMBackend: HeronVMBackend {
     public func boot(id: String) async throws -> VMInstance { try transition(id, from: ["stopped", "running"], to: .running) }
     public func pause(id: String) async throws -> VMInstance { try transition(id, from: ["running"], to: .paused) }
     public func resume(id: String) async throws -> VMInstance { try transition(id, from: ["paused"], to: .running) }
-    public func stop(id: String) async throws -> VMInstance { try transition(id, from: ["running", "paused", "stopped"], to: .stopped) }
+    public func stop(id: String) async throws -> VMInstance { try transition(id, from: ["running", "paused", "stopped", "starting"], to: .stopped) }
     public func reset(id: String) async throws -> VMInstance { try transition(id, from: ["running", "paused", "stopped", "error"], to: .stopped) }
 
     public func configure(id: String, resources: VMResources) async throws -> VMInstance {

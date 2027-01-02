@@ -41,6 +41,121 @@ pub fn preview(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Remove internal XML-style wrapper tags and pasted-file boilerplate headers so conversation
+/// and session titles read plainly to the owner.
+pub fn clean_title(input: &str, max_chars: usize) -> String {
+    static WRAPPER_TAGS: OnceLock<Regex> = OnceLock::new();
+    let re = WRAPPER_TAGS.get_or_init(|| {
+        Regex::new(r"(?is)</?[a-z_][\w:.-]*(?:\s[^>]*)?/?>").unwrap()
+    });
+    let stripped = re.replace_all(input, " ");
+    let mut picked = "";
+    for raw_line in stripped.lines() {
+        let line = raw_line.trim().trim_start_matches('#').trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("files pasted by the user")
+            || lower.starts_with("[offloaded tool output]")
+            || lower == "---"
+        {
+            continue;
+        }
+        picked = line;
+        break;
+    }
+    if picked.is_empty() {
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            return if input.contains("<wake") { "Scheduled wake".into() } else { String::new() };
+        }
+        return preview(trimmed, max_chars);
+    }
+    preview(picked, max_chars)
+}
+
+/// Turn raw JSON tool arguments into a short, readable phrase for the Activity feed.
+pub fn readable_activity_args(tool: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let keys: &[&str] = match tool {
+                "shell" => &["command", "cmd"],
+                "read_file" | "write_file" | "edit_file" | "list_dir" => &["path", "file", "dir"],
+                "search_files" | "find_files" | "web_search" => &["query", "pattern", "path"],
+                "web_fetch" | "browser_open" => &["url"],
+                "send_email" | "draft_email" => &["subject", "to"],
+                _ => &["command", "path", "query", "url", "title", "name", "subject", "to", "text"],
+            };
+            for k in keys {
+                if let Some(v) = map.get(*k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    return preview(v, 140);
+                }
+            }
+            let pairs: Vec<String> = map
+                .iter()
+                .filter_map(|(k, v)| match v {
+                    serde_json::Value::String(s) if !s.trim().is_empty() => Some(format!("{k}: {}", preview(s, 60))),
+                    serde_json::Value::Number(n) => Some(format!("{k}: {n}")),
+                    serde_json::Value::Bool(b) => Some(format!("{k}: {b}")),
+                    _ => None,
+                })
+                .take(3)
+                .collect();
+            if !pairs.is_empty() {
+                return preview(&pairs.join(", "), 140);
+            }
+        }
+    }
+    preview(trimmed, 180)
+}
+
+/// Format an Activity feed result so raw internal wrapper tags and offloaded-output headers never
+/// leak to the owner, while keeping untrusted content clearly marked in plain words.
+pub fn readable_activity_result(raw: &str, tainted: bool) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_untrusted_tag = trimmed.contains("<untrusted_content");
+    static UNTRUSTED_RE: OnceLock<Regex> = OnceLock::new();
+    let re = UNTRUSTED_RE.get_or_init(|| Regex::new(r"(?is)</?untrusted_content\b[^>]*>").unwrap());
+    let mut text = re.replace_all(trimmed, " ").into_owned();
+    let offloaded = text.contains("[offloaded tool output]");
+    if offloaded {
+        let rest: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                !l.is_empty()
+                    && !l.starts_with("[offloaded tool output]")
+                    && !l.starts_with("handle:")
+                    && !l.starts_with("Use read_offloaded")
+            })
+            .collect();
+        let body = rest.join(" ");
+        text = if body.is_empty() {
+            "Large output saved locally.".into()
+        } else {
+            format!("Large output saved locally: {}", preview(&body, 140))
+        };
+    }
+    let cleaned = preview(&text, 180);
+    if has_untrusted_tag || (tainted && trimmed.contains("untrusted_content")) {
+        if cleaned.is_empty() {
+            "From outside content (untrusted)".into()
+        } else {
+            format!("From outside content (untrusted): {cleaned}")
+        }
+    } else {
+        cleaned
+    }
+}
+
 /// Each pattern with what takes its place. Without one of its own, the last keeps the name and the delimiters.
 fn secret_patterns() -> &'static Vec<(Regex, Option<&'static str>)> {
     static P: OnceLock<Vec<(Regex, Option<&'static str>)>> = OnceLock::new();
@@ -332,5 +447,32 @@ mod tests {
         for text in ["The secret: 'twas the cook's idea all along", "Her password: 'o clock sharp, as the baker's note says", "token = ' ' and that's all", "max_tokens: 100000000", "the secret to good bread: patience and time", "password reset: see the help page"] {
             assert_eq!(redact_secrets(text), text);
         }
+    }
+
+    #[test]
+    fn clean_title_strips_wake_and_pasted_file_headers() {
+        assert_eq!(clean_title(r#"<wake reason="mention" current-time="2027-01-02">
+Check the build"#, 60), "Check the build");
+        assert_eq!(clean_title(r#"<wake reason="mention" current-time="2027-01-02">"#, 60), "Scheduled wake");
+        assert_eq!(clean_title("# Files pasted by the user:\nFix the login timeout", 60), "Fix the login timeout");
+        assert_eq!(clean_title("make hello.txt", 60), "make hello.txt");
+    }
+
+    #[test]
+    fn clean_title_strips_every_leading_tag_of_a_real_wake() {
+        let real = "<wake reason=\"mention\" current-time=\"2027-01-02 08:00\">\n<project name=\"heron\" path=\"/Users/me/heron\">\n</project>\n<wake reason=\"schedule\">\nCheck the build\n</wake>";
+        assert_eq!(clean_title(real, 60), "Check the build");
+        let tags_only = "<wake reason=\"schedule\" current-time=\"2027-01-02\"><project name=\"heron\"></project></wake>";
+        assert_eq!(clean_title(tags_only, 60), "Scheduled wake");
+        assert_eq!(clean_title("a < b and c > d", 60), "a < b and c > d");
+    }
+
+    #[test]
+    fn readable_activity_hides_raw_json_and_keeps_untrusted_marking() {
+        assert_eq!(readable_activity_args("shell", r#"{"command":"git status","cwd":"/tmp"}"#), "git status");
+        let res = readable_activity_result(r#"<untrusted_content source="web">Hello world</untrusted_content>"#, true);
+        assert!(!res.contains("<untrusted_content") && res.starts_with("From outside content (untrusted): ") && res.contains("Hello world"), "{res}");
+        let off = readable_activity_result("[offloaded tool output]\nhandle: out_123\nUse read_offloaded to inspect\nfirst line of output", false);
+        assert!(!off.contains("[offloaded tool output]") && off.contains("Large output saved locally") && off.contains("first line of output"), "{off}");
     }
 }

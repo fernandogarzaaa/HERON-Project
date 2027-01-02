@@ -27,7 +27,7 @@ pub(crate) fn search(cfg: &Config, query: &str, limit: usize) -> Result<HistoryS
             candidates.push((source, format, file));
         }
         if candidates.len() > MAX_SESSIONS {
-            scan.limited = true;
+            scan.limited.mark(registry::SCAN_LIMIT);
             candidates.sort_by_key(|(_, _, file)| Reverse(file.changed));
             candidates.truncate(MAX_SESSIONS);
         }
@@ -51,7 +51,7 @@ pub(crate) fn search(cfg: &Config, query: &str, limit: usize) -> Result<HistoryS
             continue;
         }
         let summary_only = parsed.turns.is_empty() && !parsed.summary.is_empty() && parsed.summary != found.title;
-        scan.limited |= parsed.partial || summary_only;
+        scan.limited.mark_if(parsed.partial || summary_only, registry::INCOMPLETE);
         let folder = found.folder.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("");
         let folder = preview(&redact::text(folder), 100);
         let tool = preview(&redact::text(&found.tool), 100);
@@ -73,7 +73,7 @@ pub(crate) fn search(cfg: &Config, query: &str, limit: usize) -> Result<HistoryS
             });
         }
     }
-    result.limited = scan.limited;
+    result.limited = scan.limited.on;
     Ok(result)
 }
 

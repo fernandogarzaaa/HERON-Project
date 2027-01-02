@@ -42,6 +42,9 @@ struct CallsView: View {
             TextField("Call link, such as https://meet.google.com/…", text: Bindable(store).link)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Call link")
             HPicker("Agent", selection: Bindable(store).agent) {
+                if store.agent.isEmpty || !model.agents.agents.contains(where: { $0.id == store.agent }) {
+                    Text("Choose an agent").tag(store.agent)
+                }
                 ForEach(model.agents.agents) { Text($0.name).tag($0.id) }
             }
             .fixedSize()

@@ -149,6 +149,8 @@ pub struct ToolStatus {
     /// Whether Heron can read this tool's sessions, not only see that they are there.
     pub readable: bool,
     pub partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_reason: Option<String>,
 }
 
 /// The tools the directive names. Looks for their folders and opens no session.
@@ -163,6 +165,7 @@ fn tool_status(source: &Source) -> ToolStatus {
         present: source.sessions.iter().any(|p| p.exists()),
         readable: source.format.is_some(),
         partial: false,
+        partial_reason: None,
     }
 }
 
@@ -319,7 +322,8 @@ pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)
         let Some(format) = source.format else { continue };
         let mut scan = registry::Scan::default();
         let files = registry::sessions(source, format, since, &mut scan);
-        tool.partial = std::mem::take(&mut scan.limited);
+        tool.partial = scan.limited.take_flag();
+        let mut reasons = scan.limited.reasons.clone();
         for file in files {
             // An open turn turns from running to interrupted with time alone, so it is read again.
             let stamp = Stamp {
@@ -331,8 +335,11 @@ pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)
                 Some(kept) if kept.as_ref().is_none_or(|item| item.found.stop != Stop::Running) => kept,
                 _ => open(source, format, &file, now, &mut scan).map(|d| Listing { found: d.found, transcript: d.parsed.transcript }),
             };
-            if std::mem::take(&mut scan.limited) {
+            if scan.limited.take_flag() {
                 tool.partial = true;
+                for why in &scan.limited.reasons {
+                    if !reasons.contains(why) { reasons.push(why); }
+                }
             } else {
                 still.insert(stamp, listing.clone());
             }
@@ -342,6 +349,13 @@ pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)
                     out.push(item.found);
                 }
             }
+        }
+        if tool.partial {
+            tool.partial_reason = Some(if reasons.is_empty() {
+                "Some session files were skipped, unreadable, or hit the scan limit.".into()
+            } else {
+                reasons.join(" ")
+            });
         }
     }
     *held = Some(still);
@@ -418,29 +432,29 @@ pub(crate) struct SessionFile {
 }
 
 /// Session files under `dir` changed since `since`. Links are not followed.
-pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) -> Vec<SessionFile> {
-    fn step(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>, limited: &mut bool) {
+pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut registry::Limited) -> Vec<SessionFile> {
+    fn step(dir: &Path, level: usize, source: &Source, since: i64, left: &mut usize, out: &mut Vec<SessionFile>, limited: &mut registry::Limited) {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
-                *limited |= e.kind() != std::io::ErrorKind::NotFound;
+                limited.mark_if(e.kind() != std::io::ErrorKind::NotFound, registry::UNREADABLE);
                 return;
             }
         };
         let mut entries: Vec<_> = entries.take(*left + 1).filter_map(|e| {
-            *limited |= e.is_err();
+            limited.mark_if(e.is_err(), registry::UNREADABLE);
             e.ok()
         }).collect();
         // Codex's dated folders come newest first, so running out of entries drops the oldest.
         entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
         for entry in entries {
             if *left == 0 {
-                *limited = true;
+                limited.mark(registry::SCAN_LIMIT);
                 return;
             }
             *left -= 1;
             let Ok(kind) = entry.file_type() else {
-                *limited = true;
+                limited.mark(registry::UNREADABLE);
                 continue;
             };
             if kind.is_dir() && level < source.depth && !guard::secret(&entry.path()) {
@@ -455,11 +469,11 @@ pub(crate) fn walk(dir: &Path, source: &Source, since: i64, limited: &mut bool) 
                     continue;
                 }
                 let Ok(meta) = entry.metadata() else {
-                    *limited = true;
+                    limited.mark(registry::UNREADABLE);
                     continue;
                 };
                 let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-                *limited |= changed == 0;
+                limited.mark_if(changed == 0, registry::NO_TIME);
                 if changed >= since {
                     out.push(SessionFile { path: entry.path(), session: String::new(), changed, size: meta.len() });
                 }
@@ -477,7 +491,7 @@ fn open(source: &Source, format: Format, file: &SessionFile, now: i64, scan: &mu
     let parsed = match registry::read(file, format, scan) {
         Ok(parsed) => parsed?,
         Err(_) => {
-            scan.limited = true;
+            scan.limited.mark(registry::UNREADABLE);
             return None;
         }
     };

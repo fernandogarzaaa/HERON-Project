@@ -12,7 +12,7 @@ pub(super) fn sessions(dir: &Path, since: i64, scan: &mut Scan) -> Vec<SessionFi
     let mut left = MAX_ENTRIES;
     for entry in entries.flatten() {
         if left == 0 {
-            scan.limited = true;
+            scan.limited.mark(super::registry::SCAN_LIMIT);
             break;
         }
         left -= 1;
@@ -25,7 +25,7 @@ pub(super) fn sessions(dir: &Path, since: i64, scan: &mut Scan) -> Vec<SessionFi
         }
         let Ok(meta) = entry.metadata() else { continue };
         let Ok(doc) = scan.qodo(&entry.path(), meta.len()) else {
-            scan.limited = true;
+            scan.limited.mark(super::registry::UNREADABLE);
             continue;
         };
         let mut last_message = HashMap::<&str, i64>::new();
@@ -52,7 +52,7 @@ pub(super) fn sessions(dir: &Path, since: i64, scan: &mut Scan) -> Vec<SessionFi
                 out.push(SessionFile { path: entry.path(), session: id, changed, size: meta.len() });
             }
         }
-        scan.limited |= ambiguous;
+        scan.limited.mark_if(ambiguous, super::registry::AMBIGUOUS);
     }
     out
 }

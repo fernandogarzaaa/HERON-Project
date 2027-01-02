@@ -71,7 +71,14 @@ public final class VMStore {
         }
     }
 
-    public func boot() async { await act { try await backend.boot(id: selectedId) } }
+    /// True from Boot until the VM answers, so Stop can be offered while a start hangs.
+    public private(set) var booting = false
+
+    public func boot() async {
+        booting = true
+        defer { booting = false }
+        await act { try await backend.boot(id: selectedId) }
+    }
     public func pause() async { await act { try await backend.pause(id: selectedId) } }
     public func resume() async { await act { try await backend.resume(id: selectedId) } }
     public func stop() async { await act { try await backend.stop(id: selectedId) } }

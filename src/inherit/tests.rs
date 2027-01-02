@@ -784,7 +784,7 @@ fn a_new_message_in_an_older_opencode_v2_session_is_found() {
     }
     say("m4", "ses_quiet", 1);
     let path = dir.path().join("opencode/opencode.db");
-    let seen = |since: i64| super::opencode::sessions(&path, since, &mut false).unwrap();
+    let seen = |since: i64| super::opencode::sessions(&path, since, &mut super::registry::Limited::default()).unwrap();
     let first = seen(now_ts() - 86_400);
     assert_eq!(first.iter().map(|f| f.session.as_str()).collect::<Vec<_>>(), ["ses_v2"]);
     // What is kept from an earlier look is dropped when the size and time change.

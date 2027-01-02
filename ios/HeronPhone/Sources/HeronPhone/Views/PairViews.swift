@@ -67,15 +67,21 @@ struct UnreadView: View {
     let why: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Spacer(minLength: 0)
-            Text("Your computers can't be read yet").font(Look.title)
-            Text("They are still saved on this phone. This can happen just after the phone starts.")
-            Text(why).font(.subheadline).foregroundStyle(Look.ink2)
-            Spacer(minLength: 0)
-            Button("Try again") { model.resume() }.buttonStyle(WideButton())
+        // Scrolls, so at the largest text sizes every line stays readable instead of ending in "…".
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Your computers can't be read yet").font(Look.title)
+                Text("They are still saved on this phone. This can happen just after the phone starts.")
+                Text(why).font(.subheadline).foregroundStyle(Look.ink2)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
         }
-        .padding(24)
+        .safeAreaInset(edge: .bottom) {
+            Button("Try again") { model.resume() }.buttonStyle(WideButton())
+                .padding(.horizontal, 24).padding(.bottom, 24)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .foregroundStyle(Look.ink)
         .background(Look.window)

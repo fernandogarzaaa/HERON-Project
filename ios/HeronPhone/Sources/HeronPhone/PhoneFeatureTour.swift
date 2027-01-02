@@ -254,7 +254,7 @@ struct PhoneFeatureTour {
             return Step(title: "Catch follow-ups and bills", symbol: "checklist", status: mac,
                         benefit: "Review suggested tasks so a reply or bill doesn’t slip past you.",
                         data: "Suggestions use connected information such as mail. Check the source and due date before approving a task.",
-                        choice: "On your Mac, open Follow-ups or Bills to start or stop each check. In Settings › Connections, choose Bring me tasks to approve. If you see Legacy work, turn it off to stop tasks from starting automatically. Choose a source to switch to suggestions that require approval.",
+                        choice: "On your Mac, open Follow-ups or Bills to start or stop each check. In Settings › Connectors, choose Bring me tasks to approve. If you see Legacy work, turn it off to stop tasks from starting automatically. Choose a source to switch to suggestions that require approval.",
                         destinations: [])
         }
     }

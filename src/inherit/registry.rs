@@ -12,9 +12,43 @@ use std::path::{Path, PathBuf};
 pub(super) const PROBE_FILES: usize = super::MAX_FILES + 1;
 const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
 
+pub(super) const SCAN_LIMIT: &str = "The scan stopped at its size limit, so older sessions may be missing.";
+pub(super) const UNREADABLE: &str = "Some session files or folders could not be read.";
+pub(super) const SKIPPED_LINK: &str = "A session folder is a link, which Heron does not follow.";
+pub(super) const NO_TIME: &str = "Some sessions have no recorded time, so Heron could not tell whether they are recent.";
+pub(super) const INCOMPLETE: &str = "Some session files were cut off or only partly readable.";
+pub(super) const AMBIGUOUS: &str = "Some sessions could not be told apart.";
+
+/// Whether a scan left sessions out, and why.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Limited {
+    pub on: bool,
+    pub reasons: Vec<&'static str>,
+}
+
+impl Limited {
+    pub fn mark(&mut self, why: &'static str) {
+        self.on = true;
+        if !self.reasons.contains(&why) {
+            self.reasons.push(why);
+        }
+    }
+
+    pub fn mark_if(&mut self, cond: bool, why: &'static str) {
+        if cond {
+            self.mark(why);
+        }
+    }
+
+    /// Takes the flag and keeps the reasons.
+    pub fn take_flag(&mut self) -> bool {
+        std::mem::take(&mut self.on)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scan {
-    pub limited: bool,
+    pub limited: Limited,
     remaining: Option<u64>,
     batch: Option<Batch>,
     pub(super) cline_logs: HashMap<PathBuf, HashMap<String, PathBuf>>,
@@ -37,7 +71,7 @@ impl Scan {
     pub fn reserve(&mut self, bytes: u64) -> bool {
         let Some(remaining) = &mut self.remaining else { return true };
         if bytes > MAX_DOCUMENT || bytes > *remaining {
-            self.limited = true;
+            self.limited.mark(SCAN_LIMIT);
             return false;
         }
         *remaining -= bytes;
@@ -94,11 +128,11 @@ pub(super) fn sessions(source: &Source, format: Format, since: i64, scan: &mut S
         }
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.is_symlink() => {
-                scan.limited = true;
+                scan.limited.mark(SKIPPED_LINK);
                 continue;
             }
             Err(e) => {
-                scan.limited |= e.kind() != std::io::ErrorKind::NotFound;
+                scan.limited.mark_if(e.kind() != std::io::ErrorKind::NotFound, UNREADABLE);
                 continue;
             }
             _ => {}
@@ -122,19 +156,19 @@ pub(super) fn sessions(source: &Source, format: Format, since: i64, scan: &mut S
         };
         match files {
             Ok(files) => out.extend(files),
-            Err(_) => scan.limited = true,
+            Err(_) => scan.limited.mark(UNREADABLE),
         }
     }
     out.retain(|f| {
         if super::guard::secret(&f.path) {
             return false;
         }
-        scan.limited |= since > 0 && f.changed == 0;
+        scan.limited.mark_if(since > 0 && f.changed == 0, NO_TIME);
         since == 0 || f.changed >= since
     });
     out.sort_by_key(|f| std::cmp::Reverse(f.changed));
     if since > 0 && out.len() > super::MAX_FILES {
-        scan.limited = true;
+        scan.limited.mark(SCAN_LIMIT);
         out.truncate(super::MAX_FILES);
     }
     out
@@ -146,7 +180,7 @@ pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Resul
         return Ok(None);
     }
     if scan.remaining == Some(0) && !matches!(format, Format::Aider | Format::Qodo) {
-        scan.limited = true;
+        scan.limited.mark(SCAN_LIMIT);
         return Ok(None);
     }
     if matches!(format, Format::Codex | Format::Claude) {
@@ -156,7 +190,7 @@ pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Resul
         if let Some(remaining) = &mut scan.remaining {
             *remaining = remaining.saturating_sub(input.consumed());
         }
-        scan.limited |= input.partial;
+        scan.limited.mark_if(input.partial, INCOMPLETE);
         return parsed;
     }
     let database = file.is_database();
@@ -192,7 +226,7 @@ pub(super) fn read(file: &SessionFile, format: Format, scan: &mut Scan) -> Resul
     }
     let incomplete = found.as_ref().is_some_and(|p| p.partial);
     let finished = read::finish(found)?;
-    scan.limited |= incomplete && finished.is_none();
+    scan.limited.mark_if(incomplete && finished.is_none(), INCOMPLETE);
     Ok(finished)
 }
 

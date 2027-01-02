@@ -512,5 +512,8 @@ enum Fmt {
         f.dateFormat = pattern
         return f.string(from: d)
     }
-    static func tokens(_ n: Int) -> String { n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : String(n) }
+    static func tokens(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000) }
+        return n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : String(n)
+    }
 }

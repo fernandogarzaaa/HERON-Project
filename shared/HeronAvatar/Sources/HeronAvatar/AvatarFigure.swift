@@ -166,6 +166,7 @@ final class FigureCanvas: PlatformView {
     }
 
     private func place() {
+        guard bounds.width >= 1, bounds.height >= 1 else { return }
         picture.frame = bounds
         stage.fit(bounds.size)
         stale = true

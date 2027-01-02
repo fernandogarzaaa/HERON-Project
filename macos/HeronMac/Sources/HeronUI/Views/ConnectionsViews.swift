@@ -87,8 +87,19 @@ enum SourceCopy {
     }
 
     /// A signed-out row says why and what to do (heron-multi-account.md §7).
-    static func signedOutSentence(_ provider: OAuthProviderID) -> String {
-        "\(provider.displayName) signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost."
+    static func signedOutSentence(_ provider: OAuthProviderID, reason: String? = nil, clientConfigured: Bool = true) -> String {
+        if !clientConfigured || reason == "client_secret_missing" {
+            return "Your \(provider.displayName) sign-in app changed or its client secret isn't saved yet. Save the client secret under \"Use your own \(provider.displayName) app\" below, then sign in again. Nothing Heron learned from this account is lost."
+        }
+        if reason == "invalid_grant" {
+            switch provider {
+            case .google:
+                return "Google ended this sign-in (tokens in Google's Testing mode expire after 7 days, or access was revoked). Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost."
+            case .microsoft:
+                return "Microsoft ended this sign-in (the token expired or access was revoked). Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost."
+            }
+        }
+        return "\(provider.displayName) signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost."
     }
 
     static func upgradePending(_ provider: OAuthProviderID) -> String {
@@ -398,6 +409,7 @@ struct AccountRow: View {
     private var key: String { provider.accountKey(account.id) }
     private var name: String { SourceCopy.accountName(account, of: provider) }
     private var signedOut: Bool { !account.connected || account.needsSignIn }
+    private var clientConfigured: Bool { store.provider(provider).clientConfigured }
     private var reading: Bool { store.syncingAccounts.contains(key) }
     private var busy: Bool { store.isBusy(source: key) }
 
@@ -410,7 +422,7 @@ struct AccountRow: View {
                         if signedOut { HTag(SourceCopy.signedOutTag, tone: .waiting) } else { HTag(SourceCopy.connectedTag, tone: .ok) }
                     }
                     if signedOut {
-                        Text(SourceCopy.signedOutSentence(provider)).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                        Text(SourceCopy.signedOutSentence(provider, reason: account.signInReason, clientConfigured: clientConfigured)).font(HeronFont.callout).foregroundStyle(theme.ink2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -444,7 +456,7 @@ struct AccountRow: View {
                 Button(SourceCopy.signInAgainButton) {
                     store.beginSignIn(provider, accountID: account.id) { opener.open($0) }
                 }
-                .buttonStyle(HButtonStyle(.primary)).disabled(store.signingIn != nil)
+                .buttonStyle(HButtonStyle(.primary)).disabled(!clientConfigured || store.signingIn != nil)
                 .accessibilityLabel("Sign in again to \(name)")
             } else {
                 Button("Refresh") { Task { await store.refreshAccount(account, of: provider) } }

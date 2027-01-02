@@ -517,10 +517,12 @@ async fn an_expired_grant_signs_the_account_out() {
     }
     fake.token("refresh-a", 400, json!({"error": "invalid_grant", "error_description": "Token has been expired or revoked."}));
     let err = sync_with(app, &http, &a).await.unwrap_err();
-    assert_eq!(err.to_string(), signed_out_message(G));
+    assert_eq!(err.to_string(), signed_out_message_for(G, Some("invalid_grant")));
+    assert!(err.to_string().contains("7 days"));
     assert!(!format!("{err:#}").contains("expired or revoked"), "provider text is never shown");
     let rec = record(app, &a).unwrap();
     assert!(rec.needs_sign_in && !rec.connected());
+    assert_eq!(rec.sign_in_reason.as_deref(), Some("invalid_grant"));
     assert_eq!(rec.refresh_token.as_deref(), Some("refresh-a"));
     let listed = accounts(&app.cfg(), G).unwrap();
     assert_eq!((listed.len(), listed[0].connected, listed[0].needs_sign_in, listed[0].label.as_deref()), (1, false, true, Some("a@example.com")));
@@ -533,6 +535,7 @@ async fn an_expired_grant_signs_the_account_out() {
     // A renewal clears the flag.
     assert_eq!(sign_in(app, SUB_A, "refresh-a2", None, Some(ID_A)).unwrap().outcome, Admission::Renewed);
     assert!(record(app, &a).unwrap().connected());
+    assert_eq!(record(app, &a).unwrap().sign_in_reason, None);
     assert_eq!(app.store.memories_by_source(&a.mail_source(), 10).unwrap().len(), 1);
 }
 
@@ -800,7 +803,7 @@ async fn i5_migration_never_overwrites_an_existing_record() {
     let a = acct(SUB_A);
     plant_legacy(app, true, Some(SUB_A));
     // An earlier run, or a sign-in, already wrote this account's record.
-    let existing = AccountRecord { refresh_token: Some("refresh-new".into()), client_id: Some("cid-new".into()), epoch: "kept".into(), label: Some("new@example.com".into()), needs_sign_in: false };
+    let existing = AccountRecord { refresh_token: Some("refresh-new".into()), client_id: Some("cid-new".into()), epoch: "kept".into(), label: Some("new@example.com".into()), needs_sign_in: false, sign_in_reason: None };
     write_record(&cfg, &a, &existing).unwrap();
     migrate_legacy_accounts(app);
     assert_eq!(record(app, &a).unwrap(), existing);
@@ -1157,4 +1160,15 @@ async fn what_the_owner_answered_to_an_invite_comes_with_it() {
     ] {
         assert_eq!(events.iter().map(|e| attendance(&e.body)).collect::<Vec<_>>(), is);
     }
+}
+
+#[test]
+fn signed_out_messages_distinguish_invalid_grant_and_missing_secret() {
+    let grant = super::signed_out_message_for(Provider::Google, Some("invalid_grant"));
+    assert!(grant.contains("7 days"), "expected Testing-mode hint, got: {grant}");
+    assert!(!grant.contains("client secret"), "got: {grant}");
+
+    let secret = super::signed_out_message_for(Provider::Google, Some("client_secret_missing"));
+    assert!(secret.contains("client secret"), "expected secret hint, got: {secret}");
+    assert_ne!(grant, secret);
 }

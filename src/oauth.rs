@@ -162,6 +162,8 @@ pub struct AccountRecord {
     pub epoch: String,
     pub label: Option<String>,
     pub needs_sign_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_reason: Option<String>,
 }
 impl AccountRecord {
     /// It can sync: it holds a token and a client ID, and the provider hasn't rejected the token.
@@ -252,6 +254,7 @@ pub struct AccountSummary {
     pub label: Option<String>,
     pub connected: bool,
     pub needs_sign_in: bool,
+    pub sign_in_reason: Option<String>,
 }
 impl Serialize for AccountSummary {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -261,8 +264,16 @@ impl Serialize for AccountSummary {
             label: &'a Option<String>,
             connected: bool,
             needs_sign_in: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sign_in_reason: &'a Option<String>,
         }
-        Wire { id: &self.account.id, label: &self.label, connected: self.connected, needs_sign_in: self.needs_sign_in }.serialize(s)
+        Wire {
+            id: &self.account.id,
+            label: &self.label,
+            connected: self.connected,
+            needs_sign_in: self.needs_sign_in,
+            sign_in_reason: &self.sign_in_reason,
+        }.serialize(s)
     }
 }
 
@@ -282,7 +293,11 @@ fn read_accounts(cfg: &Config, provider: Provider, mut seen: impl FnMut(&Account
             seen(&account, r);
         }
         let connected = verified.is_some();
-        out.push(AccountSummary { label: record.and_then(|r| r.label), connected, needs_sign_in: !connected, account });
+        let (label, sign_in_reason) = match record {
+            Some(r) => (r.label, if connected { None } else { r.sign_in_reason }),
+            None => (None, None),
+        };
+        out.push(AccountSummary { label, connected, needs_sign_in: !connected, sign_in_reason, account });
     }
     Ok(out)
 }
@@ -349,7 +364,7 @@ impl LegacyEntry {
         AccountRef::new(provider, account_id(provider, self.subject.as_deref().unwrap_or("")))
     }
     fn record(&self) -> AccountRecord {
-        AccountRecord { refresh_token: self.refresh_in_vault.clone(), client_id: self.client_id.clone(), epoch: random_secret(), label: self.label.clone(), needs_sign_in: false }
+        AccountRecord { refresh_token: self.refresh_in_vault.clone(), client_id: self.client_id.clone(), epoch: random_secret(), label: self.label.clone(), needs_sign_in: false, sign_in_reason: None }
     }
 }
 
@@ -777,7 +792,23 @@ pub fn cap_message(provider: Provider) -> String {
 
 /// What a signed-out account says after the provider rejected its sign-in.
 pub fn signed_out_message(provider: Provider) -> String {
-    format!("{} signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.", provider.label())
+    signed_out_message_for(provider, None)
+}
+
+/// Actionable sign-out message keyed by the non-secret failure code.
+pub fn signed_out_message_for(provider: Provider, reason: Option<&str>) -> String {
+    match (provider, reason) {
+        (Provider::Google, Some(SECRET_MISSING)) => {
+            "This Google account was signed in with a different Google app, or its client secret is missing. Save the Google app's client ID and secret in Settings › Connectors, then sign in again. Nothing Heron learned from it is lost.".into()
+        }
+        (Provider::Google, Some("invalid_grant")) => {
+            "Google's sign-in for this account ran out or was cancelled. If your Google app is in Testing mode, Google ends sign-ins after 7 days. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.".into()
+        }
+        (_, Some("invalid_grant")) => {
+            format!("{}'s sign-in for this account ran out or was cancelled. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.", provider.label())
+        }
+        _ => format!("{} signed Heron out of this account. Sign in again so Heron can keep reading it. Nothing Heron learned from it is lost.", provider.label()),
+    }
 }
 
 /// What a waiting sign-in says when a Disconnect of the same provider cancelled it.
@@ -1006,7 +1037,7 @@ pub(crate) fn install(cfg: &Config, provider: Provider, client_id: &str, token: 
         (None, Admission::Renewed) => read_record(cfg, &account).map_err(|e| vault_failure(provider, e))?.and_then(|r| r.label),
         (None, Admission::Added) => None,
     };
-    let record = AccountRecord { refresh_token: Some(refresh.to_string()), client_id: Some(client_id.to_string()), epoch: random_secret(), label: label.clone(), needs_sign_in: false };
+    let record = AccountRecord { refresh_token: Some(refresh.to_string()), client_id: Some(client_id.to_string()), epoch: random_secret(), label: label.clone(), needs_sign_in: false, sign_in_reason: None };
     if outcome == Admission::Added {
         // The registry first: a failed record write then leaves a signed-out row with a Disconnect
         // button, never a live token that nothing lists.
@@ -1022,8 +1053,11 @@ pub(crate) fn install(cfg: &Config, provider: Provider, client_id: &str, token: 
 async fn access_token_with_generation(app: &App, http: &ProviderHttp, account: &AccountRef) -> Result<(String, String)> {
     let cfg = &app.cfg();
     let provider = account.provider;
-    let record = read_record(cfg, account)?;
-    let Some(record) = record.filter(AccountRecord::connected) else {
+    let stored = read_record(cfg, account)?;
+    let Some(record) = stored.as_ref().filter(|r| r.connected()).cloned() else {
+        if let Some(reason) = stored.as_ref().and_then(|r| r.sign_in_reason.as_deref()) {
+            bail!("{}", signed_out_message_for(provider, Some(reason)));
+        }
         bail!("This {} account is signed out. Sign in again so Heron can keep reading it.", provider.label());
     };
     let (client_id, refresh, epoch) = (record.client_id.unwrap_or_default(), record.refresh_token.unwrap_or_default(), record.epoch);
@@ -1041,15 +1075,18 @@ async fn access_token_with_generation(app: &App, http: &ProviderHttp, account: &
             if !expired {
                 return Err(e);
             }
+            let reason = if replaced { SECRET_MISSING } else { "invalid_grant" };
+            eprintln!("HERON OAuth: {} account {} marked signed out (reason: {reason}).", provider.name(), account.id);
             let _guard = source_writes();
             if let Some(mut current) = read_record(cfg, account)? {
                 if current.refresh_token.as_deref() == Some(refresh.as_str()) && current.epoch == epoch {
                     app.search_access.revoke(account);
                     current.needs_sign_in = true;
+                    current.sign_in_reason = Some(reason.to_string());
                     write_record(cfg, account, &current)?;
                 }
             }
-            bail!("{}", signed_out_message(provider));
+            bail!("{}", signed_out_message_for(provider, Some(reason)));
         }
     };
     // Disconnect or a new sign-in may occur during this network request. Never resurrect a revoked
@@ -1092,7 +1129,7 @@ pub fn disconnect(app: &App, account: &AccountRef) -> Result<(usize, usize)> {
         // The upgrade writes a record where there is none, and never over one. A signed-out one
         // holds the place until the old entries are gone.
         let label = read_record(&cfg, account).ok().flatten().and_then(|r| r.label);
-        write_record(&cfg, account, &AccountRecord { refresh_token: None, client_id: None, epoch: random_secret(), label, needs_sign_in: true })?;
+        write_record(&cfg, account, &AccountRecord { refresh_token: None, client_id: None, epoch: random_secret(), label, needs_sign_in: true, sign_in_reason: None })?;
     } else {
         cfg.delete_vault_only_secret(&account.record_key())?;
     }

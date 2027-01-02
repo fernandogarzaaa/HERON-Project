@@ -1085,7 +1085,7 @@ struct ActivityView: View {
                 }
                 Text(ActivityStore.sentence(entry)).foregroundStyle(theme.ink).lineLimit(2)
                 if !entry.result.isEmpty {
-                    Text(entry.result).font(HeronFont.sub).foregroundStyle(theme.ink2).lineLimit(2)
+                    Text(ActivityStore.readableResult(entry.result, tainted: entry.tainted)).font(HeronFont.sub).foregroundStyle(theme.ink2).lineLimit(2)
                 }
                 if !entry.provider.isEmpty {
                     Text("\(entry.provider)\(entry.cliVersion.isEmpty ? "" : " \(entry.cliVersion)")").font(HeronFont.mono).foregroundStyle(theme.ink3)
