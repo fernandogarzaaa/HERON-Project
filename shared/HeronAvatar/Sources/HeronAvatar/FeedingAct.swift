@@ -122,8 +122,11 @@ public struct FeedingAct: Sendable {
         var gone: Float = 0
         for k in 1..<3 { gone += (treat.cuts[k] - treat.cuts[k - 1]) * Self.ease(Self.bites[k - 1] + 0.16, Self.bites[k - 1] + 0.58, time) }
         let goesIn = Self.ease(last - 0.10, last + 0.08, time)
-        var place = Self.way * (Self.gap * (1 - lean) - gone - goesIn * left * 0.8)
-        var turn = Self.held, scale = 1 - 0.55 * goesIn
+        // The last piece gets smaller where it is, with its middle in the mouth, or it would come out at the other cheek.
+        var turn = Self.held, scale = 1 - 0.65 * goesIn
+        let along: Float = Self.gap * (1 - lean) - (gone + goesIn * left * 0.5) * scale
+        var place = Self.way * along
+        place.z -= 0.05 * goesIn
         // It comes from whoever looks on, in an arc, and slows down all the way.
         let u = min(1, time / Self.arrives), far = pow(1 - u, 3)
         place += SIMD3<Float>(0.34, -0.20, 0.72) * far
