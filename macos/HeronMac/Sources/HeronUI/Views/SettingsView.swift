@@ -380,24 +380,28 @@ private struct ModelTab: View {
             RowGroup {
                 ForEach(Array(store.providers.enumerated()), id: \.element.id) { i, p in
                     if i > 0 { RowDivider() }
-                    HStack(alignment: .top, spacing: Spacing.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: Spacing.s2) {
-                                Text(p.displayName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-                                switch p.rowState {
-                                case .signedIn: HTag("Signed in", tone: .ok, symbol: "checkmark")
-                                case .signedOut: HTag("Signed out", tone: .danger)
-                                case .untested: HTag("Untested version", tone: .waiting, symbol: "hand.raised")
-                                case .notInstalled: EmptyView()
+                    VStack(alignment: .leading, spacing: Spacing.s2) {
+                        HStack(alignment: .top, spacing: Spacing.s3) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: Spacing.s2) {
+                                    Text(p.displayName).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
+                                    switch p.rowState {
+                                    case .signedIn: HTag("Signed in", tone: .ok, symbol: "checkmark")
+                                    case .signedOut: HTag("Signed out", tone: .danger)
+                                    case .untested: HTag("Untested version", tone: .waiting, symbol: "hand.raised")
+                                    case .notInstalled: EmptyView()
+                                    }
+                                    if p.isActive { HTag("In use", tone: .accent) }
                                 }
-                                if p.isActive { HTag("In use", tone: .accent) }
+                                Text(rowLine(p)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                             }
-                            Text(rowLine(p)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            if p.rowState == .notInstalled { installControls(p, store: store) }
+                            else if p.rowState == .signedOut && p.signsInHere { ProviderSignInButton(provider: p, store: store.signIn) }
+                            else if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
+                            else if p.isSelectable && !p.isActive { Button("Use") { Task { await store.select(provider: p) } }.buttonStyle(HButtonStyle(.secondary)) }
                         }
-                        Spacer()
-                        if p.rowState == .notInstalled { installControls(p, store: store) }
-                        else if p.rowState == .untested { Button("Use anyway…") { Task { await store.acceptVersion(p) } }.buttonStyle(HButtonStyle(.secondary)) }
-                        else if p.isSelectable && !p.isActive { Button("Use") { Task { await store.select(provider: p) } }.buttonStyle(HButtonStyle(.secondary)) }
+                        ProviderSignInSteps(provider: p, store: store.signIn)
                     }
                     .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
                     .accessibilityElement(children: .contain)
@@ -426,7 +430,7 @@ private struct ModelTab: View {
             Task { await store.installer.appBecameActive() }
         }
         .sheet(isPresented: Binding(get: { store.installer.phase != .idle }, set: { if !$0 { store.installer.close() } })) {
-            InstallSheetView(store: store.installer)
+            InstallSheetView(store: store.installer, signIn: store.signIn)
         }
     }
 

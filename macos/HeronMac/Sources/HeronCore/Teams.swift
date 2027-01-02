@@ -13,6 +13,8 @@ public enum TeamRequest: Sendable, Equatable {
     case localModels, useLocalModel(app: String, model: String)
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
+    /// The same for a provider in Settings, which needs no account. The core starts it only where nobody is signed in.
+    case providerSignIn(String), providerSignInStatus(String), providerSignInCode(String, String), cancelProviderSignIn(String)
     case startSkillCheck(String), skillCheck(String)
     /// Which account and model the main agent answers with. An empty account keeps the provider; an empty model takes the account's own.
     case chooseMain(account: String, model: String)
@@ -24,6 +26,9 @@ public enum TeamRequest: Sendable, Equatable {
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         func account(_ id: String, _ rest: String = "") -> String {
             "/accounts/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") + rest
+        }
+        func provider(_ id: String, _ rest: String = "") -> String {
+            "/providers/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-"))) ?? "") + "/login" + rest
         }
         func team(_ id: String) -> String { "/teams/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }
         let nothing = IntelligenceJSON.object([:])
@@ -53,6 +58,10 @@ public enum TeamRequest: Sendable, Equatable {
         case .signInStatus(let id): return ("GET", account(id, "/login"), nil)
         case let .signInCode(id, code): return ("POST", account(id, "/login/code"), .object(["code": .string(code)]))
         case .cancelSignIn(let id): return ("DELETE", account(id, "/login"), nil)
+        case .providerSignIn(let id): return ("POST", provider(id), nothing)
+        case .providerSignInStatus(let id): return ("GET", provider(id), nil)
+        case let .providerSignInCode(id, code): return ("POST", provider(id, "/code"), .object(["code": .string(code)]))
+        case .cancelProviderSignIn(let id): return ("DELETE", provider(id), nil)
         case .startSkillCheck(let id): return ("POST", account(id, "/skill-check"), nothing)
         case .skillCheck(let id): return ("GET", account(id, "/skill-check"), nil)
         case let .chooseMain(account, model):
@@ -447,6 +456,8 @@ public extension CoreClientProtocol {
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
     func startModelSignIn(account: String, method: String) async throws -> ModelSignIn { try await teams(.signIn(account, method: method), as: ModelSignIn.self) }
     func modelSignIn(account: String) async throws -> ModelSignIn { try await teams(.signInStatus(account), as: ModelSignIn.self) }
+    func startProviderSignIn(_ id: String) async throws -> ModelSignIn { try await teams(.providerSignIn(id), as: ModelSignIn.self) }
+    func providerSignIn(_ id: String) async throws -> ModelSignIn { try await teams(.providerSignInStatus(id), as: ModelSignIn.self) }
     func chooseMainAI(account: String, model: String) async throws -> MainAI {
         try await teams(.chooseMain(account: account, model: model), as: MainAI.self)
     }
