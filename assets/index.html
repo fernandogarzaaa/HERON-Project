@@ -3056,7 +3056,7 @@ function aiPickers(a, after) {
   let queue = Promise.resolve(), names = [], state = '', turn = 0;
   function showModels(value) {
     const own = [value, now().model].filter((m, i, all) => m && m !== OTHER_MODEL && !names.includes(m) && all.indexOf(m) === i);
-    pick.replaceChildren(option('', 'The provider’s usual model', value), ...[...own, ...names].map(m => option(m, m, value)), option(OTHER_MODEL, 'Another model…', value));
+    pick.replaceChildren(option('', a && !now().account ? `Same as ${assistantName()}` : 'Its usual model', value), ...[...own, ...names].map(m => option(m, m, value)), option(OTHER_MODEL, 'Another model…', value));
     pick.value = value;
   }
   function forget() { turn++; state = ''; names = []; again.disabled = false; note.textContent = ''; }
@@ -3068,7 +3068,7 @@ function aiPickers(a, after) {
     again.disabled = false;
   }
   function fill() {
-    const v = now(), own = a ? [option('', `Same as ${assistantName()}`, v.account)] : v.account ? [] : [option('', `${ag.main?.name || 'The one'} (from Settings)`, '')];
+    const v = now(), own = a ? [option('', `Same as ${assistantName()}`, v.account)] : v.account ? [] : [option('', ag.main?.name ? `${ag.main.name} (from Settings)` : 'From Settings', '')];
     provider.replaceChildren(...own, ...ag.accounts.map(x => option(x.id, x.name, v.account)), option('+', 'Connect another…', v.account));
     provider.value = v.account; typed.hidden = true; showModels(v.model);
   }
@@ -3166,7 +3166,7 @@ function openProfile(id, note) {
   const post = async change => { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: change })); renderCards(); renderPicks(); };
   const rows = [];
   // Name and character
-  const character = profileRow('Name and character', a ? a.identity?.personality || 'Not described yet' : 'Changed in Settings');
+  const character = profileRow('Name and character', a ? a.identity?.personality || 'Not described yet' : 'You change this in Settings');
   if (main) character.d.append(el('p', '', 'The name and personality are changed in Settings.'), button('Change in Settings', true, () => { $('#sheet').close(); show('settings'); }));
   else {
     const who = a.identity || {}, named = el('input'), title = el('input'), nature = el('textarea'), skills = el('input'), from = el('select'); let how = null;

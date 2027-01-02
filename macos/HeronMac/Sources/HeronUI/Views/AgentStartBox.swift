@@ -11,9 +11,11 @@ struct AgentStartBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
-            TextField("What do you want done?", text: Bindable(desk).goal, axis: .vertical)
+            // Grey and light, so it reads as a place to type and not as a heading.
+            TextField("What do you want done?", text: Bindable(desk).goal,
+                      prompt: Text("What do you want done?").foregroundStyle(theme.ink3), axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(HeronFont.title3)
+                .font(HeronFont.title3).fontWeight(.regular)
                 .lineLimit(1...6)
                 .accessibilityLabel("What do you want done?")
                 .onSubmit { start() }

@@ -11,10 +11,11 @@ struct AgentProfileView: View {
     @State private var confirmsArchive = false
     @Environment(\.heronTheme) private var theme
 
-    init(model: AppModel, agentID: String) {
+    /// `models` is a list that was loaded before; pictures pass one, because they are drawn at once.
+    init(model: AppModel, agentID: String, models: ModelMenuStore? = nil) {
         self.model = model
         self.agentID = agentID
-        _models = State(initialValue: ModelMenuStore(client: model.teams.client))
+        _models = State(initialValue: models ?? ModelMenuStore(client: model.teams.client))
     }
 
     private var store: AgentsStore { model.agents }
@@ -209,7 +210,7 @@ private struct AgentAIPickers: View {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text("Model").font(HeronFont.subLabel).foregroundStyle(theme.ink3)
                     ModelMenu(selection: Binding(get: { chosenModel }, set: { save(account, $0) }), store: models,
-                              question: model.teams.question(for: account), emptyTitle: "The provider's usual model")
+                              question: model.teams.question(for: account), emptyTitle: !agent.isDefault && account.isEmpty ? "Same as \(model.agentName)" : "Its usual model")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -223,7 +224,7 @@ private struct AgentAIPickers: View {
             if !agent.isDefault {
                 Text("Same as \(model.agentName)").tag("")
             } else if account.isEmpty {
-                Text("\(model.teams.accounts.main?.name ?? "The one") (from Settings)").tag("")
+                Text(model.teams.accounts.main.map { "\($0.name) (from Settings)" } ?? "From Settings").tag("")
             }
             ForEach(accounts) { Text($0.name).tag($0.id) }
             if !account.isEmpty && !accounts.contains(where: { $0.id == account }) {
