@@ -27,7 +27,8 @@ heron staged-trust seal CLASS
 A sealed class still does not change what Heron asks. It only changes the note Heron keeps.
 
 A sealed class expires after five unattended uses without a passing check, and after twenty
-uses in total. A passing check resets the first count, not the second.
+uses in total. A passing check resets the first count, not the second. The watch note does
+not count as one of those uses.
 
 ## The report
 

@@ -515,12 +515,8 @@ fn observe(
 ) -> Result<()> {
     let tainted = request_tainted(store, session_id, tainted_flag);
     let (would, class_id, reason) = shadow_of(store, tool, args, effect, tainted);
-    if would {
-        if let Some(mut class) = load_class(store, &class_id)? {
-            class.record_use();
-            save_class(store, &class)?;
-        }
-    }
+    // The watch note does not count as an unattended use. Only a real unattended
+    // auto-approval, which this version never performs, may move the caps.
     if !owner_approved {
         if let Some(mut class) = load_class(store, &class_id)? {
             class.denied = true;
@@ -539,6 +535,19 @@ fn observe(
         tainted,
     };
     store.staged_trust_append_shadow(&serde_json::to_string(&note)?)
+}
+
+/// Count one real unattended auto-approval. This version never calls it from the
+/// approval path; tests use it for the expiry caps.
+pub fn record_unattended_use(store: &Store, id: &str) -> Result<()> {
+    let Some(mut class) = load_class(store, id)? else {
+        bail!("That class is not sealed.");
+    };
+    if !class.sealed || class.denied || class.expired() {
+        bail!("That class is not in force.");
+    }
+    class.record_use();
+    save_class(store, &class)
 }
 
 /// A passing checkpoint resets every sealed class's streak. Lifetime counts stay.
@@ -722,13 +731,13 @@ mod tests {
     }
 
     #[test]
-    fn expiry_by_unattended_uses_and_lifetime_cap() {
+    fn shadow_would_approves_leave_usage_counters_unchanged() {
         let s = store();
         seed_approvals(&s, 3, false);
         let id = proposals(&s).unwrap()[0].class.id.clone();
         seal(&s, &id).unwrap();
         let args = write_args(1);
-        for _ in 0..STREAK_LIMIT {
+        for _ in 0..(LIFETIME_LIMIT + STREAK_LIMIT) {
             observe(
                 &s,
                 "s",
@@ -739,6 +748,74 @@ mod tests {
                 true,
             )
             .unwrap();
+        }
+        let saved = load_class(&s, &id).unwrap().unwrap();
+        assert_eq!((saved.streak, saved.lifetime), (0, 0));
+        assert!(saved.sealed);
+        assert!(!saved.expired());
+        let (would, _, reason) = shadow_of(&s, "write_file", &args, Effect::WorkspaceWrite, false);
+        assert!(would, "{reason}");
+    }
+
+    #[test]
+    fn agreement_report_stays_stable_across_repeated_shadow_hits() {
+        let s = store();
+        seed_approvals(&s, 3, false);
+        let id = proposals(&s).unwrap()[0].class.id.clone();
+        seal(&s, &id).unwrap();
+        let args = write_args(1);
+        for _ in 0..12 {
+            observe(
+                &s,
+                "s",
+                "write_file",
+                &args,
+                Effect::WorkspaceWrite,
+                false,
+                true,
+            )
+            .unwrap();
+        }
+        let first = report(&s, 0, now_ts() + 10).unwrap();
+        for _ in 0..12 {
+            observe(
+                &s,
+                "s",
+                "write_file",
+                &args,
+                Effect::WorkspaceWrite,
+                false,
+                true,
+            )
+            .unwrap();
+        }
+        let second = report(&s, 0, now_ts() + 10).unwrap();
+        assert_eq!(first.compared, 12);
+        assert_eq!(first.agreed, 12);
+        assert!((first.rate - 1.0).abs() < 1e-9);
+        assert!(first.denied_but_shadow_approved.is_empty());
+        assert_eq!(second.compared, 24);
+        assert_eq!(second.agreed, 24);
+        assert!((second.rate - 1.0).abs() < 1e-9);
+        assert!(second.denied_but_shadow_approved.is_empty());
+        let notes: Vec<ShadowNote> = s
+            .staged_trust_shadows()
+            .unwrap()
+            .into_iter()
+            .filter_map(|t| serde_json::from_str(&t).ok())
+            .collect();
+        assert!(notes.iter().all(|n| n.would_auto_approve));
+    }
+
+    #[test]
+    fn expiry_by_unattended_uses_and_lifetime_cap() {
+        let s = store();
+        seed_approvals(&s, 3, false);
+        let id = proposals(&s).unwrap()[0].class.id.clone();
+        seal(&s, &id).unwrap();
+        let args = write_args(1);
+        for _ in 0..STREAK_LIMIT {
+            record_unattended_use(&s, &id).unwrap();
         }
         let saved = load_class(&s, &id).unwrap().unwrap();
         assert_eq!(saved.streak, STREAK_LIMIT);
@@ -752,16 +829,7 @@ mod tests {
         assert!(!saved.expired());
         let mut used = STREAK_LIMIT;
         while used < LIFETIME_LIMIT {
-            observe(
-                &s,
-                "s",
-                "write_file",
-                &args,
-                Effect::WorkspaceWrite,
-                false,
-                true,
-            )
-            .unwrap();
+            record_unattended_use(&s, &id).unwrap();
             used += 1;
             if used.is_multiple_of(STREAK_LIMIT) && used < LIFETIME_LIMIT {
                 checkpoint_passed(&s);
@@ -786,6 +854,7 @@ mod tests {
             seed_approvals(&s, 3, false);
             id = proposals(&s).unwrap()[0].class.id.clone();
             seal(&s, &id).unwrap();
+            record_unattended_use(&s, &id).unwrap();
             observe(
                 &s,
                 "s",
