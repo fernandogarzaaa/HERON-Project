@@ -121,7 +121,6 @@ struct AddAgentSheet: View {
             ForEach(desktop.ceilingChoices, id: \.self) { Text(AgentDeskStore.mayWords($0)).tag($0) }
         }
         .labelsHidden()
-        .accessibilityLabel("What it may do")
     }
 
     private var addButton: some View {

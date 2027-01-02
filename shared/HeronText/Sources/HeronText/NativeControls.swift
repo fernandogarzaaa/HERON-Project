@@ -167,11 +167,6 @@ private struct PopUp<Value: Hashable, Choices: View>: View {
             .menuStyle(.button)
             .buttonStyle(MenuFace(symbol: "chevron.up.chevron.down"))
             .menuIndicator(.hidden)
-            // VoiceOver says what it is for and what is chosen. A label set from outside would replace the choice.
-            .accessibilityLabel { choice in
-                Text(verbatim: title)
-                choice
-            }
         } label: { Text(verbatim: title).nativeWords() }
     }
 }

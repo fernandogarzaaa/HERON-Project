@@ -19,15 +19,28 @@ struct Maybe: View {
     @ObservedObject var box: Box
     var body: some View { HPicker("Title here", selection: $box.maybe) { Text("Nobody").tag(Int?.none); Text("Plain tag").tag(3); Text("Optional tag").tag(Optional(4)) } }
 }
+struct Faced<S: PrimitiveButtonStyle>: View { let box: Box; let style: S; var body: some View { Menu("More") { Button("One") { box.pressed += 1 } }.menuStyle(.button).buttonStyle(style) } }
 @MainActor func cases() -> [Case] {
-    guard #available(macOS 15, *) else { return [] }
-    return [
-        Case(name: "HPicker") { b in AnyView(PopupOf(box: b)) },
+    [
         Case(name: "HPicker hidden") { b in AnyView(PopupOf(box: b).labelsHidden()) },
-        Case(name: "HPicker none") { b in AnyView(Maybe(box: b).labelsHidden()) },
         Case(name: "HMenu") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }) },
-        Case(name: "HMenu outer") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }.accessibilityLabel("Outer")) },
+        Case(name: "plain") { b in AnyView(Faced(box: b, style: .plain)) },
+        Case(name: "bordered") { b in AnyView(Faced(box: b, style: .bordered)) },
+        Case(name: "borderless") { b in AnyView(Faced(box: b, style: .borderless)) },
     ]
+}
+func act(_ pid: pid_t, _ action: String) {
+    let app = AXUIElementCreateApplication(pid)
+    var found: [AXUIElement] = []
+    func look(_ e: AXUIElement) {
+        if let r = ax(e, "AXRole") as? String, r == "AXPopUpButton" || r == "AXMenuButton" { found.append(e) }
+        for c in (ax(e, "AXChildren") as? [AXUIElement]) ?? [] { look(c) }
+    }
+    for w in (ax(app, "AXWindows") as? [AXUIElement]) ?? [] { look(w) }
+    guard let e = found.first else { print("CASE      nothing found"); return }
+    var names: CFArray?
+    AXUIElementCopyActionNames(e, &names)
+    print("CASE     ", ax(e, "AXRole") ?? "-", "desc:", ax(e, "AXDescription") ?? "-", "title:", ax(e, "AXTitle") ?? "-", "actions:", (names as? [String]) ?? [], action, AXUIElementPerformAction(e, action as CFString).rawValue)
 }
 func ax(_ e: AXUIElement, _ name: String) -> AnyObject? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil }
 func walk(_ e: AXUIElement, _ depth: Int, _ found: inout [AXUIElement]) {
@@ -76,24 +89,18 @@ func onBackground(_ work: @escaping () -> Void) {
                 if let data = rep.representation(using: .png, properties: [:]) { print("PNG", "\(c.name) \(scale)\(tag)".replacingOccurrences(of: " ", with: "_"), data.base64EncodedString()) }
             }
             do {
-                print("CASE", c.name, scale)
-                let app = AXUIElementCreateApplication(getpid())
-                AXUIElementSetMessagingTimeout(app, 3)
-                var found: [AXUIElement] = []
-                onBackground {
-                    for w in (ax(app, "AXWindows") as? [AXUIElement]) ?? [] { var f: [AXUIElement] = []; walk(w, 0, &f); found = f }
+                for action in ["AXPress", "AXShowMenu"] {
+                    opened = "no"
+                    NSApp.activate(ignoringOtherApps: true)
+                    let press = Process()
+                    press.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+                    press.arguments = ["act", "\(getpid())", action]
+                    try? press.run()
+                    let end = Date().addingTimeInterval(2.5)
+                    while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
+                    print("CASE", c.name, scale, action, "opened [\(opened)] value \(box.value) pressed \(box.pressed)")
+                    if press.isRunning { press.terminate() }
                 }
-                _ = found
-                opened = "no"
-                NSApp.activate(ignoringOtherApps: true)
-                let press = Process()
-                press.executableURL = URL(fileURLWithPath: "./ax")
-                press.arguments = ["press", "\(getpid())", c.name.hasPrefix("HPicker") ? "Title here" : "More", scale > 1 ? "AXMenuButton" : "AXPopUpButton"]
-                try? press.run()
-                let end = Date().addingTimeInterval(4)
-                while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
-                print("CASE    pressed from outside (\(press.isRunning ? -1 : press.terminationStatus)): opened [\(opened)] value \(box.value) maybe \(String(describing: box.maybe)) pressed \(box.pressed)")
-                if press.isRunning { press.terminate() }
             }
             if false {
                 opened = ""
@@ -112,6 +119,7 @@ func onBackground(_ work: @escaping () -> Void) {
     }
 }
 setbuf(stdout, nil)
+if CommandLine.arguments.count == 4 { act(pid_t(CommandLine.arguments[2])!, CommandLine.arguments[3]); exit(0) }
 NSApplication.shared.setActivationPolicy(.regular)
 NSApp.finishLaunching()
 MainActor.assumeIsolated { run() }
