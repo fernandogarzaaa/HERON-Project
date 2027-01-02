@@ -139,6 +139,34 @@ class VerdictCache:
         expected = self._compute_entry_digest(data)
         if data.get("entry_digest") != expected:
             return "meta_hash_mismatch"
+        return self.scan_entries()
+
+    def scan_entries(self) -> Optional[str]:
+        """Check every stored verdict file, including ones no unit looks up this run
+        (for example an always-run unit). Any unreadable, malformed or tampered
+        entry makes the whole cache untrusted, so the caller falls back to full CI.
+        """
+        root = self.cache_dir / "verdicts"
+        if not root.exists():
+            return None
+        for path in sorted(root.rglob("*")):
+            if path.is_dir() or path.suffix == ".tmp":
+                continue
+            if path.suffix != ".json":
+                return f"unexpected_file:{path.name}"
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as e:
+                return f"corrupt_entry:{path.name}:{e}"
+            if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+                return f"corrupt_entry:{path.name}:schema"
+            for req in ("unit_id", "verdict_key", "input_hash", "verdict", "entry_digest"):
+                if req not in data:
+                    return f"corrupt_entry:{path.name}:missing_{req}"
+            if data["entry_digest"] != self._compute_entry_digest(data):
+                return f"entry_digest_mismatch:{path.name}"
+            if path.stem != data["verdict_key"]:
+                return f"entry_key_mismatch:{path.name}"
         return None
 
     def get(self, unit_id: str, verdict_key: str, expected_input_hash: str) -> CacheLookup:

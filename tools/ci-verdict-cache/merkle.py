@@ -24,6 +24,8 @@ IGNORED_DIRS: Set[str] = {
 
 IGNORED_FILES: Set[str] = {
     ".DS_Store",
+    # In a linked git worktree ".git" is a pointer file, not a directory.
+    ".git",
 }
 
 
