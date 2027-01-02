@@ -12,6 +12,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 IGNORED_DIRS: Set[str] = {
     ".git",
     ".ci-verdict-cache",
+    ".anchor",
+    ".sccache",
     "target",
     ".build",
     "DerivedData",

@@ -9,3 +9,6 @@ dist/
 ios/Heron/Signing.local.xcconfig
 xcuserdata/
 __pycache__/
+.ci-verdict-cache/
+.anchor/library/
+.sccache/

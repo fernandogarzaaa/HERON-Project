@@ -129,7 +129,7 @@ class VerdictCache:
         """Verify cache directory metadata is not corrupted. Returns error string or None."""
         meta = self._meta_path()
         if not meta.exists():
-            return None
+            return self.scan_entries()
         try:
             data = json.loads(meta.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as e:

@@ -3,17 +3,14 @@
 
 Every test binary that cargo test would run is built once, then each binary is
 run exactly once, in exactly one shard. Shards run concurrently on the same
-runner, so no test is skipped and no test runs twice. Doc-tests run after the
-shards when the selection includes the library, as cargo test does.
-
-Measured times live in test_times.json (seconds per binary). A binary with no
-measured time gets the largest measured time, so an unknown binary is never
-assumed cheap. If discovery is unexpected, fall back to plain cargo test with
-the same selection.
+runner using Python threads (portable across Linux, macOS, and Windows), so no
+test is skipped and no test runs twice. Doc-tests run after the shards when the
+selection includes the library, as cargo test does.
 """
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -66,7 +63,7 @@ def discover(cargo_args: list):
     return bins
 
 
-def plan_shards(bins: list, times: dict, shards: int) -> list:
+def plan_shards(bins: list, times: dict, shards: int):
     default = max(times.values()) if times else 1.0
     ordered = sorted(bins, key=lambda b: (-times.get(b[0], default), b[0]))
     n = max(1, shards)
@@ -83,18 +80,37 @@ def plain(cargo_args: list) -> int:
     return subprocess.run(["cargo", "test", "--locked", *cargo_args]).returncode
 
 
+def _run_shard(idx: int, shard: list, test_args: list):
+    out_parts = []
+    rc = 0
+    for name, exe in shard:
+        out_parts.append(f"== {name} ({exe})\n")
+        proc = subprocess.run([exe, *test_args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        out_parts.append(proc.stdout)
+        if proc.returncode != 0:
+            rc = proc.returncode
+    return idx, rc, "".join(out_parts)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--shards", type=int, default=int(os.environ.get("HERON_TEST_SHARDS", "2")))
     ap.add_argument("--plan-only", action="store_true")
     ap.add_argument("cargo_args", nargs="*")
     args = ap.parse_args()
-    cargo_args = [a for a in args.cargo_args if a != "--"]
+    raw = list(args.cargo_args)
+    if "--" in raw:
+        sep = raw.index("--")
+        cargo_args = raw[:sep]
+        test_args = raw[sep + 1:]
+    else:
+        cargo_args = raw
+        test_args = []
 
     bins = discover(cargo_args)
     if not bins:
         print("run_shards: could not list test binaries; running plain cargo test", file=sys.stderr)
-        return 0 if args.plan_only else plain(cargo_args)
+        return 0 if args.plan_only else plain(raw)
 
     times = load_times()
     shards, loads = plan_shards(bins, times, args.shards)
@@ -105,28 +121,21 @@ def main() -> int:
     if args.plan_only:
         return 0
 
-    log_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "heron-shards"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    script = 'rc=0; for b in "$@"; do echo "== $b"; "$b" || rc=1; done; exit $rc'
-    procs = []
     t0 = time.time()
-    for i, shard in enumerate(shards):
-        log = open(log_dir / ("shard%d.log" % i), "w", encoding="utf-8")
-        p = subprocess.Popen(["bash", "-c", script, "shard", *[b[1] for b in shard]],
-                             stdout=log, stderr=subprocess.STDOUT)
-        procs.append((i, log, p))
     failed = []
-    for i, log, p in procs:
-        rc = p.wait()
-        log.close()
-        sys.stdout.write((log_dir / ("shard%d.log" % i)).read_text(encoding="utf-8", errors="replace"))
-        if rc != 0:
-            failed.append(i)
+    with ThreadPoolExecutor(max_workers=len(shards)) as ex:
+        futs = [ex.submit(_run_shard, i, shard, test_args) for i, shard in enumerate(shards)]
+        for fut in futs:
+            idx, rc, text = fut.result()
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            if rc != 0:
+                failed.append(idx)
     print("run_shards: shards finished in %.1fs" % (time.time() - t0), flush=True)
     if failed:
         print("run_shards: shard(s) failed: %s" % failed, file=sys.stderr)
         return 1
-    if not cargo_args:
+    if not cargo_args and not test_args:
         return subprocess.run(["cargo", "test", "--locked", "--doc"]).returncode
     return 0
 

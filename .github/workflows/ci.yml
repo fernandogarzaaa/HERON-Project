@@ -126,6 +126,14 @@ jobs:
       # (source, flags, deps, compiler), so an unchanged crate is reused across branches
       # even when rust-cache restores a target/ built from different sources.
       # If sccache cannot be installed, the build runs without it (same results, slower).
+      - name: Restore content-keyed compiler cache (sccache)
+        uses: actions/cache@v4
+        with:
+          path: .sccache
+          key: sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+            sccache-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Content-keyed compiler cache (sccache)
         shell: bash
         run: |
@@ -148,7 +156,8 @@ jobs:
               echo "$(dirname "$BIN")" >> "$GITHUB_PATH"
               {
                 echo "RUSTC_WRAPPER=sccache"
-                echo "SCCACHE_GHA_ENABLED=true"
+                echo "SCCACHE_DIR=$GITHUB_WORKSPACE/.sccache"
+                echo "SCCACHE_CACHE_SIZE=4G"
                 echo "CARGO_INCREMENTAL=0"
               } >> "$GITHUB_ENV"
             fi
