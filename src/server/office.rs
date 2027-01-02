@@ -202,15 +202,18 @@ fn office(st: &super::ServerState) -> Result<Value> {
         if let Some(mut a) = activity(store, &sid, last.get(&sid).map(|e| &**e), going(&sid), asks.get(&sid)) {
             a.outside = outside(&sid);
             let own = crate::agents::session_agent(store, &sid);
-            if let Some(agent) = crate::agents::at_work(&sid) {
-                // The one it was handed to does it, and the chat's own agent waits for the answer.
-                if a.doing != Doing::Waiting {
-                    a = Activity { outside: a.outside, ..Activity::new(Doing::Working, &sid) };
-                }
+            let handed = crate::agents::at_work(&sid);
+            // Those it was handed to do it, and the chat's own agent waits for the answer. A question
+            // belongs to the one that asks it.
+            let asks = crate::agents::who_asks(&sid).filter(|_| a.doing == Doing::Waiting).unwrap_or_else(|| own.clone());
+            for who in handed.iter().filter(|who| **who != asks) {
+                found.entry(who.clone()).or_default().push(Activity { outside: a.outside, ..Activity::new(Doing::Working, &sid) });
+            }
+            if !handed.is_empty() && (asks != own || a.doing != Doing::Waiting) {
                 found.entry(own).or_default().push(Activity { outside: a.outside, ..Activity::new(Doing::Listening, &sid) });
-                found.entry(agent).or_default().push(a);
-            } else {
-                found.entry(own).or_default().push(a);
+            }
+            if handed.is_empty() || a.doing == Doing::Waiting {
+                found.entry(asks).or_default().push(a);
             }
         }
     }
@@ -218,7 +221,7 @@ fn office(st: &super::ServerState) -> Result<Value> {
     for p in store.pending_approvals()? {
         let mut a = Activity::new(Doing::Waiting, &p.session_id).using(Some(&p.tool), Some(&p.summary));
         a.outside = p.tainted;
-        let who = crate::agents::at_work(&p.session_id).unwrap_or_else(|| crate::agents::session_agent(store, &p.session_id));
+        let who = crate::agents::who_asks(&p.session_id).unwrap_or_else(|| crate::agents::session_agent(store, &p.session_id));
         found.entry(who).or_default().push(a);
     }
 

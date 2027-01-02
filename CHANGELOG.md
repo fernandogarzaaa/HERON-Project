@@ -37,6 +37,8 @@
 - With the next iPhone version, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
 - With the next iPhone version, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
 - The conversations of an agent you removed stay, and you can still ask about them. Heron answers there, but it changes and runs nothing. Start a new conversation when you want something done.
+- Agents can look things up at the same time. When a question splits into parts that only need reading or research, Heron sends out up to four agents or helpers at once and combines their reports. They can't change anything, they ask you one after another, and your spending limits hold. See [Agents and teams](docs/features/agent-teams.md#all-your-agents-in-one-chat).
+- Your chat stays free during longer research. Heron sends agents off in the background, and when all have ended it gives you one answer in the same chat. With "Keep working while I'm away" on, the research goes on after a restart or a usage limit. See [Agents and teams](docs/features/agent-teams.md#research-in-the-background).
 
 ## 0.4.2 — 2027-01-01
 

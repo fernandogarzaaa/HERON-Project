@@ -606,6 +606,16 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     // Rules another Heron on this home revoked or added since this one last looked apply from here.
     st.app.reload_rules();
     let mut agent = st.app.agent(Arc::new(WebApprover { state: st.clone(), session_id: sid.clone(), run_id: run_id.clone(), bot: None, allowed_at: Default::default(), own_work: turn.own_work() }));
+    // Read before the turn: a look-up that Heron started again by itself is work nobody attends.
+    // A record that can't be read holds it to looking.
+    let piece = (turn == Turn::Piece).then(|| crate::pieces::of(&st.app.store, &sid).ok().flatten());
+    let looks_again = piece.as_ref().is_some_and(|p| p.as_ref().is_none_or(|p| p.resumed));
+    if piece.is_some_and(|p| p.is_none_or(|p| p.look)) {
+        agent.beside = Some(Default::default());
+        if let Ok(Some(named)) = crate::agents::bound_agent(&st.app.store, &sid) {
+            agent.approver = agent.approver.for_bot(&named.name).unwrap_or(agent.approver);
+        }
+    }
     if spoken {
         agent.policy = st.app.channel_policy(crate::link::ROOM);
     }
@@ -637,7 +647,7 @@ pub(super) async fn run_chat_turn(st: Arc<super::ServerState>, mut session: Sess
     let sink = st.app.sink_for(&sid, &run_id);
     let frame = crate::agent::RunFrame::new(crate::agent::turn_run_id(&run_id), st.app.folder_for(&sid).unwrap_or_else(|_| st.app.workspace.clone()), st.app.store.clone(), sink.clone());
     st.app.snapshot_run(&run_id).await;
-    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::KnownCall | Turn::Piece);
+    let attended = matches!(turn, Turn::Typed | Turn::Borrowed | Turn::Phone | Turn::Spoken | Turn::PhoneCall | Turn::KnownCall | Turn::Piece) && !looks_again;
     let outcome = crate::agent::in_run(frame, async {
         let result = super::inherit::run_turn(&st, &agent, &mut session, &message, &sink, &run_id, attended).await;
         if result.is_err() {

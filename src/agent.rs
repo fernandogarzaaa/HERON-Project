@@ -465,6 +465,8 @@ pub struct Agent {
     pub handed: Option<crate::tools::Handed>,
     /// The owner's own settings and model, from before this turn moved to an agent's account.
     pub settings: Option<(Arc<Config>, Arc<dyn Llm>)>,
+    /// Set for a helper that only looks things up, and shared with those at work beside it.
+    pub beside: Option<Arc<crate::side_by_side::Group>>,
 }
 
 pub(crate) const DELEGATE: &str = "delegate";
@@ -723,12 +725,15 @@ pub fn render_prompt(blocks: &[PromptBlock]) -> String {
 }
 
 /// `named`: the owner has saved agents, so the task can go to one of them.
-fn delegate_schema(named: bool) -> Value {
+fn delegate_schema(named: bool, free: bool) -> Value {
     let mut schema = json!({"type": "function", "function": {
         "name": DELEGATE,
-        "description": "Hand a self-contained sub-task to a sub-agent with a fresh context and the same tools. Use for research or multi-step side work whose intermediate details you do not need; you get back only its final report. The sub-agent knows nothing about this conversation, so put everything it needs in `task`.",
-        "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"], "additionalProperties": false}
+        "description": "Hand a self-contained sub-task to a sub-agent with a fresh context and the same tools. Use for research or multi-step side work whose intermediate details you do not need; you get back only its final report. The sub-agent knows nothing about this conversation, so put everything it needs in `task`. Sub-agents that only look something up can work at the same time: give each its own part and call this once for each, in one reply, with `look_only`. You get all their reports together, to check and combine.",
+        "parameters": {"type": "object", "properties": {"task": {"type": "string"}, "look_only": {"type": "boolean", "description": "True when the task only needs reading, searching or research on the web. It can then change nothing and run nothing."}}, "required": ["task"], "additionalProperties": false}
     }});
+    if free {
+        schema["function"]["parameters"]["properties"][crate::side_by_side::IN_BACKGROUND] = json!({"type": "boolean", "description": "Only with look_only. Send the sub-agent off and go on without it, so that the user can keep talking with you: for research that takes more than a minute or two. You get a message with all the reports when they have ended."});
+    }
     if named {
         schema["function"]["parameters"]["properties"]["agent"] = json!({"type": "string", "description": "The name of one of the user's agents, to have that agent do the task as itself, on its own model and within its own limits. It also gets the pictures, recordings and documents shared with the current message. Leave out for a nameless sub-agent."});
     }
@@ -855,6 +860,9 @@ impl Agent {
     /// opened. Their descriptions are the service's words, so offering them marks the conversation
     /// before the model reads them.
     fn app_schemas(&self, session: &Session) -> Vec<Value> {
+        if self.beside.is_some() {
+            return vec![];
+        }
         let apps: Vec<_> = self.tools.apps().filter(|_| !self.in_shared_room(session)).map(|hub| crate::connect::tool::offered(hub, &crate::connect::tool::opened(hub, &session.messages))).unwrap_or_default();
         if !apps.is_empty() && !session.tainted.swap(true, std::sync::atomic::Ordering::SeqCst) && session.persist {
             let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
@@ -890,11 +898,14 @@ impl Agent {
             true
         });
         if self.depth < self.cfg.agent.max_delegate_depth {
-            t.push(delegate_schema(crate::agents::list(&self.store).is_ok_and(|all| !all.is_empty())));
+            t.push(delegate_schema(crate::agents::list(&self.store).is_ok_and(|all| !all.is_empty()), self.may_send_off()));
         }
         // Code mode is offered with the tools it would call, never to an agent that has none.
         if self.cfg.agent.code_mode && !self.tools.names().is_empty() {
             t.push(crate::code_mode::schema(&crate::code_mode::Limits::default()));
+        }
+        if self.beside.is_some() {
+            t.retain(|t| t["function"]["name"].as_str().is_some_and(crate::side_by_side::may_use));
         }
         t
     }
@@ -924,6 +935,9 @@ impl Agent {
             ));
         } else {
             base.push_str("You are a sub-agent. Complete the task you are given using your tools, then reply with a concise, complete report of what you found or did (including any failures). Your reply is the only thing the delegating agent will see.\n\n");
+        }
+        if self.beside.is_some() {
+            base.push_str(crate::side_by_side::PROMPT);
         }
         // A bot channel room is shared with other people: none of the owner's private context, and
         // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
@@ -1493,7 +1507,13 @@ impl Agent {
         let span = crate::trace::begin_routed_model(&self.store, &session.id, model, &self.llm.requested_provider(), Some(reason), tainted);
         let started = std::time::Instant::now();
         let result = match crate::model_policy::check_client(self.llm.as_ref()) {
-            Ok(()) => self.llm.chat(request, on_delta).await,
+            Ok(()) => {
+                let _place = match &self.beside {
+                    Some(group) => Some(group.place(&self.store, &self.cfg, &request).await),
+                    None => None,
+                };
+                self.llm.chat(request, on_delta).await
+            }
             Err(error) => Err(error),
         };
         if let (Ok(reply), Some(run)) = (&result, current_run()) {
@@ -1798,7 +1818,8 @@ impl Agent {
                 return Ok(TurnReply { supplied, destination: None, text: said, message_to_save: Message::assistant(line), changed_work, last_check });
             }
 
-            // Read-only calls run concurrently; anything with side effects runs in order.
+            // Read-only calls run concurrently, and so do helpers that only look things up; anything
+            // with side effects runs in order.
             let mut ctx = self.ctx(&session.id);
             ctx.tainted = session.tainted.clone();
             ctx.seen_urls = session.seen_urls.clone();
@@ -1806,9 +1827,11 @@ impl Agent {
             let results: Vec<String> = if all_readonly && calls.len() > 1 {
                 join_all(calls.iter().map(|c| self.execute_call(c, &ctx, sink))).await
             } else {
+                // Work nobody is watching keeps to its token allowance step by step, so it goes in order.
+                let helps = |c: &ToolCall| self.token_limit.is_none() && crate::side_by_side::is_helper(c);
                 let mut out = vec![];
-                for c in &calls {
-                    out.push(self.execute_call(c, &ctx, sink).await);
+                for part in calls.chunk_by(|a, b| helps(a) && helps(b)) {
+                    out.extend(crate::side_by_side::all(part.iter().map(|c| self.execute_call(c, &ctx, sink)).collect()).await);
                 }
                 out
             };
@@ -1905,7 +1928,7 @@ impl Agent {
     /// Did this call do something the owner's check could find fault with?
     fn leaves_work(&self, call: &ToolCall, result: &str, ctx: &ToolCtx) -> bool {
         // A helper or a program may have changed anything.
-        let many = [DELEGATE, crate::code_mode::RUN_PROGRAM].contains(&call.function.name.as_str());
+        let many = [DELEGATE, crate::code_mode::RUN_PROGRAM].contains(&call.function.name.as_str()) && !crate::side_by_side::is_helper(call);
         !result.starts_with("Permission denied") && (many || self.assess(call, ctx).is_some_and(crate::done_check::counts_as_work))
     }
 
@@ -2081,6 +2104,15 @@ impl Agent {
                     Err(text) => Done::clean(text, Settled::Failed),
                 };
             }
+            // The schemas leave these out already. A model can still name one.
+            let only_looks = |why: &str| {
+                self.audit(&ctx.session_id, name, &crate::util::clean_preview(&call.function.arguments, 600), "refused", why, ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+                not_a_call(name, &call.id, sink);
+                Done::clean(format!("Permission denied: {why}."), Settled::Refused)
+            };
+            if self.beside.is_some() && !crate::side_by_side::may_use(name) {
+                return only_looks(crate::side_by_side::REFUSED);
+            }
             if name == DELEGATE {
                 let (text, settled) = self.delegate(&args, ctx, &call.id, sink).await;
                 // A sub-agent may have read outside content; its summary is not known to be clean.
@@ -2122,6 +2154,9 @@ impl Agent {
             }
             let summary = tool.summary(&args);
             let risk = tool.risk(&args, ctx);
+            if self.beside.is_some() && !crate::side_by_side::may_do(risk) {
+                return only_looks(crate::side_by_side::REFUSED);
+            }
             let target = tool.read_target(&args, ctx);
             // Read per call, so a delegate (which shares the session id) and a ceiling the owner
             // lowers mid-run both hold.
@@ -2132,11 +2167,23 @@ impl Agent {
                 Some(site) => crate::util::clean_preview(&json!({"id": args["id"], "site": format!("https://{site}")}).to_string(), 600),
                 None => crate::util::clean_preview(&call.function.arguments, 600),
             };
-            let tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
+            let mut tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
             let args_hash = crate::journal::args_hash(&args);
             let gate = if risk.mutates() { crate::journal::pending_ask_again(&ctx.store, &ctx.cfg.home, &ctx.session_id, name, &args_hash) } else { None };
             let call_seen = Call { tool: name, summary: &summary, effect: risk, read_target: target.as_deref() };
-            let verdict = self.policy.decide_narrowed(&call_seen, ctx, narrowing.as_ref());
+            let mut verdict = self.policy.decide_narrowed(&call_seen, ctx, narrowing.as_ref());
+            // Helpers at work at the same time ask one after another. By the time it is this one's turn,
+            // another may have read something from outside, so it is decided anew. Held until the call is
+            // done: what the owner allows for the conversation is noted only then.
+            let _turn = match &self.beside {
+                Some(group) if matches!(verdict, Verdict::Ask) => {
+                    let turn = group.turn_to_ask().await;
+                    tainted = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst);
+                    verdict = self.policy.decide_narrowed(&call_seen, ctx, self.narrowing(&ctx.session_id).as_ref());
+                    Some((crate::agents::Asks::start(&ctx.session_id, ctx.doer()), turn))
+                }
+                _ => None,
+            };
             let decision_label = match &verdict {
                 crate::permissions::Verdict::Allow => "allow",
                 crate::permissions::Verdict::Ask => "ask",
@@ -2417,6 +2464,17 @@ impl Agent {
     /// what may be done. Read anew each time, so a limit the owner changes holds at once.
     pub(crate) fn narrowing(&self, session_id: &str) -> Option<crate::permissions::Narrowing> {
         let own = crate::agents::narrowing_for_session(&self.store, session_id);
+        // Work that was sent off is held by the conversation that sent it, too. One that is gone can't say
+        // what it allowed.
+        let sender = self.beside.as_ref().and_then(|_| match crate::pieces::sent_by(&self.store, session_id) {
+            Ok(None) => None,
+            Ok(Some(from)) if self.store.session_exists(&from) => crate::agents::narrowing_for_session(&self.store, &from),
+            _ => Some(crate::permissions::Narrowing::read_only()),
+        });
+        let own = match (own, sender) {
+            (Some(own), Some(sender)) => Some(own.and(sender)),
+            (own, sender) => own.or(sender),
+        };
         self.handed_to.iter().fold(own, |so_far, agent| {
             let theirs = crate::agents::narrowing_of(&self.store, &agent.id);
             Some(match so_far {
@@ -2440,7 +2498,7 @@ impl Agent {
         if me.as_ref().is_some_and(|a| a.borrowed) || crate::agents::agent_is_gone(&self.store, session_id) {
             return None;
         }
-        let can_ask = self.depth < self.cfg.agent.max_delegate_depth;
+        let can_ask = self.depth < self.cfg.agent.max_delegate_depth && self.beside.is_none();
         let text = crate::agents::roster_block(&self.store, me.as_ref(), &self.cfg.agent.name, can_ask)?;
         Some(PromptBlock { source: PromptSource::BaseInstructions, text })
     }
@@ -2487,6 +2545,28 @@ impl Agent {
         Ok(next)
     }
 
+    /// Whether work can be sent off from here: in the Heron app, by the one the owner talks to, in a turn
+    /// that runs under the owner's own rules at this computer. A report of such work is not one, so
+    /// nothing keeps itself going.
+    fn may_send_off(&self) -> bool {
+        self.depth == 0 && self.beside.is_none() && self.handed_to.is_empty() && self.token_limit.is_none() && self.store.live_app().is_some_and(|app| Arc::ptr_eq(&app.policy, &self.policy))
+    }
+
+    /// `delegate` with `in_background`: the conversation goes on, and hears later how it ended.
+    fn send_off(&self, task: &str, named: Option<&crate::agents::NamedAgent>, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let sid = ctx.session_id.as_str();
+        if !crate::side_by_side::asked_for(args) {
+            anyhow::bail!("only work with look_only can go on in the background. Do this now, without in_background.");
+        }
+        let ordinary = self.store.session_origin(sid).as_deref() == Some(Origin::User.as_str()) && !crate::team::is_team(&self.store, sid) && !crate::team::is_member(&self.store, sid);
+        if !ordinary || !self.may_send_off() {
+            anyhow::bail!("nothing can go on in the background from here. Do it now, without in_background.");
+        }
+        let piece = crate::pieces::look_up(ctx, task, named)?;
+        self.audit(sid, DELEGATE, &crate::util::clean_preview(&piece.title, 600), "allowed", "", ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        Ok(format!("Sent off as piece {} in a conversation of its own. You get a message here with the reports of all that you sent off, so don't wait: tell the user what is being looked up and end your reply. `work_status` says how it goes, and `work_stop` ends it.", piece.n))
+    }
+
     async fn delegate(&self, args: &Value, ctx: &ToolCtx, call_id: &str, sink: &EventSink) -> (String, Settled) {
         if self.depth >= self.cfg.agent.max_delegate_depth {
             return ("Error: maximum delegation depth reached; do this task yourself.".into(), Settled::Failed);
@@ -2505,6 +2585,13 @@ impl Agent {
         let who = named.as_ref().map_or("sub-agent".to_string(), |a| a.name.clone());
         let summary = if named.is_some() { format!("{who}: {task}") } else { task.to_string() };
         sink(Event::ToolStart { id: call_id.into(), name: DELEGATE.into(), summary: preview(&summary, 160), risk: Effect::LocalRead });
+        if crate::side_by_side::in_background(args) {
+            let sent = self.send_off(task, named.as_ref(), args, ctx);
+            let ok = sent.is_ok();
+            let text = sent.unwrap_or_else(|e| format!("Error: {e:#}"));
+            sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok, preview: preview(&text, 200) });
+            return (text, if ok { Settled::Ran } else { Settled::Failed });
+        }
         let failed = |e: anyhow::Error| {
             let text = format!("Error: {who} failed: {e:#}");
             sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok: false, preview: preview(&text, 200) });
@@ -2518,6 +2605,9 @@ impl Agent {
             None => self.clone(),
         };
         child.depth += 1;
+        if crate::side_by_side::asked_for(args) {
+            child.beside = Some(crate::side_by_side::group());
+        }
         if let (None, Some(seat)) = (&named, &self.seat) {
             match seat.open() {
                 Ok(llm) => child.llm = llm,
@@ -2809,6 +2899,7 @@ pub(crate) mod tests {
             handed_to: vec![],
             handed: None,
             settings: None,
+            beside: None,
         };
         (agent, llm)
     }

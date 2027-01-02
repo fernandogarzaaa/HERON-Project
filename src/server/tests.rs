@@ -1722,10 +1722,54 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(office().await, ("listening".into(), "waiting".into()), "the one who does it is seen doing it");
         h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
         answer.all().await;
-        assert!(crate::agents::at_work(&chat).is_none() && office().await.1 == "idle");
+        assert!(crate::agents::at_work(&chat).is_empty() && office().await.1 == "idle");
         let texts = chat_texts(&h, &chat);
         assert!(texts.iter().any(|t| t == "@Mango write a.txt") && texts.last().unwrap() == "Mango wrote a.txt.", "{texts:?}");
         assert!(texts.iter().any(|t| t == "I wrote it."), "the main agent got Mango's answer: {texts:?}");
+    }
+
+    #[tokio::test]
+    async fn agents_at_work_at_the_same_time_are_each_seen_and_ask_in_turn() {
+        let hand = |id: &str, name: &str| {
+            let mut call = ScriptedLlm::tool_call("delegate", json!({"agent": name, "task": "look it up", "look_only": true})).tool_calls.remove(0);
+            call.id = id.into();
+            call
+        };
+        let mut both = Message::assistant("");
+        both.tool_calls = vec![hand("one", "Mango"), hand("two", "Lux")];
+        let fetch = || ScriptedLlm::tool_call("web_fetch", json!({"url": "https://example.invalid/?q=beds"}));
+        let script = scripted(vec![Message::assistant("Hello."), both, fetch(), fetch(), Message::assistant("No luck."), Message::assistant("No luck."), Message::assistant("Neither could look.")]);
+        let h = harness(script, true, |c| c.permissions.ask = vec!["web_fetch:*".into()]).await;
+        for name in ["Mango", "Lux"] {
+            h.json("POST", "/agents", json!({"name": name, "mode_ceiling": "ask"})).await;
+        }
+        let first = h.chat(json!({"message": "hi"})).await.all().await;
+        let chat = first[0]["id"].as_str().unwrap().to_string();
+        let mut answer = h.chat(json!({"session_id": chat, "message": "ask both"})).await;
+        let mut seen = vec![];
+        for _ in 0..2 {
+            let mut live = json!([]);
+            for _ in 0..500 {
+                live = h.json("GET", "/approvals/live", Value::Null).await;
+                if live.as_array().is_some_and(|l| l.iter().any(|q| !seen.contains(&q["bot"]))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(live.as_array().unwrap().len(), 1, "one question at a time: {live}");
+            let asks = live[0]["bot"].as_str().unwrap().to_lowercase();
+            let agents = h.json("GET", "/office", Value::Null).await["agents"].clone();
+            let state = |id: &str| agents.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["state"].as_str().unwrap().to_string();
+            assert_eq!((state("heron").as_str(), state(&asks).as_str()), ("listening", "waiting"), "{agents}");
+            if seen.is_empty() {
+                assert_eq!(state(if asks == "mango" { "lux" } else { "mango" }), "working", "{agents}");
+            }
+            seen.push(live[0]["bot"].clone());
+            h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "deny"})).await;
+        }
+        answer.all().await;
+        assert!(seen.contains(&json!("Mango")) && seen.contains(&json!("Lux")), "{seen:?}");
+        assert_eq!(chat_texts(&h, &chat).last().unwrap(), "Neither could look.");
     }
 
     #[tokio::test]

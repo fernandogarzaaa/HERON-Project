@@ -591,6 +591,7 @@ mod tests {
             handed_to: vec![],
             handed: None,
             settings: None,
+            beside: None,
         };
         Rig { agent, llm, counted, outside, _ws: ws }
     }

@@ -1319,6 +1319,7 @@ async fn si_offload_and_compaction_never_weaken_session_taint() {
         handed_to: vec![],
         handed: None,
         settings: None,
+        beside: None,
     };
     session.messages.push(heron::llm::Message::user("UNIQUE_GOAL ship offload. Constraint: never clear taint."));
     session.messages.push(heron::llm::Message::assistant("UNIQUE_DECISION keep the five slots."));
