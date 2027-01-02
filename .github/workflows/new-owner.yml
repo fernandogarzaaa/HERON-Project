@@ -31,7 +31,7 @@ permissions:
   contents: read
 concurrency:
   # One Mac at a time, and one more for a commit that is built first: the tests of pull requests need them too.
-  group: new-owner${{ inputs.ref && '-build' || '' }}
+  group: new-owner-${{ inputs.ref && 'build' || 'release' }}
   cancel-in-progress: false
 env:
   REF: ${{ inputs.ref }}
