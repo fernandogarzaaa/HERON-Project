@@ -155,7 +155,7 @@ public enum CoreWire {
     public static func session(_ data: Data) throws -> SessionDetail {
         struct Call: Decodable { struct Fn: Decodable { var name: String; var arguments: String? }; var id: String; var function: Fn }
         struct Raw: Decodable { var role: String; var content: String?; var toolCalls: [Call]?; var toolCallId: String?; var sources: [FileSource]? }
-        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool? }
+        struct DTO: Decodable { var id: String; var title: String; var messages: [Raw]; var busy: Bool; var interrupted: Bool; var tainted: Bool?; var origin: String?; var team: Bool?; var waiting: [WaitingMessage]?; var borrowed: Bool?; var agent: String? }
         let d = try decode(DTO.self, data)
         let isTeam = d.team ?? false
 
@@ -196,7 +196,7 @@ public enum CoreWire {
                 break
             }
         }
-        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false)
+        return SessionDetail(id: d.id, title: d.title, messages: out, busy: d.busy, interrupted: d.interrupted, tainted: d.tainted ?? false, origin: d.origin ?? SessionSummary.typedOrigin, isTeam: isTeam, waiting: d.waiting ?? [], borrowed: d.borrowed ?? false, agent: d.agent)
     }
 
     /// "write file · plan.md": the tool's name in words and its first argument, since the transcript has no summary.
@@ -824,13 +824,16 @@ public enum CoreWire {
         struct Entry: Decodable {
             var provider: String; var clientConfigured: Bool; var readOnly: Bool; var connected: Bool
             var maxAccounts: Int; var upgradePending: Bool; var accounts: [Account]
+            // Absent from a core older than these fields.
+            var clientReady: Bool?; var ownClientId: String?
         }
         struct DTO: Decodable { var providers: [Entry] }
         return try decode(DTO.self, data).providers.compactMap { e in
             guard let provider = OAuthProviderID(rawValue: e.provider) else { return nil }
-            return OAuthProviderStatus(provider: provider, clientConfigured: e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
+            return OAuthProviderStatus(provider: provider, clientConfigured: e.clientReady ?? e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
                                        maxAccounts: e.maxAccounts, upgradePending: e.upgradePending,
-                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) })
+                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) },
+                                       ownClientID: e.ownClientId)
         }
     }
 

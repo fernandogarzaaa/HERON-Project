@@ -46,7 +46,29 @@ enum SourceCopy {
     static let internetAccountsURL = "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension"
 
     static func signInButton(_ provider: OAuthProviderID) -> String { "Sign in with \(provider.displayName)" }
-    static func signInNotSetUp(_ provider: OAuthProviderID) -> String { "\(provider.displayName) sign-in isn't set up in this build yet." }
+    static func signInNotSetUp(_ provider: OAuthProviderID) -> String {
+        "\(provider.displayName) sign-in needs a \(provider.displayName) app of your own. Set it up once, then sign in. Without one, use your Mac's Mail and Calendar below."
+    }
+    static func setUpSignIn(_ provider: OAuthProviderID) -> String { "Set up \(provider.displayName) sign-in" }
+    static func changeSignInApp(_ provider: OAuthProviderID) -> String { "Change your \(provider.displayName) app…" }
+    static func signInAppURL(_ provider: OAuthProviderID) -> String {
+        switch provider {
+        case .google: "https://console.cloud.google.com/auth/clients"
+        case .microsoft: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+        }
+    }
+    static func signInAppSteps(_ provider: OAuthProviderID) -> String {
+        switch provider {
+        case .google: "In Google Cloud, turn on the Gmail API and the Google Calendar API, then create an OAuth client of type Desktop app. Copy its client ID and client secret here."
+        case .microsoft: "In Microsoft Entra, register an app for any Entra ID tenant and personal Microsoft accounts. Add the platform Mobile and desktop applications with the redirect address http://localhost/oauth/callback/microsoft, and allow public client flows. Copy its application (client) ID here. It needs no secret."
+        }
+    }
+    static func signInAppNote(_ provider: OAuthProviderID) -> String {
+        switch provider {
+        case .google: "While your Google app is in testing, add each Gmail address under Audience › Test users first. Google then asks you to sign in again every seven days."
+        case .microsoft: "Registering an app needs a Microsoft directory, which a personal Microsoft account doesn't have until you create one. An organization may have to approve the app first."
+        }
+    }
     static func addAnotherButton(_ provider: OAuthProviderID) -> String { "Add another \(provider.displayName) account" }
     static let signInAgainButton = "Sign in again"
     static let signedOutTag = "Signed out"
@@ -231,6 +253,7 @@ struct ProviderSection: View {
     let store: SettingsStore
     @Environment(\.heronTheme) private var theme
     @Environment(\.heronURLOpener) private var opener
+    @State private var showsSignInApp = false
 
     private var status: OAuthProviderStatus { store.provider(provider) }
     private var waiting: Bool { store.signingIn?.provider == provider }
@@ -314,6 +337,11 @@ struct ProviderSection: View {
             }
             if !status.clientConfigured {
                 Text(SourceCopy.signInNotSetUp(provider)).font(HeronFont.callout).foregroundStyle(theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !waiting, !status.clientConfigured || status.ownClientID != nil {
+                Button(status.ownClientID == nil ? SourceCopy.setUpSignIn(provider) + "…" : SourceCopy.changeSignInApp(provider)) { showsSignInApp = true }
+                    .buttonStyle(HButtonStyle(.link)).disabled(store.signingIn != nil)
             }
             if atCap && !waiting {
                 Text(SourceCopy.capSentence(provider, max: status.maxAccounts)).font(HeronFont.callout).foregroundStyle(theme.ink3)
@@ -327,6 +355,7 @@ struct ProviderSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
+        .sheet(isPresented: $showsSignInApp) { SignInAppSheet(provider: provider, store: store, current: status.ownClientID) }
     }
 
     private func beginAdd() {
@@ -913,6 +942,80 @@ struct ICloudConnectSheet: View {
         let request = SourceConnection.iCloudMail(address: address.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
         Task {
             if await store.connect(request) { password = ""; dismiss() }
+        }
+    }
+}
+
+/// The owner's own Google or Microsoft app: its client ID and, for Google, its client secret. The core keeps them in the Keychain.
+struct SignInAppSheet: View {
+    let provider: OAuthProviderID
+    let store: SettingsStore
+    /// The client ID already set up, if any. Its secret is never shown again.
+    let current: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.heronTheme) private var theme
+    @Environment(\.heronURLOpener) private var opener
+    @State private var clientID: String
+    /// Lives only in this sheet: sent once with the request, then cleared.
+    @State private var secret = ""
+    @State private var busy = false
+
+    init(provider: OAuthProviderID, store: SettingsStore, current: String?) {
+        self.provider = provider
+        self.store = store
+        self.current = current
+        _clientID = State(initialValue: current ?? "")
+    }
+
+    private var needsSecret: Bool { provider == .google }
+    private var canSave: Bool {
+        !(needsSecret ? [clientID, secret] : [clientID]).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && !busy
+    }
+
+    var body: some View {
+        SheetFrame(title: SourceCopy.setUpSignIn(provider)) {
+            Text(SourceCopy.signInAppSteps(provider)).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Button(provider == .google ? "Open Google Cloud" : "Open Microsoft Entra") {
+                if let url = URL(string: SourceCopy.signInAppURL(provider)) { _ = opener.open(url) }
+            }.buttonStyle(HButtonStyle(.link))
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                SectionLabel("Client ID")
+                TextField(provider == .google ? "….apps.googleusercontent.com" : "11111111-2222-3333-4444-555555555555", text: $clientID)
+                    .textFieldStyle(.roundedBorder).disabled(busy).accessibilityLabel("Client ID")
+            }
+            if needsSecret {
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    SectionLabel("Client secret")
+                    SecureField("Client secret", text: $secret).textFieldStyle(.roundedBorder).disabled(busy).accessibilityLabel("Client secret")
+                        .onSubmit { if canSave { save() } }
+                }
+            }
+            Text(SourceCopy.signInAppNote(provider)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+            SheetError(message: store.sourceErrors[SettingsStore.signInAppKey(provider)])
+            HStack {
+                if current != nil {
+                    Button("Remove") { run(nil) }.buttonStyle(HButtonStyle(.secondary)).disabled(busy)
+                        .accessibilityLabel("Remove your \(provider.displayName) app")
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(HButtonStyle(.secondary)).keyboardShortcut(.cancelAction).disabled(busy)
+                Button("Save") { save() }.buttonStyle(HButtonStyle(.primary)).disabled(!canSave).keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear { store.clearSourceError(SettingsStore.signInAppKey(provider)) }
+        .interactiveDismissDisabled(busy)
+        .onDisappear { secret = "" }
+    }
+
+    private func save() {
+        run((clientID.trimmingCharacters(in: .whitespacesAndNewlines), secret.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    private func run(_ app: (clientID: String, clientSecret: String)?) {
+        busy = true
+        Task {
+            if await store.setSignInApp(provider, app) { secret = ""; dismiss() }
+            busy = false
         }
     }
 }

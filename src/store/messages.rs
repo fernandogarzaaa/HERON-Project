@@ -89,6 +89,35 @@ impl Store {
     }
 
 
+    /// Keep a message for a conversation that can't take it yet (a reply is under way there).
+    pub(crate) fn queue_message(&self, session_id: &str, msg: &Message) -> Result<()> {
+        let key = format!("later_notes:{session_id}");
+        let mut waiting = self.queued_messages(&key)?;
+        waiting.push(msg.clone());
+        self.kv_set(&key, &self.seal_text(&serde_json::to_string(&waiting)?)?)
+    }
+
+    fn queued_messages(&self, key: &str) -> Result<Vec<Message>> {
+        match self.kv_read(key)? {
+            Some(sealed) => Ok(serde_json::from_str(&self.try_open_text(&sealed)?)?),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// What was kept for a conversation, once: the caller adds it there.
+    pub(crate) fn take_queued_messages(&self, session_id: &str) -> Vec<Message> {
+        let key = format!("later_notes:{session_id}");
+        let waiting = self.queued_messages(&key).unwrap_or_default();
+        if !waiting.is_empty() && self.kv_delete(&key).is_err() {
+            return vec![];
+        }
+        waiting
+    }
+
+    pub(crate) fn has_session(&self, session_id: &str) -> bool {
+        self.read().query_row("SELECT 1 FROM sessions WHERE id=?", [session_id], |_| Ok(())).is_ok()
+    }
+
     pub fn append_message(&self, session_id: &str, msg: &Message) -> Result<()> {
         let now = now_ts();
         let db = self.db();

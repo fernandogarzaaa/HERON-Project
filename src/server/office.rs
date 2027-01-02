@@ -201,14 +201,25 @@ fn office(st: &super::ServerState) -> Result<Value> {
         }
         if let Some(mut a) = activity(store, &sid, last.get(&sid).map(|e| &**e), going(&sid), asks.get(&sid)) {
             a.outside = outside(&sid);
-            found.entry(crate::agents::session_agent(store, &sid)).or_default().push(a);
+            let own = crate::agents::session_agent(store, &sid);
+            if let Some(agent) = crate::agents::at_work(&sid) {
+                // The one it was handed to does it, and the chat's own agent waits for the answer.
+                if a.doing != Doing::Waiting {
+                    a = Activity { outside: a.outside, ..Activity::new(Doing::Working, &sid) };
+                }
+                found.entry(own).or_default().push(Activity { outside: a.outside, ..Activity::new(Doing::Listening, &sid) });
+                found.entry(agent).or_default().push(a);
+            } else {
+                found.entry(own).or_default().push(a);
+            }
         }
     }
     // Put off until the owner is back, but still waiting for them.
     for p in store.pending_approvals()? {
         let mut a = Activity::new(Doing::Waiting, &p.session_id).using(Some(&p.tool), Some(&p.summary));
         a.outside = p.tainted;
-        found.entry(crate::agents::session_agent(store, &p.session_id)).or_default().push(a);
+        let who = crate::agents::at_work(&p.session_id).unwrap_or_else(|| crate::agents::session_agent(store, &p.session_id));
+        found.entry(who).or_default().push(a);
     }
 
     let agents = crate::agents::list(store)?;

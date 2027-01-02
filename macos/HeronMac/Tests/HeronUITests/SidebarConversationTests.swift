@@ -37,6 +37,19 @@ final class SidebarConversationTests: XCTestCase {
         XCTAssertFalse(chat.sessions.contains { $0.title.isEmpty })
     }
 
+    func testShowAllListsEveryConversationAndShowFewerCutsAgain() async throws {
+        let (client, chat) = try await makeChat()
+        for n in 1...10 { client.seedSession(id: "chat-\(n)", title: "Chat \(n)", origin: "user") }
+        await chat.loadSessions()
+        XCTAssertGreaterThan(chat.conversations.count, ChatStore.sidebarLimit)
+        XCTAssertEqual(chat.sidebarConversations.count, ChatStore.sidebarLimit)
+        chat.showsAllConversations = true
+        XCTAssertEqual(chat.sidebarConversations.map(\.id), chat.conversations.map(\.id))
+        XCTAssertEqual(chat.selectableIDs, chat.conversations.map(\.id), "every row shown can be selected")
+        chat.showsAllConversations = false
+        XCTAssertEqual(chat.sidebarConversations.count, ChatStore.sidebarLimit)
+    }
+
     func testPinnedConversationsComeFirst() async throws {
         let (client, chat) = try await makeChat()
         _ = try await converse(chat, client, "Prep my day")

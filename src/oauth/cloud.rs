@@ -1,4 +1,4 @@
-use super::{account_label, account_subject, challenge, random_secret, AccountRef, Pending, Provider, ProviderHttp};
+use super::{account_label, account_subject, challenge, random_secret, AccountRef, Hidden, Pending, Provider, ProviderHttp};
 use crate::config::Config;
 use serde::Serialize;
 use serde_json::Value;
@@ -47,16 +47,13 @@ fn client_id(cfg: &Config, provider: Provider, supplied: &str) -> Result<String,
         supplied
     };
     let valid = match provider {
-        Provider::Microsoft => uuid::Uuid::parse_str(id)
-            .is_ok_and(|value| !value.is_nil() && value.hyphenated().to_string().eq_ignore_ascii_case(id)),
-        Provider::Google => id.strip_suffix(".apps.googleusercontent.com").is_some_and(|prefix| {
-            prefix.split_once('-').is_some_and(|(number, name)| {
-                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-                    && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        }),
+        Provider::Microsoft => super::own_client::is_microsoft_client_id(id),
+        Provider::Google => super::own_client::is_google_client_id(id),
     };
     if id.len() > 256 || !valid {
+        return Err(Failure::Registration);
+    }
+    if super::own_client::read(cfg, provider).map_err(|_| Failure::Registration)?.is_some_and(|own| own.client_id.eq_ignore_ascii_case(id)) {
         return Err(Failure::Registration);
     }
     if super::bundled_client_id(cfg, provider).is_some_and(|v| v.trim().eq_ignore_ascii_case(id)) {
@@ -76,8 +73,19 @@ fn client_id(cfg: &Config, provider: Provider, supplied: &str) -> Result<String,
     Ok(id.to_owned())
 }
 
-pub(crate) fn begin(cfg: &Config, provider: Provider, supplied: &str, port: u16) -> Result<(String, Pending, Url), Failure> {
+/// Google refuses a desktop client without its secret, so a sign-in that lacks it never starts. A
+/// supplied client ID needs its own secret; the bundled one's is never sent with it.
+fn client_secret(provider: Provider, supplied_id: &str, supplied: &str) -> Result<Option<Hidden>, Failure> {
+    if provider == Provider::Microsoft {
+        return Ok(None);
+    }
+    let secret = if supplied_id.trim().is_empty() { option_env!("HERON_GOOGLE_DRIVE_CLIENT_SECRET").unwrap_or_default() } else { supplied }.trim();
+    super::own_client::is_client_secret(secret).then(|| Some(Hidden(secret.to_owned()))).ok_or(Failure::Registration)
+}
+
+pub(crate) fn begin(cfg: &Config, provider: Provider, supplied: &str, supplied_secret: &str, port: u16) -> Result<(String, Pending, Url), Failure> {
     let client_id = client_id(cfg, provider, supplied)?;
+    let client_secret = client_secret(provider, supplied, supplied_secret)?;
     let (host, scope, prompt) = match provider {
         Provider::Google => ("127.0.0.1", format!("openid email {DRIVE_METADATA}"), "select_account consent"),
         Provider::Microsoft => ("localhost", "openid email Files.Read".to_owned(), "consent"),
@@ -98,7 +106,7 @@ pub(crate) fn begin(cfg: &Config, provider: Provider, supplied: &str, port: u16)
     if provider == Provider::Google {
         url.query_pairs_mut().append_pair("access_type", "online");
     }
-    Ok((state, Pending { provider, client_id, redirect_uri, verifier, issued_at: Instant::now(), requested: None }, url))
+    Ok((state, Pending { provider, client_id, redirect_uri, verifier, issued_at: Instant::now(), requested: None, client_secret }, url))
 }
 
 fn granted(provider: Provider, token: &Value) -> bool {
@@ -120,10 +128,14 @@ pub(crate) async fn finish(http: &ProviderHttp, pending: Pending, code: &str) ->
         return Err(Failure::Expired);
     }
     let provider = pending.provider;
-    let (status, token) = http.post_form(provider.token_url(), &[
-        ("client_id", &pending.client_id), ("code", code), ("code_verifier", &pending.verifier),
+    let mut fields = vec![
+        ("client_id", pending.client_id.as_str()), ("code", code), ("code_verifier", &pending.verifier),
         ("redirect_uri", &pending.redirect_uri), ("grant_type", "authorization_code"),
-    ]).await.map_err(|_| Failure::Provider)?;
+    ];
+    if let Some(Hidden(secret)) = &pending.client_secret {
+        fields.push(("client_secret", secret));
+    }
+    let (status, token) = http.post_form(provider.token_url(), &fields).await.map_err(|_| Failure::Provider)?;
     if status != 200 {
         return Err(match token["error"].as_str() {
             Some("invalid_client" | "unauthorized_client" | "redirect_uri_mismatch") => Failure::Registration,

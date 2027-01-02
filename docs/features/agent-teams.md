@@ -101,10 +101,48 @@ A new agent gets a voice no other agent has, and you can
 [talk to it by its name](talk-and-share.md). The list says whether its model can
 see pictures and hear recordings.
 
+A conversation belongs to the agent it is with. On Mac, opening it picks that agent
+above the message box, so your reply stays there. Pick another one to start a new
+conversation with it, or begin a new conversation with `@Name`.
+
 An agent you make again under an old name starts fresh. It doesn't get the
 conversations or jobs of the one you removed.
 
+The conversations of an agent you removed stay, and you can still ask about them.
+Heron answers there, but it can't change or run anything. Start a new
+conversation when you want something done.
+
 Each agent also has a look, and you can watch them all work in [the office](office.md).
+
+## All your agents in one chat
+
+Every agent knows who else is on the team: the name of each one, what it is and what it is
+good at. So you can command all of them from a chat with your main agent, on the Mac, the
+iPhone and in the browser:
+
+- "Ask everyone what they would change about this plan."
+- "@Mango and @Lux: check the two reports."
+- "@Mango water the beds" stays in this chat too, and your main agent hands it on.
+
+Your main agent gives each one its part, one after another, and tells you what each answered.
+An agent works as itself, on its own account and model, and its use counts against its own
+spending limit. It sees the part it was given and what you shared with that message (pictures,
+recordings, documents), not the whole chat. It keeps no memory of the job for a chat of its own
+later, unless it saved a note: the answer stays in the chat you asked in.
+
+- Nothing gets looser. An agent is held to its own ceiling and rules, and to those of the
+  agent that asked it. In a chat with a read-only agent, the ones it asks can only read.
+- A permission card names the agent that asks. "For this conversation" then holds for that agent's part
+  only. "Always allow" is your own rule and holds for every agent, unless that agent must always ask.
+  A request you answer later, when the work is over, offers only this once in such a chat.
+- A job for a place or a call to join is the agent's own. An agent that was handed work can't split it
+  into pieces, because those would run as your main agent.
+- An agent never changes Heron's settings, also when your main agent hands it the work.
+- A bot that someone else made works only in a chat of its own. It isn't told about your
+  other agents.
+
+To talk with one agent alone, choose it in the app or start a new chat with `@Name`. For a longer
+job that agents plan and check together, start a team.
 
 ## Teams
 

@@ -121,6 +121,16 @@ public final class PhoneReach {
         changes += 1
     }
 
+    /// The same computer, paired again under a new id: what the owner allowed it, and its jobs, stay with it.
+    func move(from old: String, to new: String) {
+        for (was, now) in [(PlaceJobs.switchKey(old), PlaceJobs.switchKey(new)), ("reach-offered-\(old)", "reach-offered-\(new)")] {
+            if let kept = settings.stringArray(forKey: was) { settings.set(kept, forKey: now) }
+            settings.removeObject(forKey: was)
+        }
+        places.move(from: old, to: new)
+        changes += 1
+    }
+
     static func list(_ readers: [String]) -> String { readers.formatted(.list(type: .and)) }
 
     // MARK: On screen
