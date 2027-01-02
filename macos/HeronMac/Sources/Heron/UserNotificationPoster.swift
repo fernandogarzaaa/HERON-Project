@@ -12,6 +12,9 @@ final class UserNotificationPoster: NSObject, NotificationPosting, UNUserNotific
     private let sender: NotificationSender
     static let offerCategory = "heron.offer"
     static let suggestionKey = "suggestion"
+    static let questionKey = "question"
+    /// Called on the main actor with the question whose notification was clicked.
+    @MainActor var onQuestion: (@MainActor (String) -> Void)?
     /// Called on the main actor with an offer's id and what the owner chose on its notification.
     @MainActor var onOffer: (@MainActor (Int, OfferNotificationAnswer) -> Void)?
 
@@ -31,15 +34,21 @@ final class UserNotificationPoster: NSObject, NotificationPosting, UNUserNotific
         ])
     }
 
-    func post(title: String, body: String, identifier: String, suggestion: Int?) {
+    func post(_ note: OwnerNote) {
         let sender = sender
-        Task { await sender.send(title: title, body: body, identifier: identifier, suggestion: suggestion) }
+        Task { await sender.send(note) }
+    }
+
+    func withdraw(_ identifier: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
     /// Show the banner even while Heron is in front: a finished job is worth seeing wherever the owner is.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
+        completionHandler(notification.request.content.sound == nil ? [.banner, .list] : [.banner, .list, .sound])
     }
 
     /// Clicking the banner activates Heron (the default action). An offer's also shows it, or takes its answer.
@@ -49,6 +58,9 @@ final class UserNotificationPoster: NSObject, NotificationPosting, UNUserNotific
             let answer: OfferNotificationAnswer? = response.actionIdentifier == UNNotificationDefaultActionIdentifier
                 ? .show : OfferNotificationAnswer(rawValue: response.actionIdentifier)
             if let answer { Task { @MainActor [weak self] in self?.onOffer?(id, answer) } }
+        } else if let question = response.notification.request.content.userInfo[Self.questionKey] as? String,
+                  response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            Task { @MainActor [weak self] in self?.onQuestion?(question) }
         }
         completionHandler()
     }
@@ -70,15 +82,18 @@ private struct SystemNotificationCenter: NotificationCenterClient, @unchecked Se
         try await center.requestAuthorization(options: [.alert, .sound])
     }
 
-    func add(identifier: String, title: String, body: String, suggestion: Int?) async throws {
+    func add(_ note: OwnerNote) async throws {
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        if let suggestion {
+        content.title = note.title
+        content.body = note.body
+        content.sound = note.quiet ? nil : .default
+        content.interruptionLevel = note.quiet ? .passive : .active
+        if let suggestion = note.suggestion {
             content.categoryIdentifier = UserNotificationPoster.offerCategory
             content.userInfo = [UserNotificationPoster.suggestionKey: suggestion]
+        } else if let question = note.question {
+            content.userInfo = [UserNotificationPoster.questionKey: question]
         }
-        try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        try await center.add(UNNotificationRequest(identifier: note.identifier, content: content, trigger: nil))
     }
 }

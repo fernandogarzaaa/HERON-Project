@@ -1112,6 +1112,11 @@ fn in_a_copy(workspace: &Path, cfg: &Config) -> bool {
 }
 
 impl Config {
+    /// Whether it is quiet hours now, by this computer's clock.
+    pub fn quiet_now(&self) -> bool {
+        crate::alerts::parse_quiet(&self.agent.quiet_hours).is_some_and(|window| crate::alerts::in_quiet(crate::alerts::local_minutes(), window))
+    }
+
     /// The folders besides `workspace` where Heron may work ([`AgentConfig::work_folders`]), as they
     /// really are now. Left out: one that is missing, too broad, or in a place Heron never opens, and
     /// one inside `workspace` or another of them, since what can change its parent could put a link

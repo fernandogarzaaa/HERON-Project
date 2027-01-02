@@ -3326,7 +3326,7 @@ async function renderWaiting(box) {
   box.append(el('p', 'offers-h', 'Waiting for you'));
   for (const a of items.slice(0, 5)) {
     const c = el('div', 'offer wait'), title = el('h3'); title.append(a.bot || nameLabel(), ' wanted to ' + askAction(a.tool)); c.append(title);
-    c.append(el('p', 'why', `While working on “${a.origin}”, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
+    c.append(el('p', 'why', `${typeof a.chat === 'string' ? (a.chat ? `In the chat “${a.chat}”` : 'In a chat') : `While working on “${a.origin}”`}, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
     const yes = el('button', 'btn', 'Do it now'); const carryOut = async action => { row.querySelectorAll('button').forEach(b => b.disabled = true); yes.textContent = 'Working…'; try { const done = await api('/approvals/' + a.id, { method: 'POST', body: { action, card: a.card } }); refreshState(); await renderWaiting(box); if (done?.notice) box.prepend(el('p', 'fail', done.notice)); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };

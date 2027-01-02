@@ -409,6 +409,14 @@ fn members(deny: &[String]) -> Vec<(&'static str, &str, bool)> {
 /// What the inbox says about a job that was running when Heron stopped.
 const INTERRUPTED_JOB_NOTICE: &str = "Heron stopped while this job was running, so it is not known whether it finished. It was not run again. Check what it was meant to do, and use \"Run now\" under Reminders if it should be repeated.";
 
+/// How long a job that goes on failing stays quiet about it.
+const FAILURE_AGAIN_SECS: i64 = 24 * 60 * 60;
+
+/// When the owner was last told that this job fails. Gone once a run works.
+fn failing_key(job: i64) -> String {
+    format!("job_failing:{job}")
+}
+
 const RULES_KEY: &str = "allow_rules";
 /// When each of those was given, as a JSON object of rule to Unix seconds. Only for showing.
 const RULES_SINCE_KEY: &str = "allow_rules_since";
@@ -1805,40 +1813,45 @@ impl App {
     /// Best-effort desktop notification: `notify_command` if configured, else a `notification` event
     /// on the bus when a native app shows it or a phone is paired, else nothing beyond the Inbox entry. The event
     /// carries what the notice is about and its priority ([`crate::alerts::priority_of`]); quiet
-    /// hours are not checked here.
+    /// hours don't hold it back: it says `quiet`, and then arrives without a sound.
     pub(crate) fn notify(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority) {
-        self.deliver(cfg, title, body, kind, priority, false);
+        self.deliver(cfg, title, body, kind, priority, None);
     }
 
     /// The notice that a job waits for the owner's yes.
-    fn notify_waiting(&self, cfg: &Config, job: &str, body: &str, announced: bool) {
-        self.notify_asking(cfg, &format!("{job} is waiting for your yes"), body, crate::alerts::priority_of(job), announced);
+    fn notify_waiting(&self, cfg: &Config, job: &str, body: &str, asked: &crate::permissions::Asked) {
+        self.notify_asking(cfg, &format!("{job} is waiting for your yes"), body, crate::alerts::priority_of(job), asked);
     }
 
-    /// A notice about a request that waits. `announced` says phones were just told of the request
-    /// itself, so they are not sent this too.
-    fn notify_asking(&self, cfg: &Config, title: &str, body: &str, priority: crate::alerts::Priority, announced: bool) {
-        self.deliver(cfg, title, body, crate::brief::NoticeKind::Other, priority, announced);
+    /// A notice about a request that waits. It names the request, so that a click opens it. Phones that were
+    /// just told of the request itself are not sent this too.
+    fn notify_asking(&self, cfg: &Config, title: &str, body: &str, priority: crate::alerts::Priority, asked: &crate::permissions::Asked) {
+        self.deliver(cfg, title, body, crate::brief::NoticeKind::Other, priority, Some(asked));
     }
 
-    fn deliver(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority, phones_told: bool) {
+    fn deliver(&self, cfg: &Config, title: &str, body: &str, kind: crate::brief::NoticeKind, priority: crate::alerts::Priority, asked: Option<&crate::permissions::Asked>) {
         match self.delivery(cfg) {
             Delivery::Command => notify_with_command(&cfg.agent.notify_command, title, body),
             Delivery::InboxOnly if !crate::phones::list(&self.store).is_ok_and(|p| !p.is_empty()) => {}
             Delivery::NativeApp | Delivery::InboxOnly => {
-                self.events.publish(
-                    "",
-                    "",
-                    {
-                        let mut event = serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()});
-                        if phones_told {
-                            event["phones_told"] = true.into();
-                        }
-                        event
-                    },
-                );
+                let mut event = serde_json::json!({"type": "notification", "title": title, "body": notification_body(body), "kind": kind.as_str(), "priority": priority.as_str()});
+                if let Some(step) = asked.and_then(|a| a.step()) {
+                    event["parked_id"] = step.into();
+                }
+                if asked.is_some_and(|a| a.announced()) {
+                    event["phones_told"] = true.into();
+                }
+                self.publish_notification(cfg, event);
             }
         }
+    }
+
+    /// Publish a `notification` event. In quiet hours it says `quiet` and then makes no sound, unless it is urgent.
+    pub(crate) fn publish_notification(&self, cfg: &Config, mut event: serde_json::Value) {
+        if event["priority"] != crate::alerts::Priority::High.as_str() && cfg.quiet_now() {
+            event["quiet"] = true.into();
+        }
+        self.events.publish("", "", event);
     }
 
     /// [`App::notify`] for a notice that is about nothing in particular, at its title's priority.
@@ -2264,6 +2277,20 @@ impl App {
         msg
     }
 
+    /// Whether the owner should hear that this run failed. A job that fails again and again is told about at its first
+    /// failure and then once a day, until a run works. Someone who pressed "Run now" always hears it.
+    fn failure_is_news(&self, job: &crate::store::Schedule, attended: bool) -> bool {
+        let key = failing_key(job.id);
+        let now = crate::util::now_ts();
+        // A later job can get the number of a deleted one, so the name is part of the note.
+        let told = self.store.kv_get(&key).and_then(|v| v.split_once(' ').filter(|(_, name)| *name == job.name).and_then(|(at, _)| at.parse::<i64>().ok()));
+        if !attended && told.is_some_and(|at| (0..FAILURE_AGAIN_SECS).contains(&(now - at))) {
+            return false;
+        }
+        let _ = self.store.kv_set(&key, &format!("{now} {}", job.name));
+        true
+    }
+
     /// True when the risk notice is not accepted yet: the job is not run, and says what it waits for.
     /// Nothing about its schedule changes.
     fn refuse_before_notice(&self, job: &crate::store::Schedule) -> bool {
@@ -2347,7 +2374,7 @@ impl App {
         }
         let policy = self.job_policy(job);
         let approver = crate::permissions::ParkingApprover::new(self.store.clone(), job.name.clone(), Some(self.events.clone()));
-        let (asked, announced) = (approver.asked.clone(), approver.announced.clone());
+        let asked = approver.asked.clone();
         let mut agent = self.agent(Arc::new(approver));
         agent.policy = Arc::new(policy);
         agent.usage = Default::default();
@@ -2360,7 +2387,7 @@ impl App {
             }
         }
         if crate::job_opts::runs_as_automation(&job.workflow) {
-            return self.run_automation(job, run, agent, event, attended, &announced).await;
+            return self.run_automation(job, run, agent, event, attended, &asked).await;
         }
         if self.blocks_unattended_model(attended) {
             let msg = self.note_held(job);
@@ -2419,21 +2446,27 @@ impl App {
             Ok(text) => text,
             Err(e) => format!("Scheduled job failed: {}", crate::llm::explain::for_user(&format!("{e:#}"))),
         };
-        let (asked, announced) = (asked.load(Ordering::SeqCst), announced.load(Ordering::SeqCst));
         if job.quiet && body.trim().trim_matches(['.', '`', '"']) == "NOTHING_TO_REPORT" {
             // A step that newly waits for the owner is something they need to hear.
-            if !announced {
+            if !asked.announced() {
                 let _ = self.store.record_schedule_run(job.id, "Checked: nothing needed your attention.", tokens);
                 return RunStatus::Ok;
             }
             body = "A step needs your OK. Look under \"Waiting for you\".".into();
         }
         let _ = self.store.record_schedule_run(job.id, &preview(&body, 500), tokens);
-        let _ = self.store.add_inbox(&job.name, &body);
-        if asked {
-            self.notify_waiting(&self.cfg(), &job.name, &body, announced);
-        } else {
-            self.notify_other(&self.cfg(), &job.name, &body);
+        if worked {
+            let _ = self.store.kv_delete(&failing_key(job.id));
+        }
+        // What a failure says stays in the job's own list of runs, also when it is no news.
+        let news = worked || self.failure_is_news(job, attended);
+        if news || asked.announced() {
+            let _ = self.store.add_inbox(&job.name, &body);
+            if asked.step().is_some() {
+                self.notify_waiting(&self.cfg(), &job.name, &body, &asked);
+            } else {
+                self.notify_other(&self.cfg(), &job.name, &body);
+            }
         }
         match worked {
             true if self.store.waits_for_approval(&sid).unwrap_or(false) => RunStatus::Waiting,
@@ -2446,7 +2479,7 @@ impl App {
     /// checks as the agent; the model is called only by steps that ask for it. A step that needs the
     /// model while it is held stops the run there: earlier steps' effects stay, and "Run now" runs the
     /// whole automation again.
-    async fn run_automation(&self, job: &crate::store::Schedule, run: Option<i64>, agent: Agent, event: Option<String>, attended: bool, announced: &std::sync::atomic::AtomicBool) -> RunStatus {
+    async fn run_automation(&self, job: &crate::store::Schedule, run: Option<i64>, agent: Agent, event: Option<String>, attended: bool, asked: &crate::permissions::Asked) -> RunStatus {
         let cfg = self.cfg();
         let spent = agent.usage.clone();
         let held = std::sync::atomic::AtomicBool::new(false);
@@ -2531,17 +2564,22 @@ impl App {
             "waiting" => {
                 let msg = format!("This automation stopped at a step that needs your approval. It is in \"Waiting for you\". ({})", record.error.clone().unwrap_or_default());
                 let _ = self.store.add_inbox(&job.name, &msg);
-                self.notify_waiting(&cfg, &job.name, &msg, announced.load(std::sync::atomic::Ordering::SeqCst));
+                self.notify_waiting(&cfg, &job.name, &msg, asked);
                 msg
             }
             _ if held => self.note_held(job),
             _ => {
                 let msg = format!("This automation did not finish: {}", record.error.clone().unwrap_or_else(|| "unknown error".into()));
-                let _ = self.store.add_inbox(&job.name, &msg);
-                self.notify_other(&cfg, &job.name, &msg);
+                if self.failure_is_news(job, attended) {
+                    let _ = self.store.add_inbox(&job.name, &msg);
+                    self.notify_other(&cfg, &job.name, &msg);
+                }
                 msg
             }
         };
+        if matches!(record.status.as_str(), "ok" | "stopped" | "waiting") {
+            let _ = self.store.kv_delete(&failing_key(job.id));
+        }
         let _ = self.store.record_schedule_run(job.id, &summary, tokens);
         match record.status.as_str() {
             "ok" | "stopped" => RunStatus::Ok,
@@ -3388,7 +3426,7 @@ impl App {
         let policy = if takeover { Policy::new(Mode::Ask, &cfg.agent.proactive_allow, &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) } else { Policy::new(Mode::ReadOnly, &[], &deny).with_ask(&ask).with_review(cfg.agent.local_reviewer) };
         // In takeover mode, steps beyond what was granted wait for the user instead of being lost.
         let approver = crate::permissions::ParkingApprover::new(self.store.clone(), s.title.clone(), Some(self.events.clone()));
-        let announced = approver.announced.clone();
+        let asked = approver.asked.clone();
         let mut agent = self.agent(Arc::new(approver));
         agent.policy = Arc::new(policy.for_own_work());
         agent.usage = Default::default(); // metered separately, against the daily background budget
@@ -3441,7 +3479,7 @@ impl App {
                     let title = format!("Waiting for your approval: {}", s.title);
                     let body = format!("Heron needs your approval to finish this. Look under \"Waiting for you\". Until then it is not done. What Heron says about it:\n\n{text}");
                     let _ = self.store.add_inbox(&title, &body);
-                    self.notify_asking(&cfg, &title, &body, crate::alerts::priority_of(&title), announced.load(Ordering::SeqCst));
+                    self.notify_asking(&cfg, &title, &body, crate::alerts::priority_of(&title), &asked);
                 } else if takeover {
                     let _ = self.store.add_inbox(&format!("Done for you: {}", s.title), &text);
                     self.notify_other(&cfg, &s.title, &text);
@@ -4749,6 +4787,23 @@ mod tests {
         assert_eq!((e.session_id.as_str(), e.run_id.as_str()), ("", ""));
     }
 
+    #[tokio::test]
+    async fn in_quiet_hours_only_urgent_news_may_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let now = crate::alerts::local_minutes();
+        let at = |m: u16| format!("{:02}:{:02}", m % 1440 / 60, m % 60);
+        let mut cfg = (*app.cfg()).clone();
+        app.notify_other(&cfg, "By day", "b");
+        cfg.agent.quiet_hours = format!("{}-{}", at(now + 1380), at(now + 60));
+        app.notify_other(&cfg, "Digest", "b");
+        app.notify_other(&cfg, "Urgent mail", "b");
+        let quiet: Vec<bool> = drain(&mut bus).await.iter().map(|e| e.json["quiet"] == true).collect();
+        assert_eq!(quiet, [false, true, false]);
+    }
+
     #[test]
     fn a_notification_body_is_at_most_180_characters_with_its_ellipsis() {
         let exactly = "a".repeat(180);
@@ -4790,6 +4845,61 @@ mod tests {
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(notes[0].0, "broken job");
         assert!(notes[0].1.starts_with("This automation did not finish:"), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_job_that_keeps_failing_tells_once_a_day_until_it_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = plain_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let broken = "{ this is not a valid automation";
+        let id = app.store.add_schedule("hourly", "", "automation", 1, "").unwrap();
+        app.store.set_schedule_workflow(id, broken).unwrap();
+        let run = |attended: bool| {
+            let (app, job) = (&app, app.store.get_schedule(id).unwrap());
+            async move { app.run_job(&job, None, None, attended).await }
+        };
+        for _ in 0..3 {
+            assert!(run(false).await == RunStatus::Failed);
+        }
+        assert_eq!(notifications(&mut bus).await.len(), 1, "the first failure is news, the next are not");
+        assert_eq!(app.store.inbox(true, 10).unwrap().len(), 1);
+        assert!(app.store.get_schedule(id).unwrap().last_result.unwrap().starts_with("This automation did not finish"), "its own list still says so");
+        run(true).await;
+        assert_eq!(notifications(&mut bus).await.len(), 1, "whoever pressed Run now is told");
+        app.store.kv_set(&failing_key(id), &format!("{} hourly", crate::util::now_ts() - FAILURE_AGAIN_SECS)).unwrap();
+        run(false).await;
+        assert_eq!(notifications(&mut bus).await.len(), 1, "a day later it is said again");
+        // It works once, so the next failure is news.
+        app.store.set_schedule_workflow(id, &json!([{"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "x"}}]).to_string()).unwrap();
+        assert!(run(false).await == RunStatus::Ok);
+        app.store.set_schedule_workflow(id, broken).unwrap();
+        run(false).await;
+        assert_eq!(notifications(&mut bus).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_job_that_keeps_failing_tells_once() {
+        struct NoKey;
+        #[async_trait::async_trait]
+        impl crate::llm::Llm for NoKey {
+            async fn chat(&self, _: crate::llm::ChatRequest, _: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+                anyhow::bail!("401: this key was refused")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config { home: dir.path().join("home"), ..Default::default() };
+        let app = App::assemble(cfg, dir.path().join("ws"), Store::in_memory().unwrap(), Arc::new(NoKey)).await.unwrap();
+        crate::risk_notice::accept_current(&app.store).unwrap();
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(Some(0));
+        let id = app.store.add_schedule("digest", "", "Write it.", 1, "").unwrap();
+        for _ in 0..2 {
+            let job = app.store.get_schedule(id).unwrap();
+            assert!(app.run_job(&job, None, None, false).await == RunStatus::Failed);
+        }
+        assert_eq!(notifications(&mut bus).await.len(), 1);
     }
 
     #[cfg(unix)]
@@ -6255,6 +6365,7 @@ mod tests {
             let note = events.iter().find(|e| e.kind() == "notification").unwrap();
             assert_eq!(note.json["title"], "weekly is waiting for your yes");
             assert_eq!(note.json["phones_told"].as_bool() == Some(true), first);
+            assert_eq!(note.json["parked_id"], app.store.pending_approvals().unwrap()[0].id, "a click opens the step");
         }
         // An automation that stops at such a step notifies too.
         let steps = json!([{"id": "w", "do": "tool", "tool": "write_file", "args": {"path": "b.txt", "content": "x"}}]);

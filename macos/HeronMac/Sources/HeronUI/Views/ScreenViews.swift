@@ -424,7 +424,7 @@ struct InboxView: View {
             case .live(let r):
                 row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
             case .parked(let p):
-                row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
+                row(title: p.summary, summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
                 row(title: s.title, summary: s.isWaiting ? "A step needs your approval" : s.why, time: Fmt.relative(s.timestamp),
                     dot: s.isWaiting ? theme.waitingMark : s.status == "new" ? theme.accent : nil)
@@ -574,7 +574,7 @@ struct ParkedApprovalCard: View {
                 Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
                 if item.tainted { OutsideContentChip() }
             }
-            Text(verbatim: "This step needed your approval at \(Fmt.time(item.timestamp)) during “\(item.origin)”. Nobody was here to answer, so the run skipped this step and carried on.")
+            Text(verbatim: ParkedCopy.why(item))
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Text(item.detail.isEmpty ? item.summary : item.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
@@ -615,10 +615,9 @@ struct ParkedApprovalCard: View {
                         if model.recap.isOpen { await model.recap.close() }
                         await model.openConversation(item.sessionID)
                     }
-                } label: { Text(verbatim: "Open “\(item.origin)”") }.buttonStyle(HButtonStyle(.link))
+                } label: { Text(verbatim: ParkedCopy.openTitle(item)) }.buttonStyle(HButtonStyle(.link))
             }
-            Text(item.alwaysText == nil ? "Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time."
-                 : "Approving runs this one step now. “Always allow” also stops Heron from asking next time.")
+            Text(ParkedCopy.footer(item))
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
         .task(id: confirmingID) {

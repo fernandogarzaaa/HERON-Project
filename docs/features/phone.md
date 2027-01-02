@@ -160,7 +160,7 @@ The list doesn't have a job's instructions or permissions. Only the card you sig
 
 Settings, then Quiet hours, shows your day as a bar with the night at both ends. Drag an end to change when it
 begins. It is the same setting as `quiet_hours` under `[agent]`, in the computer's time. In quiet hours news arrives
-without a sound and nobody calls you. Questions that wait for you and urgent news still make a sound.
+without a sound and nobody calls you. A question that stops a reply and urgent news still make a sound. A step that was put aside for you does not.
 
 ## Ask me first
 
@@ -386,7 +386,9 @@ be awake with Heron open for both:
 If Apple changes the phone’s notification token, Heron registers the new one for
 the connected computer. If the connection drops, the app can retry when it returns.
 
-Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
+Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound, and so does a step that was put aside for you. A question that stops a reply, and urgent news, still sound. Tap a question to open it. See [When Heron needs you](needs-you.md).
+
+Settings on the phone has a Notifications row. It says when iOS doesn't allow them, with a button to change that, or when they could not be set up. Settings › Phone on the Mac names a phone that gets none.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 

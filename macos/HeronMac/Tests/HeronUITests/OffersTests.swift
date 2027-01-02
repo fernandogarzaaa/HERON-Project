@@ -26,7 +26,8 @@ final class OffersTests: XCTestCase {
 
     private final class Poster: NotificationPosting {
         var suggestions: [Int?] = []
-        func post(title: String, body: String, identifier: String, suggestion: Int?) { suggestions.append(suggestion) }
+        func post(_ note: OwnerNote) { suggestions.append(note.suggestion) }
+        func withdraw(_ identifier: String) {}
     }
 
     private func card(_ id: Int, _ title: String = "Finish the login form") -> Suggestion {

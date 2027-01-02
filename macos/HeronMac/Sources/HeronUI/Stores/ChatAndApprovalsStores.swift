@@ -1511,7 +1511,14 @@ public final class ApprovalsStore {
     /// Live approvals for conversations other than the open one.
     public private(set) var live: [ApprovalRequest] = []
     /// Parked approvals from schedules and phone turns.
-    public private(set) var parked: [ParkedApproval] = []
+    public private(set) var parked: [ParkedApproval] = [] {
+        didSet {
+            let left = Set(parked.map(\.id))
+            for item in oldValue where !left.contains(item.id) { onParkedEnded?(item.id) }
+        }
+    }
+    /// A parked step was allowed or dismissed, here or elsewhere.
+    @ObservationIgnored var onParkedEnded: ((Int) -> Void)?
     public private(set) var loadState: LoadState = .idle
     /// Why the last answer did not go through, shown at the top of the Inbox until the next one.
     public private(set) var error: String?

@@ -58,6 +58,7 @@ struct SettingsView: View {
                         Label("Animation performance", systemImage: "gauge.with.dots.needle.50percent")
                     }
                 }
+                if !model.isDemo { NoticesSection(notices: model.notices) }
                 Section {
                     Text("Hold the Action button to call Heron: in the iPhone's Settings app, open Action Button, choose Shortcut, then Call Heron.")
                     Text("Or say \u{201C}Hey Siri, talk to Heron\u{201D}. For a bot, say its name: \u{201C}Hey Siri, talk to \(example) in Heron\u{201D}.")
@@ -225,6 +226,43 @@ struct Around: ViewModifier {
             .padding(20)
         }
         .accessibilityAddTraits(.isModal)
+    }
+}
+
+/// Whether this phone hears from the computer while the app is closed, and what to do when it doesn't.
+private struct NoticesSection: View {
+    let notices: PhoneModel.Notices
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Section {
+            LabeledContent { Text(state) } label: { Label("Notifications", systemImage: "bell") }
+                .accessibilityIdentifier("phone.settings.notifications")
+            if notices == .off {
+                Button("Turn on in iPhone Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+            }
+        } footer: { Text(words) }
+    }
+
+    private var state: String {
+        switch notices {
+        case .on: "On"
+        case .off: "Off"
+        case .failed: "Not working"
+        case .unused: "Not used"
+        case .waiting: "Waiting for your computer"
+        }
+    }
+
+    private var words: String {
+        switch notices {
+        case .on, .waiting: "Heron tells you when it needs your answer and when a job you gave it here is done."
+        case .off: "This iPhone doesn't let Heron notify you, so you won't hear when it needs your answer, and it can't call you."
+        case .failed: "Notifications could not be set up. Heron tries again each time you open the app."
+        case .unused: "Notifications are switched off on your computer."
+        }
     }
 }
 #endif

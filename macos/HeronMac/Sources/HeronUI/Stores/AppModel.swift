@@ -265,6 +265,9 @@ public final class AppModel {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let notifier: (any NotificationPosting)?
+    @ObservationIgnored private(set) var questions: QuestionNotices?
+    /// Whether Heron's window is in front of the owner. The app says so; without it nothing is told that may be on screen.
+    @ObservationIgnored public var ownerSeesHeron: @MainActor () -> Bool = { true }
     /// The highest `seq` already shown as a notification, so one event never posts twice. Each core
     /// process numbers events from 1, so a `resync` (which a restart causes) starts the count over.
     @ObservationIgnored private var lastNotifiedSeq = 0
@@ -295,7 +298,7 @@ public final class AppModel {
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
-                callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
+                callDesk: (any CallDesk)? = nil, questionGrace: Duration = .seconds(3), urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 voiceWatcher: (any SessionWatching)? = nil, now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -403,6 +406,11 @@ public final class AppModel {
             }
             return settings.exclude
         }
+        questions = QuestionNotices(notifier: notifier, grace: questionGrace) { [weak self] request in
+            guard let self else { return true }
+            return self.ownerSeesHeron() || (self.quick.isShown && self.quick.chat.liveApproval?.id == request.id)
+        }
+        approvals.onParkedEnded = { [weak self] in self?.questions?.parkedEnded($0) }
         quick.onSent = { [weak self] in await self?.chat.loadSessions() }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         chat.onApprovalLeft = { [weak self] request in self?.approvals.add(request) }
@@ -811,8 +819,8 @@ public final class AppModel {
             Task { await refreshOffice() }
             return
         }
-        if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
-            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
+        if case .notification(let title, let body, let kind, _, let suggestion, let quiet, let parked) = event.kind {
+            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion, quiet: quiet, parked: parked)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
             if kind == "connector_month", selection == .plugins { Task { await plugins.refreshVisible() } }
             return
@@ -869,6 +877,12 @@ public final class AppModel {
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _, _): replyFinished(event, text: text)
+        default: break
+        }
+        switch event.kind {
+        case .approval(let request): questions?.asked(request)
+        case .approvalResolved(let id, _): questions?.ended(id)
+        case .approvalParked(let id, let parked): questions?.parked(id, as: parked)
         default: break
         }
         switch event.kind {
@@ -1115,12 +1129,15 @@ public final class AppModel {
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.
-    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?) {
+    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?, quiet: Bool = false, parked: Int? = nil) {
         if seq > 0 {
             guard seq > lastNotifiedSeq else { return }
             lastNotifiedSeq = seq
         }
-        notifier?.post(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)", suggestion: suggestion)
+        // A waiting step keeps one notification, however often its job asks, and loses it when it is answered.
+        let question = parked.map(QuestionNotices.parkedQuestion)
+        let identifier = question.map(QuestionNotices.identifier) ?? "heron.notification.\(notificationGeneration).\(seq)"
+        notifier?.post(OwnerNote(title: title, body: body, identifier: identifier, suggestion: suggestion, question: question, quiet: quiet))
     }
 
     private func addToFeed(_ event: CoreEvent) {
@@ -1160,7 +1177,9 @@ public final class AppModel {
     /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
     @discardableResult
     private func sortLiveApprovals() async -> Int? {
+        let known = questions?.live ?? []
         guard let live = try? await client.liveApprovals() else { return nil }
+        questions?.catchUp(live, known: known)
         var others: [ApprovalRequest] = []
         for request in live where request.id != chat.liveApproval?.id {
             if selection == .chat, request.sessionID == chat.currentSessionID { chat.restore(liveApproval: request) } else { others.append(request) }
@@ -1595,6 +1614,21 @@ public final class AppModel {
     public func review(live request: ApprovalRequest) {
         selection = .inbox
         inbox.selection = .live(request.id)
+    }
+
+    /// The notification of a question was clicked.
+    public func openQuestion(_ id: String) async {
+        // The app is in front now, and both of these show the question themselves.
+        guard !practice.isActive, !showsSetup else { return }
+        if chat.liveApproval?.id == id { return go(.chat) }
+        switch questions?.place(of: id) ?? .gone {
+        case .live(let request): review(live: request)
+        case .parked(let item): review(parked: item)
+        case .gone:
+            // Answered somewhere else: the Inbox shows what is left.
+            go(.inbox)
+            await approvals.load()
+        }
     }
 
     public func openSettings(_ tab: SettingsTab) { settingsTab = tab }

@@ -34,7 +34,7 @@ public struct CoreEvent: Sendable, Equatable {
         /// `suggestion` is the id of the one offer it is about, which can be answered from the notification.
         /// `kind` is `brief`, `meeting`, `urgent`, `suggestion` or `other`, and `priority` is `normal` or `high`: what the core says the
         /// notification is. A core that doesn't say gets `other` and `normal`.
-        case notification(title: String, body: String, kind: String = "other", priority: String = "normal", suggestion: Int? = nil)
+        case notification(title: String, body: String, kind: String = "other", priority: String = "normal", suggestion: Int? = nil, quiet: Bool = false, parked: Int? = nil)
         /// Who is at the desk, as the core decides it (`{type: "presence", faces, owner}`). No score, no time, no frame.
         /// `owner` is false until the Mac can tell whose face it is.
         case presence(faces: Int, owner: Bool)

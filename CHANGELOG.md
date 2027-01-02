@@ -17,10 +17,17 @@
 - On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
 - Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks. Pictures, recordings and documents you send along reach the agent too, and the office shows who is working.
 - With a Claude API key, a reply no longer fails with "Invalid signature in thinking block" after Heron loads a tool it needs in the middle of a conversation. Heron sends the step again and Claude answers.
+- On Mac, a notification tells you when Heron stops to ask something while you look at something else. It says who asks, not what about. Click it to open that question. It goes away when you answer, also on another device. See [When Heron needs you](docs/features/needs-you.md).
+- The menu bar panel also lists the question of the open chat.
+- On iPhone, a tapped question opens that question. Settings says when notifications are off or could not be set up, and Settings › Phone on the Mac names a phone that gets none.
+- In quiet hours, notifications on the Mac arrive without a sound, except urgent ones. On iPhone, a step that was put aside for you is silent then too.
+- A job that keeps failing tells you the first time and then once a day, not at every run.
+- A step from a chat that waits in the Inbox names the chat, not a job called “user”.
+- **Launch Heron at login** is now called **Keep schedules running after I quit**, which is what it does. Its text no longer contradicts the one above it.
 - Opened from Finder or started at login, Heron now finds `node`, `npx`, Homebrew and similar tools, so Codex, Gemini CLI, MCP servers and shell commands that need them run.
 - Gmail and Google Calendar under Apps and services no longer say "Connected" when you never signed in. Heron points you to Settings › Connections › Google instead. Other apps that sign in through the browser now always ask you to sign in.
 - A schedule or reminder that has to wait (for example on a subscription login) now sends you a notification, once, and says where to allow it. A one-time reminder stays in the list so you can press "Run now". When you ask for a reminder in chat, Heron says right away if it will have to wait.
-- A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked.
+- A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked. Click the Mac's notification to open that step.
 - After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
 - Removed advice to change a setting that does not exist when a reply is cut off, and corrected directions that named screens Heron does not have.
 - When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.

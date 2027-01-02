@@ -193,6 +193,41 @@ final class PushTests: XCTestCase {
         XCTAssertEqual(kept.told.last, .some(nil))
     }
 
+    func testAPhoneThatMayNotNotifySaysSoAndTheComputerIsTold() async throws {
+        let kept = Kept()
+        let model = paired(kept) { _, token in
+            if token == "bad" { throw LinkError.unreachable }
+            return "route-\(token)"
+        }
+        defer { model.pause() }
+        XCTAssertEqual(model.notices, .waiting)
+        model.mayNotify = true
+        model.pushToken = "ab12"
+        model.resume()
+        for _ in 0..<500 where model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.notices, .on)
+        // Switched off in the iPhone's Settings, and on again.
+        model.mayNotify = false
+        for _ in 0..<500 where kept.told.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(kept.told.last, .some(nil))
+        XCTAssertEqual(model.notices, .off)
+        model.mayNotify = true
+        for _ in 0..<500 where model.address == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(kept.told.last, PushAddress(address: "route-ab12", key: Data(repeating: 1, count: 32)))
+        XCTAssertEqual(model.notices, .on)
+        // The relay refuses, or Apple does.
+        model.pushToken = "bad"
+        for _ in 0..<500 where model.notices != .failed { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.notices, .failed)
+    }
+
+    func testATappedQuestionNamesItself() throws {
+        var note = PushNote(kind: .needs, title: "", body: "", level: "active", computer: "one")
+        XCTAssertNil(try XCTUnwrap(PushTarget(["heron-note": note.payload])).need)
+        note.need = "parked-7"
+        XCTAssertEqual(try XCTUnwrap(PushTarget(["heron-note": note.payload])).need, "parked-7")
+    }
+
     func testPairingTheSameComputerAgainEndsTheOldPairingsNotifications() async throws {
         let old = Kept(), new = Kept()
         let suite = "heron-notifications-\(UUID().uuidString)"

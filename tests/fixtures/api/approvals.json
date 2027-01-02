@@ -5,6 +5,7 @@
     "always_text": "Heron stops asking before changing files in the working folder this way, also after it has read web pages, mail or other outside content. A harmful web page or message could misuse this.",
     "args": "{\"path\":\"later.txt\",\"content\":\"later\"}",
     "card": "d6575ad76f597d7416573333e3f91ce3",
+    "chat": "Save a plan as plan.md",
     "detail": "later.txt",
     "id": 1,
     "origin": "user",
