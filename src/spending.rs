@@ -324,6 +324,11 @@ pub fn too_much(store: &Store, plan: &[(String, f64)]) -> Result<Option<String>>
     Ok(None)
 }
 
+/// What is left, in dollars, of the tightest limit that holds for this bot. None without a limit.
+pub(crate) fn left(store: &Store) -> Result<Option<f64>> {
+    Ok(gauges(store, &bot(), today())?.iter().map(|g| (g.limit - g.spent).max(0.0)).reduce(f64::min))
+}
+
 /// Work nobody asked for does not start when Heron's limit is spent.
 pub fn allows_background(store: &Store) -> bool {
     stop_on(store, HERON, None, today()).is_ok()

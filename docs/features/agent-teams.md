@@ -116,7 +116,12 @@ iPhone and in the browser:
 - "@Mango and @Lux: check the two reports."
 - "@Mango water the beds" stays in this chat too, and your main agent hands it on.
 
-Your main agent gives each one its part, one after another, and tells you what each answered.
+Your main agent gives each one its part and tells you what each answered. Parts that only need
+reading, searching or research on the web are done at the same time, up to four at once, and your
+main agent gets all the reports together to check and combine. It does the same with helpers of its
+own, without a name, when a big question splits into parts. Work that may change something still
+goes one after another.
+
 An agent works as itself, on its own account and model, and its use counts against its own
 spending limit. It sees the part it was given and what you shared with that message (pictures,
 recordings, documents), not the whole chat. It keeps no memory of the job for a chat of its own
@@ -127,6 +132,13 @@ later, unless it saved a note: the answer stays in the chat you asked in.
 - A permission card names the agent that asks. "For this conversation" then holds for that agent's part
   only. "Always allow" is your own rule and holds for every agent, unless that agent must always ask.
   A request you answer later, when the work is over, offers only this once in such a chat.
+- An agent that only looks something up can't change a file, run a command, use the browser or a
+  connected app, or hand work on, in any permission mode. What it thinks should be changed is in its
+  report.
+- Agents at work at the same time ask you one after another, each in its own name. What one of them
+  reads on the web counts as outside content for all of them.
+- Near a [spending limit](spending-limits.md) they wait for each other, so together they go over it
+  by no more than one agent would. Stopping the reply stops all of them.
 - A job for a place or a call to join is the agent's own. An agent that was handed work can't split it
   into pieces, because those would run as your main agent.
 - An agent never changes Heron's settings, also when your main agent hands it the work.

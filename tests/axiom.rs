@@ -89,6 +89,7 @@ async fn run(dir: &Path, axiom: AxiomConfig, turns: &[(&str, Vec<Step>)]) -> Run
         handed_to: vec![],
         handed: None,
         settings: None,
+        beside: None,
     };
     let mut session = Session::create(&agent.store, "").unwrap();
     for (said, _) in turns {
