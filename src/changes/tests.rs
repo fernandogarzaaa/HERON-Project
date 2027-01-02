@@ -19,7 +19,7 @@ fn bench() -> Bench {
     cfg.ensure_home().unwrap();
     let store = Store::in_memory().unwrap();
     let session = store.create_session("Tidy the budget", "user").unwrap();
-    let ctx = ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: session, cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+    let ctx = ToolCtx { workspace: dunce::canonicalize(ws).unwrap(), memory: Memory::new(store.clone(), None), store, session_id: session, cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
     Bench { _dir: dir, ctx }
 }
 

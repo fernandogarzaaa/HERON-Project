@@ -8,6 +8,7 @@ use heron::agent::{Agent, Event, EventSink, Session};
 use heron::app::App;
 use heron::channel_pair::{self, Surface};
 use heron::config::Config;
+use heron::handover;
 use heron::permissions::{Approval, ApprovalRequest, Approver, DenyAll, Mode};
 use heron::util::fmt_ts;
 use std::io::{IsTerminal, Read, Write};
@@ -492,12 +493,18 @@ fn style() -> Style {
 }
 
 /// Asks on the terminal before risky actions.
-struct TerminalApprover;
+struct TerminalApprover {
+    /// The agent that asks, when it was handed the work.
+    who: Option<String>,
+}
 
 #[async_trait]
 impl Approver for TerminalApprover {
     fn live(&self) -> bool {
         std::io::stdin().is_terminal()
+    }
+    fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+        Some(Arc::new(TerminalApprover { who: Some(name.into()) }))
     }
     fn approval_surface(&self) -> Option<&'static str> {
         Some("desktop")
@@ -515,8 +522,9 @@ impl Approver for TerminalApprover {
         }
         let st = style();
         let req = req.clone();
+        let who = self.who.clone().unwrap_or_else(|| "Heron".into());
         tokio::task::spawn_blocking(move || {
-            let head = if req.risk.high() { st.red("Heron wants to do something risky") } else { st.yellow("Heron wants permission") };
+            let head = if req.risk.high() { st.red(&format!("{who} wants to do something risky")) } else { st.yellow(&format!("{who} wants permission")) };
             eprintln!("\n{head} — {} [{}]", st.bold(&req.tool), req.risk.label());
             if req.tainted {
                 eprintln!("  {}", st.yellow("Content from outside (a web page, email or connected app) is in this conversation and may have influenced this request."));
@@ -945,7 +953,7 @@ fn model_notice(cfg: &Config) -> Option<String> {
 async fn repl(app: Arc<App>, mut session: Session) -> Result<()> {
     let st = style();
     let cfg = app.cfg();
-    let agent = app.agent(Arc::new(TerminalApprover));
+    let agent = app.agent(Arc::new(TerminalApprover { who: None }));
     println!("{} — {} · mode: {} · {}", st.bold(&cfg.agent.name), cfg.llm.model, if app.policy.unrestricted() { "unrestricted, nothing asks and commands run without the sandbox" } else { app.policy.mode().name() }, app.workspace.display());
     for s in &app.mcp_status {
         println!("{}", st.dim(&format!("  mcp {s}")));
@@ -1446,8 +1454,13 @@ fn is_broken_pipe_print(said: &str) -> bool {
         || rest.starts_with("The pipe is being closed")
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Changing the environment is only safe while there is one thread, so this comes before the runtime.
+    heron::cli_llm::add_tool_dirs_to_path();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("could not start the runtime").block_on(run());
+}
+
+async fn run() {
     // `heron audit | head` closes our output early. That is the reader being done, not a crash: leave
     // quietly instead of printing a panic and a backtrace. Only a broken pipe is the reader being
     // done: any other output failure (a full disk, a bad device) must still report the error, so
@@ -1938,6 +1951,19 @@ async fn real_main() -> Result<()> {
     if let Some(done) = run_standalone(&cfg, &command).await {
         return done;
     }
+    // Before anything opens the data: while a server is open, the login item does not use it.
+    let window = matches!(command, Cmd::Serve { .. }).then(|| cfg.ensure_home().map(|()| handover::open_window(&cfg.home, handover::HANDOVER_WAIT))).transpose()?;
+    #[cfg(unix)]
+    let mut helper = None;
+    #[cfg(unix)]
+    let cfg = if matches!(command, Cmd::Daemon) && handover::is_login_item() {
+        cfg.ensure_home()?;
+        helper = Some(handover::Helper::begin(&cfg.home).await.context("the login item could not see whether Heron is open")?);
+        // It may have waited for days.
+        load()?
+    } else {
+        cfg
+    };
     let mut cfg = finish_restore(cfg, load)?;
 
     let _starting = matches!(command, Cmd::Serve { .. }).then(|| heron::evolution::health::note_start_on_boot(&cfg));
@@ -2005,7 +2031,7 @@ async fn real_main() -> Result<()> {
                     eprintln!("{uncommitted} file(s) not committed in the project are not in the copy.");
                 }
             }
-            let agent = app.agent(Arc::new(TerminalApprover));
+            let agent = app.agent(Arc::new(TerminalApprover { who: None }));
             turn(&app, &agent, &mut session, &text).await.map(|_| ())
         }
         Cmd::Computer { action } => computers(&app, action.unwrap_or(ComputerCmd::List)).await,
@@ -2025,7 +2051,9 @@ async fn real_main() -> Result<()> {
                 // The Mac app's core: loopback whatever the config says, a free port, the app
                 // attached to show notifications, and one line on stdout for the app to read
                 // through the pipe. Nothing is written to disk.
-                let started = heron::server::start_native_endpoint(app.clone()).await?;
+                let mut started = heron::server::start_native_endpoint(app.clone()).await?;
+                // Heron's own login item is finishing a job. This core takes over right after it.
+                started.background_owner |= window.as_ref().is_some_and(|w| w.helper_finishing);
                 let mut out = std::io::stdout().lock();
                 writeln!(out, "{}", heron::server::endpoint_line(&started))?;
                 out.flush()?;
@@ -2056,8 +2084,23 @@ async fn real_main() -> Result<()> {
             if heron::telegram::spawn_if_configured(&app) {
                 println!("Phone connection (Telegram) is on.");
             }
+            let leave = async {
+                #[cfg(unix)]
+                if let Some(helper) = helper.as_mut() {
+                    helper.window_opened().await;
+                    return app.turns.leave().await;
+                }
+                std::future::pending::<()>().await
+            };
             tokio::select! {
                 _ = app.clone().scheduler_loop() => Ok(()),
+                _ = leave => {
+                    println!("Heron is open, so the login item steps back until it is closed.");
+                    heron::tools::dev_server::kill_all();
+                    heron::browser::shutdown().await;
+                    // Every lock goes at once, and a look through the owner's files cannot hold this up.
+                    std::process::exit(0)
+                }
                 _ = tokio::signal::ctrl_c() => Ok(()),
             }
         }

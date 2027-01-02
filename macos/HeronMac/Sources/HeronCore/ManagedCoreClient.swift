@@ -298,6 +298,12 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func connectSource(_ source: SourceConnection) async throws { try await current().connectSource(source) }
     public func disconnectSource(id: String) async throws { try await current().disconnectSource(id: id) }
     public func oauthProviders() async throws -> [OAuthProviderStatus] { try await current().oauthProviders() }
+    public func saveSignInApp(_ provider: OAuthProviderID, clientID: String, clientSecret: String) async throws {
+        try await current().saveSignInApp(provider, clientID: clientID, clientSecret: clientSecret)
+    }
+
+    public func removeSignInApp(_ provider: OAuthProviderID) async throws { try await current().removeSignInApp(provider) }
+
     public func startOAuth(provider: OAuthProviderID, accountID: String?) async throws -> SignInStart {
         try await current().startOAuth(provider: provider, accountID: accountID)
     }

@@ -330,9 +330,14 @@ public final class PhoneModel {
         let list = [paired] + computers.filter { $0.fingerprint != made.fingerprint }
         try save(list)
         for old in computers where old.fingerprint == made.fingerprint && old.id != made.id {
+            // Only the old pairing's own link can end its notifications. Nothing waits for it, so pairing goes on when nobody answers.
+            let before = connect(old)
+            Task { try? await before.notify(at: nil) }
+            pushKeys.forget(old.id)
             signer.forget(old.id)
             outbox.pageEdits(for: old.id).map(pages.letGo)
             outbox.move(from: old.id, to: made.id)
+            reach.move(from: old.id, to: made.id)
         }
         computers = list
         choose(made.id)
@@ -432,6 +437,8 @@ public final class PhoneModel {
     func resume(foreground: Bool) {
         try? read()
         reach.places.reread()
+        // An empty list may be one that could not be made out, so it takes nothing away.
+        if hasRead, !computers.isEmpty { reach.places.keep(only: Set(computers.map(\.id) + [Self.demoID])) }
         guard let link else { return }
         if foreground { focus?.publish(waiting: focusWaiting) }
         if listening != nil {

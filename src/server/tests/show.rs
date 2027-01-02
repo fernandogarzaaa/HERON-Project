@@ -142,7 +142,7 @@ async fn a_repeat_still_asks_after_it_moves_to_another_agent() {
     h.json("POST", "/agents", json!({"name": "Mango"})).await;
     let first = Session::create(&h.app.store, "").unwrap().id;
     crate::show::ask_first(&h.app.store, &first).unwrap();
-    let mut chat = h.chat(json!({"session_id": first, "message": "@Mango carry on"})).await;
+    let mut chat = h.chat(json!({"session_id": first, "message": "carry on", "agent": "mango"})).await;
     let ask = chat.until("approval").await.pop().unwrap();
     assert_eq!(ask["tool"], "shell");
     let now = live(&h).await["session_id"].as_str().unwrap().to_string();

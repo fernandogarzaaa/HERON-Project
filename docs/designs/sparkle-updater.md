@@ -14,7 +14,7 @@ doesn't have to download and drag in a DMG every time. It has to work with today
 | Piece | Where | What it does |
 |---|---|---|
 | Sparkle 2.10.1 | `macos/HeronMac/Package.swift` | SwiftPM binary framework, pinned with `exact:`. Only the `Heron` app target links it; HeronCore, HeronUI and the tests don't. |
-| Updater | `macos/HeronMac/Sources/Heron/AppUpdates.swift`, `HeronApp.swift` | `SPUStandardUpdaterController(startingUpdater: true)`, started only when Info.plist has `SUFeedURL` and a real `SUPublicEDKey`. "Check for Updates…" sits in the Heron menu under "About Heron", added through SwiftUI `Commands` (`CommandGroup(after: .appInfo)`). It is greyed out while a check is running. Settings is untouched. |
+| Updater | `macos/HeronMac/Sources/Heron/AppUpdates.swift`, `HeronApp.swift` | `SPUStandardUpdaterController(startingUpdater: true)`, started only when Info.plist has `SUFeedURL` and a real `SUPublicEDKey`. "Check for Updates…" sits in the Heron menu under "About Heron", added through SwiftUI `Commands` (`CommandGroup(after: .appInfo)`). It is greyed out while a check is running. Settings › General › Updates has the same button, the version and the switch for the daily check (`UpdatesStore` in HeronUI, which reaches Sparkle only through the `UpdateSystem` protocol). |
 | Info.plist | `packaging/macos/Info.plist` | `SUFeedURL`, `SUPublicEDKey` (placeholder `__SPARKLE_PUBLIC_ED_KEY__`), `SUEnableAutomaticChecks` = true, `SUScheduledCheckInterval` = 86400 (daily). |
 | Public key | `packaging/macos/sparkle-public-ed-key.txt` | Holds the one line `build-app.sh` reads. `SPARKLE_PUBLIC_ED_KEY` in the environment (the release workflow passes the repo variable of that name) wins over the file. Empty for now. |
 | Bundle | `packaging/macos/build-app.sh` | Copies `Sparkle.framework` into `Contents/Frameworks` with `ditto` (keeps the symlinks), checks that the app links `@rpath/Sparkle.framework` and adds the `@executable_path/../Frameworks` rpath if SwiftPM didn't, fills in or removes the Sparkle keys, signs Sparkle's nested code, runs `codesign --verify --deep --strict`, and writes `dist/Heron-macos-universal.zip` (the update archive) next to the DMG. |
@@ -27,7 +27,7 @@ doesn't have to download and drag in a DMG every time. It has to work with today
 
 A build without a public key works. A release without either key stops before anything is published:
 
-* **No public key** (today, CI, a local build): the app is built without `SUFeedURL`/`SUPublicEDKey`. No updater starts and no menu item appears. An ad-hoc app without a key could never accept an update anyway (see "Trust" below), so a menu item would only ever show an error.
+* **No public key** (today, CI, a local build): the app is built without `SUFeedURL`/`SUPublicEDKey`. No updater starts, no menu item appears, and Settings › General says that updates aren't set up. An ad-hoc app without a key could never accept an update anyway (see "Trust" below), so a menu item would only ever show an error.
 * **Public key but no `SPARKLE_ED_PRIVATE_KEY` secret**: the macOS job fails, because installed copies would never be offered that release.
 * **Secret, but no public key in the app**: the macOS job fails.
 * **Secret and public key that don't match**: `sparkle-verify.sh` fails the publish job *before* the release is created. Better a failed release than a feed of updates every installed copy rejects.
