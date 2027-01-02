@@ -5,7 +5,8 @@
 //   ax press PID LABEL [ROLE]    presses the first enabled element with that label (exact, then a part of it)
 //   ax focus PID LABEL [ROLE]    puts the keyboard there (a click when the element takes no focus)
 //   ax write PID LABEL TEXT [ROLE]   puts TEXT in that box, in place of what is there, and looks whether it arrived
-//   ax row PID LABEL             chooses the list row that has that label in it
+//   ax hit PID LABEL [ROLE]      presses it in the moment it is found, and clicks there too when that is refused: a long
+//                                list forgets its rows while the rest of the screen is read
 //   ax close PID TITLE           closes the window with that title
 //   ax show PID LABEL [ROLE]     scrolls it into view
 //   ax menu PID TITLE TITLE...   chooses from the menu bar
@@ -69,8 +70,10 @@ func find(_ pid: pid_t, _ label: String, _ role: String?) -> AXUIElement? {
     return (order.first { $0.labels.contains(label) } ?? order.first { $0.labels.contains { $0.contains(label) } })?.element
 }
 
-func click(_ e: AXUIElement) {
-    let r = frame(e), at = CGPoint(x: r.midX, y: r.midY)
+func click(_ e: AXUIElement) { click(at: frame(e)) }
+func click(at r: CGRect) {
+    guard !r.isEmpty else { return }
+    let at = CGPoint(x: r.midX, y: r.midY)
     for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)
         if kind != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }  // a list ignores a press without a count
@@ -128,28 +131,24 @@ case "write":
         print("the box took the text only as a whole: \(arrived())")
     }
     done(arrived())
-case "row":
-    guard var e = find(pid, label, "AXButton") ?? find(pid, label, nil) else { done(false) }
-    AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
-    while string(e, "AXRole") != "AXRow" {
-        guard let parent = value(e, "AXParent"), string(e, "AXRole") != "AXWindow" else { done(false) }
-        e = parent as! AXUIElement
-    }
-    AXUIElementSetAttributeValue(e, "AXSelected" as CFString, kCFBooleanTrue)
-    usleep(300_000)
-    if (value(e, "AXSelected") as? Bool) != true { click(e) }
 case "close":
     guard let window = (value(AXUIElementCreateApplication(pid), "AXWindows") as? [AXUIElement] ?? []).first(where: { string($0, "AXTitle") == label }),
           let button = value(window, "AXCloseButton") else { done(false) }
     done(AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success)
-case "why":
-    // For the one who mends the try-out: what stands there, and what the screen has at that very point.
-    guard let e = find(pid, label, role) else { done(false) }
-    var names: CFArray?, over: AXUIElement?
-    AXUIElementCopyActionNames(e, &names)
-    let r = frame(e)
-    AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(r.midX), Float(r.midY), &over)
-    print("\(string(e, "AXRole")) at \(r), actions \(names as? [String] ?? []), in front there: \(over.map { string($0, "AXRole") + " " + string($0, "AXTitle") + " " + string($0, "AXDescription") } ?? "nothing"), held keys \(CGEventSource.flagsState(.combinedSessionState).rawValue), pointer \(CGEvent(source: nil)?.location ?? .zero)")
+case "hit":
+    // Exact labels only. The walk stops at the first one.
+    func look(_ e: AXUIElement, _ depth: Int) -> Bool {
+        guard depth < 60 else { return false }
+        if role == nil || string(e, "AXRole") == role, ["AXTitle", "AXDescription"].contains(where: { string(e, $0) == label }) {
+            let r = frame(e), answer = AXUIElementPerformAction(e, kAXPressAction as CFString)
+            print("at \(r), press answers \(answer.rawValue)")
+            if answer != .success && answer != .cannotComplete { click(at: r) }
+            return true
+        }
+        return children(e).contains { look($0, depth + 1) }
+    }
+    let app = AXUIElementCreateApplication(pid)
+    done((value(app, "AXWindows") as? [AXUIElement] ?? []).contains { look($0, 0) })
 case "show":
     guard let e = find(pid, label, role) else { done(false) }
     AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
