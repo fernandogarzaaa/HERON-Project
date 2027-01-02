@@ -267,7 +267,7 @@ final class ThemeTokenTests: XCTestCase {
             ("button", { width(Button(words: "Prepare the handoff now") {}) }),
             ("menu", { width(Menu(words: "Prepare the handoff now") { Button("One") {} }) }),
             ("pop-up", { width(HPicker("", selection: .constant(1)) { Text("Prepare the handoff now").tag(1) }.labelsHidden()) }),
-            ("segments", { width(HSegments("Filter", selection: .constant(1), [1, 2]) { $0 == 1 ? "Waiting for you" : "Everything else" }) }),
+            ("segments", { width(HeronUI.HSegments("Filter", selection: .constant(1), [1, 2]) { $0 == 1 ? "Waiting for you" : "Everything else" }) }),
         ]
         for (name, control) in controls {
             preferences.textSize = .m
