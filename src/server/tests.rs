@@ -2395,6 +2395,16 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!((heron["agent_id"].as_str(), heron["agent_name"].as_str()), (Some("heron"), Some("Heron")));
     }
 
+    /// An app selects this agent when it opens the conversation, so a reply stays in it.
+    #[tokio::test]
+    async fn a_conversation_says_which_agent_it_belongs_to() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = crate::agent::Session::create(&h.app.store, "").unwrap().id;
+        assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["agent"], "heron");
+        h.app.store.kv_set(&format!("session_agent:{sid}"), "mango").unwrap();
+        assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["agent"], "mango");
+    }
+
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
         Arc::new(ScriptedLlm::new(answers))
     }

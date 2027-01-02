@@ -282,7 +282,7 @@ private struct GeneralTab: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Schedules, and teams after a restart, wait for you when they use a subscription login.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2)
-                Button("Permissions…") { model.openSettings(.permissions) }.buttonStyle(HButtonStyle(.link))
+                Button("Model…") { model.openSettings(.model) }.buttonStyle(HButtonStyle(.link))
             }
         }
     }

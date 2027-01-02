@@ -56,19 +56,13 @@ commands from the [Tier 1 table](cli-providers.md#tier-1-clis) instead.
 
 ## 2. Install Heron
 
-No v1 release has been published yet, so build the app from source for now.
-You need Rust and Xcode 15.3 or later.
+1. Open the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases)
+   and download `Heron-macos-universal.dmg` from the newest release.
+2. Open it and drag **Heron** onto **Applications**.
+3. Open Heron from Applications. It is signed and notarized, so it opens with a
+   normal double-click.
 
-1. From the repository root, run `./packaging/macos/build-app.sh --unsigned`.
-2. Drag `dist/Heron.app` onto **Applications**.
-3. Open Heron from Applications. This build has an ad-hoc signature, not a
-   notarized one, so the first time macOS may ask you to allow it under
-   System Settings › Privacy & Security.
-
-When the preview is released, you'll download `Heron-macos-universal.dmg`
-from the [releases page](https://github.com/fernandogarzaaa/HERON-Project/releases)
-instead. That build will be signed and notarized and open with a normal
-double-click.
+To build it from source instead, see [Install](../README.md#install) in the README.
 
 ## 3. Follow Heron to your first job
 
