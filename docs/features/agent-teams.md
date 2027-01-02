@@ -1,7 +1,35 @@
 # Agents, model accounts and teams
 
-The Agents screen (web and Mac) holds three things: the model accounts Heron can
-use, your named agents, and team chats where several bots work on one task.
+The Agents page (browser and Mac) has your agents, a box to give them work, and the
+AI accounts they run on.
+
+## The page
+
+**What do you want done?** Write it down and Heron picks who does it: your main agent, one
+agent whose job fits, or a team. It says who does what before you start, and "Change" lets
+you pick others. The choice comes from fixed rules about each agent's job, name and
+instructions, so no model is asked and nothing starts by itself. In the menu you can also
+choose the team yourself, ask several AIs the same question, or name one agent.
+
+**Your agents.** Each card shows who it is and what it is doing now: ready, working, stopped
+on a problem, or waiting for your yes. Click a card for its profile. There you choose its AI
+provider and its model, which are saved at once. Below that are its name and character, how
+it works, what it may do, its look and voice, who leads its work and what checks it, and its
+latest conversations.
+
+- Your main agent has a profile too. It can answer with any account you connected, except one
+  with a separate sign-in. A key that was only in Settings is kept as an account first, so you
+  can go back (`POST /api/accounts/main`).
+- "Tell Heron what to change" takes your words, such as "be stricter about tests", and shows
+  the old and the new text. Nothing changes until you press "Use it". A change made this way can
+  make an agent ask more often, never less.
+- When you add an agent, describe who you need and Heron fills in the form, or start from one of
+  the 13 templates. It is added when you press the button.
+
+**Recent group work** lists team chats and second opinions together.
+
+**AI accounts** are behind "Manage": the ones you connected, the apps with a subscription found on
+this computer, and a field for an API key.
 
 ## Model accounts
 
@@ -105,10 +133,13 @@ A conversation belongs to the agent it is with. On Mac, opening it picks that ag
 above the message box, so your reply stays there. Pick another one to start a new
 conversation with it, or begin a new conversation with `@Name`.
 
-An agent you make again under an old name starts fresh. It doesn't get the
-conversations or jobs of the one you removed.
+Archiving an agent takes it off the list. "Archived agents" brings it back with its rules,
+limits, look and character, and its conversations are its own again. If its account or its
+cloned voice is gone by then, it uses the usual one. "Delete for good" can't be undone. An
+agent you make again under an old name starts fresh. It doesn't get the conversations or
+jobs of the one you archived.
 
-The conversations of an agent you removed stay, and you can still ask about them.
+The conversations of an agent you archived or deleted stay, and you can still ask about them.
 Heron answers there, but it can't change or run anything. Start a new
 conversation when you want something done.
 
@@ -185,7 +216,8 @@ doesn’t stop the conversation you open.
 Pick two to four bots (agents, accounts, or the model in Settings), say what they
 should do, and start. Heron opens a chat that all of them write in.
 
-**Roles.** There are four: lead, builder, reviewer and researcher. Heron gives
+**Roles.** There are four: lead, builder, reviewer and researcher. An agent whose job
+fits a role is preferred for it. Beyond that, Heron gives
 them out from published benchmark scores (`src/team/benchmarks.json`, each with
 its source and the day it was read) and from its own check, eight short questions
 that code marks, which you start with "Test its skills". The screen shows the

@@ -239,6 +239,7 @@ public final class ManagedCoreClient: CoreClientProtocol, @unchecked Sendable {
         try await current().editAgent(id: id, instructions: instructions, ceiling: ceiling, voice: voice, model: model, account: account, identity: identity)
     }
     public func archiveAgent(id: String) async throws { try await current().archiveAgent(id: id) }
+    public func agentDesk(_ request: AgentDeskRequest) async throws -> Data { try await current().agentDesk(request) }
     public func persona() async throws -> Persona { try await current().persona() }
     public func setPersona(name: String?, text: String?) async throws -> Persona { try await current().setPersona(name: name, text: text) }
     public func riskNotice() async throws -> RiskNotice { try await current().riskNotice() }

@@ -713,6 +713,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         try await send("DELETE", "/agents/\(segment(id))")
     }
 
+    public func agentDesk(_ request: AgentDeskRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
+    }
+
     private func identifier(_ data: Data) throws -> Int {
         guard let id = try object(data)["id"] as? Int else {
             throw DecodingError.keyNotFound(CodingKeyName("id"), .init(codingPath: [], debugDescription: "the core's answer has no id"))

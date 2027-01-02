@@ -12,6 +12,8 @@ public enum TeamRequest: Sendable, Equatable {
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
+    /// Which account and model the main agent answers with. An empty account keeps the provider; an empty model takes the account's own.
+    case chooseMain(account: String, model: String)
     case opinion(OpinionRequest)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
@@ -46,6 +48,8 @@ public enum TeamRequest: Sendable, Equatable {
         case .cancelSignIn(let id): return ("DELETE", account(id, "/login"), nil)
         case .startSkillCheck(let id): return ("POST", account(id, "/skill-check"), nothing)
         case .skillCheck(let id): return ("GET", account(id, "/skill-check"), nil)
+        case let .chooseMain(account, model):
+            return ("POST", "/accounts/main", .object(["account": .string(account), "model": .string(model)]))
         case .opinion(let request): return request.wire
         }
     }
@@ -276,11 +280,27 @@ public struct ModelAccounts: Sendable, Equatable, Decodable {
     public var accounts: [ModelAccount]
     public var presets: [Preset]
     public var clis: [CLI]
+    /// What the main agent answers with. nil from an older core.
+    public var main: MainAI?
 
-    public init(accounts: [ModelAccount] = [], presets: [Preset] = [], clis: [CLI] = []) {
+    public init(accounts: [ModelAccount] = [], presets: [Preset] = [], clis: [CLI] = [], main: MainAI? = nil) {
         self.accounts = accounts
         self.presets = presets
         self.clis = clis
+        self.main = main
+    }
+}
+
+/// The provider and model in Settings, and the account that is, when it is one of them.
+public struct MainAI: Sendable, Equatable, Decodable {
+    public var account: String?
+    public var name: String
+    public var model: String
+
+    public init(account: String? = nil, name: String = "", model: String = "") {
+        self.account = account
+        self.name = name
+        self.model = model
     }
 }
 
@@ -390,6 +410,9 @@ public extension CoreClientProtocol {
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
     func startModelSignIn(account: String, method: String) async throws -> ModelSignIn { try await teams(.signIn(account, method: method), as: ModelSignIn.self) }
     func modelSignIn(account: String) async throws -> ModelSignIn { try await teams(.signInStatus(account), as: ModelSignIn.self) }
+    func chooseMainAI(account: String, model: String) async throws -> MainAI {
+        try await teams(.chooseMain(account: account, model: model), as: MainAI.self)
+    }
     func startSkillCheck(account: String) async throws -> SkillCheck { try await teams(.startSkillCheck(account), as: SkillCheck.self) }
     func skillCheck(account: String) async throws -> SkillCheck { try await teams(.skillCheck(account), as: SkillCheck.self) }
 }

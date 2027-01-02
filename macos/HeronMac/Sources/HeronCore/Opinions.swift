@@ -121,6 +121,8 @@ public struct OpinionSummary: Decodable, Sendable, Equatable, Identifiable {
     public var voices: [String]
     /// Points they still disagree on. Nil without a comparison.
     public var differ: Int?
+    /// When it was asked, in seconds since 1970.
+    public var at: Int?
 
     public var line: String {
         let outcome = switch differ {

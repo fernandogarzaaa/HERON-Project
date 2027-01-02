@@ -175,6 +175,8 @@ public protocol CoreClientProtocol: Sendable {
     /// Ready-made identities to start an agent from.
     func agentStarters() async throws -> [AgentStarter]                      // GET /api/agent-starters
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
+    /// The Agents page's other routes (`AgentDeskRequest` names them).
+    func agentDesk(_ request: AgentDeskRequest) async throws -> Data
 
     // Persona and first run
     func persona() async throws -> Persona                                   // GET /api/persona
@@ -415,6 +417,10 @@ public extension CoreClientProtocol {
     }
 
     func agentStarters() async throws -> [AgentStarter] { [] }
+
+    func agentDesk(_ request: AgentDeskRequest) async throws -> Data {
+        throw CoreError.failed("This client can't do that with agents.")
+    }
 
     func office(_ request: OfficeRequest) async throws -> Data {
         throw CoreError.failed("This client does not have an office.")

@@ -150,7 +150,7 @@ pub struct OpenTurn {
 }
 
 /// Who the owner picks: a named agent, or a model account on its own.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Pick {
     pub agent: Option<String>,
@@ -247,7 +247,13 @@ pub struct Candidate {
     pub account_name: String,
     pub model: String,
     pub strengths: Vec<roles::Strength>,
+    /// The role its owner's own description of it fits, such as the reviewer for a "Careful code reviewer".
+    #[serde(skip)]
+    pub fits: Option<Role>,
 }
+
+/// How much that description counts beside the strength of a model, which is 0 to 1.
+const FITS: f64 = 0.5;
 
 pub fn candidate(cfg: &Config, store: &Store, pick: &Pick) -> Result<Candidate> {
     let agent = match pick.agent.as_deref().filter(|a| !a.is_empty()) {
@@ -269,7 +275,8 @@ pub fn candidate(cfg: &Config, store: &Store, pick: &Pick) -> Result<Candidate> 
     let checked = check::last(store, &account, &model);
     let strengths = roles::SKILLS.map(|s| roles::strength(&model, s, checked.as_ref().and_then(|c| c.scores.get(&s).copied()))).to_vec();
     let account_name = account_name(store, &account);
-    Ok(Candidate { name: agent.as_ref().map_or_else(|| spoken_account(store, &account), |a| a.name.clone()), agent: agent.map(|a| a.id), account, account_name, model, strengths })
+    let fits = agent.as_ref().and_then(crate::agent_setup::role_of);
+    Ok(Candidate { fits, name: agent.as_ref().map_or_else(|| spoken_account(store, &account), |a| a.name.clone()), agent: agent.map(|a| a.id), account, account_name, model, strengths })
 }
 
 /// The bots Heron would pick itself: one for each account that can work now, different providers first.
@@ -286,7 +293,7 @@ pub fn suggest(cfg: &Config, store: &Store) -> Result<Vec<Pick>> {
 
 /// Which of `bots` takes each role, in [`ROLES`] order.
 pub fn assign(bots: &[Candidate]) -> Result<[usize; 4]> {
-    let rows: Vec<[f64; 4]> = bots.iter().map(|b| ROLES.map(|r| b.strengths.iter().find(|s| s.skill == r.skill()).map_or(0.0, |s| s.value))).collect();
+    let rows: Vec<[f64; 4]> = bots.iter().map(|b| ROLES.map(|r| b.strengths.iter().find(|s| s.skill == r.skill()).map_or(0.0, |s| s.value) + if b.fits == Some(r) { FITS } else { 0.0 })).collect();
     roles::assign(&rows).ok_or_else(|| anyhow::anyhow!("A team needs {MIN_MEMBERS} to {MAX_MEMBERS} bots. Add another agent or model account."))
 }
 

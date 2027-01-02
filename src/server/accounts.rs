@@ -44,7 +44,84 @@ pub(super) async fn list_accounts(State(st): super::S) -> super::ApiResult {
                 "separate_login": s.config_dir_env.is_some(), "sign_in": methods, "login_command": s.login_command, "models": crate::accounts::suggested_models(s.id)})
         })
         .collect();
-    Ok(Json(json!({"accounts": accounts, "presets": presets, "clis": clis})))
+    Ok(Json(json!({"accounts": accounts, "presets": presets, "clis": clis, "main": main_ai(&st)?})))
+}
+
+/// What the main agent answers with, and which account that is, when it is one of them.
+fn main_ai(st: &super::ServerState) -> Result<Value> {
+    let cfg = st.app.cfg();
+    let same = |a: &crate::accounts::Account| a.provider == cfg.llm.provider.trim() && !a.separate_login && (a.is_cli() || a.base_url.trim_end_matches('/') == cfg.llm.base_url.trim_end_matches('/'));
+    let account = crate::accounts::list(&st.app.store)?.into_iter().find(same).map(|a| a.id);
+    Ok(json!({"account": account, "name": crate::accounts::maker(&cfg.llm.provider, &cfg.llm.base_url), "model": crate::accounts::settings_model(&cfg)}))
+}
+
+#[derive(Deserialize)]
+struct MainAi {
+    /// An account on this computer. Empty: the provider stays, only the model changes.
+    #[serde(default)]
+    account: String,
+    /// Empty: the account's own model.
+    #[serde(default)]
+    model: String,
+}
+
+/// Let the main agent answer with one of the connected accounts. It changes the provider and model in Settings,
+/// never a sign-in. A key that is only in Settings is kept as an account first, so going back is one choice.
+async fn choose_main(State(st): super::S, headers: HeaderMap, Json(b): Json<MainAi>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let model = b.model.trim();
+    if b.account.is_empty() {
+        let field = if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) { "cli_model" } else { "model" };
+        if field == "model" && model.is_empty() {
+            return Err(super::bad("Choose a model."));
+        }
+        super::settings::save_settings(&st.app, &json!({field: model}))?;
+        return Ok(Json(main_ai(&st)?));
+    }
+    let a = crate::accounts::get(store, &b.account).map_err(failed)?;
+    if let Some(why) = crate::accounts::blocker(&a) {
+        return Err(super::ApiError(StatusCode::CONFLICT, why));
+    }
+    if a.separate_login {
+        return Err(super::ApiError(StatusCode::CONFLICT, format!("{} has a sign-in of its own, which only your other agents can use. Choose another account.", a.name)));
+    }
+    let model = if model.is_empty() { a.model.as_str() } else { model };
+    let body = if a.is_cli() {
+        json!({"provider": a.provider, "cli_model": model})
+    } else {
+        let key = crate::accounts::key_for(&crate::accounts::config_for(&cfg, &a, None)).unwrap_or_default();
+        keep_settings_key(&st)?;
+        json!({"provider": a.provider, "base_url": a.base_url, "model": model, "fast_model": "", "fallback_models": "", "api_key": key})
+    };
+    super::settings::save_settings(&st.app, &body)?;
+    store.audit("accounts", "account.main", &a.id, "user-local", &format!("{} ({})", a.name, a.provider));
+    Ok(Json(main_ai(&st)?))
+}
+
+/// The key in Settings is about to be replaced. When no account has it, it becomes one.
+fn keep_settings_key(st: &super::ServerState) -> std::result::Result<(), super::ApiError> {
+    let (cfg, store) = (st.app.cfg(), &st.app.store);
+    let Some(key) = cfg.stored_api_key().filter(|k| !k.trim().is_empty()) else { return Ok(()) };
+    let has = |a: &crate::accounts::Account| !a.is_cli() && a.has_key && crate::accounts::key_for(&crate::accounts::config_for(&cfg, a, None)).as_deref() == Some(key.trim());
+    let all = crate::accounts::list(store)?;
+    // A key that was entered for another address is not sent to this one.
+    if all.iter().any(has) || !cfg.llm.saved_key_fits() || crate::llm::is_demo(&cfg) {
+        return Ok(());
+    }
+    // With a subscription chosen, the key still belongs to the address it was entered for.
+    let provider = if crate::cli_llm::is_cli_provider(cfg.llm.provider.trim()) {
+        crate::accounts::PRESETS.iter().find(|p| p.base_url == cfg.llm.base_url).map_or("http", |p| p.provider).to_string()
+    } else {
+        cfg.llm.provider.clone()
+    };
+    let made = crate::accounts::maker(&provider, &cfg.llm.base_url);
+    let free = |n: &String| !all.iter().any(|a| a.name.eq_ignore_ascii_case(n));
+    let name = std::iter::once(made.clone()).chain((2..).map(|n| format!("{made} {n}"))).find(free).unwrap_or(made.clone());
+    let draft = Draft { name, provider, model: cfg.llm.model.clone(), base_url: cfg.llm.base_url.clone(), key: Some(key), ..Default::default() };
+    let kept = crate::accounts::create(&cfg, store, &draft).map_err(failed)?;
+    store.audit("accounts", "account.add", &kept.id, "user-local", &format!("{} ({})", kept.name, kept.provider));
+    Ok(())
 }
 
 async fn add(State(st): super::S, headers: HeaderMap, Json(d): Json<Draft>) -> super::ApiResult {
@@ -176,6 +253,7 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/accounts", get(list_accounts).post(add))
         .route("/accounts/key", post(add_key))
         .route("/accounts/models", post(menu))
+        .route("/accounts/main", post(choose_main))
         .route("/accounts/{id}", post(edit).delete(drop_account))
         .route("/accounts/{id}/check", post(check))
         .route("/accounts/{id}/login", post(start_login).get(login_status).delete(cancel_login))
