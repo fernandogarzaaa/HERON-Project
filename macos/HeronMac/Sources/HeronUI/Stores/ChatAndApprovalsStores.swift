@@ -1430,7 +1430,7 @@ public final class ChatStore {
             refreshTeam()
         case .allowed(let text, _):
             mutateAssistant { if !$0.notes.contains(text) { $0.notes.append(text) } }
-        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .focusChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
             break
         }
     }

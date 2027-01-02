@@ -86,7 +86,7 @@ public struct AvatarStateMachine: Equatable, Sendable {
             errorSince = now
         case .runEnd:
             endRun(run, session: event.sessionID)
-        case .toolEnd, .usage, .model, .notice, .allowed, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting, .waiting, .messageTaken:
+        case .toolEnd, .usage, .model, .notice, .allowed, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .officeChanged, .focusChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting, .waiting, .messageTaken:
             break
         }
     }

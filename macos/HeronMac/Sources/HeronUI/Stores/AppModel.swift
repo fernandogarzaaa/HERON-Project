@@ -371,6 +371,7 @@ public final class AppModel {
         firstRun = FirstRunStore(client: client)
         firstJob = FirstJobStore(client: client, chat: chat)
         focus = FocusSessionStore(defaults: preferences.defaults)
+        focus.join(lake)
         persona.onNameChange = { [weak self] name in
             self?.agents.updateMainName(name)
             self?.applyMainName(name)
@@ -801,6 +802,7 @@ public final class AppModel {
         }
         activity.observe(event)
         office.handle(event)
+        lake.handle(event)
         if case .unrestrictedChanged = event.kind {
             Task { _ = await readState(checkingMode: true) }
             return
@@ -1269,6 +1271,8 @@ public final class AppModel {
             go(.schedules)
         case .morningBriefing:
             Task { await speakMorningBriefing() }
+        case .lamp:
+            break
         }
     }
 

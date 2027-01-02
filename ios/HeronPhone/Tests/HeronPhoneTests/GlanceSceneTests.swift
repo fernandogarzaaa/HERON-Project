@@ -11,9 +11,9 @@ final class GlanceSceneTests: XCTestCase {
     func testHeronIsAlsoKeptStandingByTheLakeAtEveryHour() {
         var glance = Glance(computer: "one", at: .now, waiting: 0, working: 1)
         XCTAssertTrue(glance.pictures.isEmpty)
-        let names = ["waving", "fishing", "sleeping"].map { GlanceStore.name(for: $0) }
-        glance.heron = .init(waving: names[0], fishing: names[1], sleeping: names[2])
-        XCTAssertEqual(glance.pictures.count, 3 + 3 * 4)
+        let names = ["waving", "fishing", "sleeping", "resting"].map { GlanceStore.name(for: $0) }
+        glance.heron = .init(waving: names[0], fishing: names[1], sleeping: names[2], resting: names[3])
+        XCTAssertEqual(glance.pictures.count, 4 + 4 * 4)
         let night = Glance.scenic(names[1], .night)
         XCTAssertNotEqual(night, Glance.scenic(names[1], .day))
         XCTAssertTrue(glance.pictures.contains(night))
@@ -37,7 +37,7 @@ final class GlanceSceneTests: XCTestCase {
         for sky in LakeSky.allCases {
             let colors = try XCTUnwrap(PlaceBook.shared.scenes[HeronPlace.lake]?.colors[sky.rawValue])
             let place = AvatarScenery(scene: HeronPlace.lake, hour: sky.rawValue, colors: colors)
-            for (mood, name) in [(AvatarMood.fishing, "fishing"), (.waiting, "waving"), (.sleeping, "sleeping")] {
+            for (mood, name) in [(AvatarMood.fishing, "fishing"), (.waiting, "waving"), (.sleeping, "sleeping"), (.idle, "resting")] {
                 let cut = await AvatarPicture.load(look: AgentLook(), mood: mood, framing: .full, pixels: 360)
                 let standing = await PlacePicture.standing(look: AgentLook(), mood: mood, in: place, pixels: 512)
                 let scene = try XCTUnwrap(standing), figure = try XCTUnwrap(cut)

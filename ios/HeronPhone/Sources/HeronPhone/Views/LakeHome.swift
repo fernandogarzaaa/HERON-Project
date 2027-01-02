@@ -2,6 +2,8 @@ import HeronPlaces
 
 enum PhoneOffice: Equatable {
     case conversation, ask(String), jobs, briefing(String), note(String)
+    /// The room has answered the tap itself.
+    case nothing
 
     @MainActor
     static func run(_ action: OfficePropAction, model: PhoneModel, focus: PhoneFocus) async -> Self {
@@ -27,6 +29,8 @@ enum PhoneOffice: Equatable {
             }
             focus.publish(briefing: "Morning briefing", waiting: model.focusWaiting)
             return .briefing(words)
+        case .lamp:
+            return .nothing
         case .focusTimer, .takeBreak:
             if action == .takeBreak {
                 focus.takeBreak()
@@ -321,9 +325,16 @@ struct LakeHome: View {
         }
     }
 
+    /// The lake has the day's rain or snow, as on the computer, unless something else was chosen for its air.
+    private var dayPlace: HeronPlace {
+        var place = place
+        if place.scene == "lake", place.air == "none", let weather = model.lakeWeather, ["rain", "snow"].contains(weather) { place.air = weather }
+        return place
+    }
+
     private var lakeStage: some View {
         MeasuredStage(scene: shownVisit.usesReality ? nil : idleStage) { meter in
-            LakeStage(world: world, sky: hour, place: place, still: still, visit: shownVisit, meter: meter, tapped: tapped)
+            LakeStage(world: world, sky: hour, place: dayPlace, still: still, visit: shownVisit, meter: meter, tapped: tapped)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; aim() }
         }
     }
@@ -637,7 +648,8 @@ struct LakeHome: View {
         case .thinking: .thinking
         case .listening: .listening
         case .error: .upset
-        case .done, .idle, nil: .idle
+        // Free, so it keeps the owner company while they focus.
+        case .done, .idle, nil: id == "heron" && PhoneFocus.shared.session.phase == .focusing ? .reading : .idle
         }
     }
 
@@ -1390,6 +1402,7 @@ struct LakeHome: View {
                 guard !call.isOn else { return }
                 say(words, by: "heron", for: 8)
                 PhoneSpeech.say(words)
+            case .nothing: break
             case .note(let words):
                 say(words, by: "heron")
                 UIAccessibility.post(notification: .announcement, argument: words)

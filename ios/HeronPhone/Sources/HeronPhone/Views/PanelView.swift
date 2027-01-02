@@ -34,11 +34,10 @@ struct PanelView: View {
     var body: some View {
         AsTallAsNeeded(most: most) {
             if panel == .travel {
-                TravelPanel(visit: model.visitRecord.visit, chosen: visit, retry: model.visitRetry.travel,
+                TravelPanel(visit: model.visitRecord.visit, chosen: visit, weather: model.today.lakeWhy, retry: model.visitRetry.travel,
                             localOnly: model.visitsLocalOnly, show: { act(.tryVisit($0)) }, keep: { act(.keepVisit($0)) }, most: most)
             } else if panel == .dressUp {
                 DressUpPanel(wardrobe: model.visitWardrobe, worn: wardrobe, retry: model.visitRetry.wardrobe(over: model.visitWardrobe),
-                             jobs: model.finished.byAgent["heron"] ?? 0,
                              localOnly: model.visitsLocalOnly, onVisitStage: visit.usesReality, most: most, saving: savingOutfit,
                              tryOn: { act(.tryWardrobe($0)) }, keep: { act(.keepWardrobe($0)) })
                     .disabled(savingOutfit)
@@ -152,12 +151,7 @@ struct PanelView: View {
     @ViewBuilder
     private func meter(_ id: String) -> some View {
         let done = model.finished.byAgent[id] ?? 0
-        if let next = Hats.next(id, after: done) {
-            VStack(alignment: .leading, spacing: 6) {
-                ProgressView(value: Double(done), total: Double(next.jobs)).tint(Look.ok).accessibilityHidden(true)
-                Text("\(jobs(done)) finished. \(next.name) at \(next.jobs).").font(.subheadline).foregroundStyle(Look.ink2)
-            }
-        } else { Text("\(jobs(done)) finished.").font(.subheadline).foregroundStyle(Look.ink2) }
+        Text("\(jobs(done)) finished.").font(.subheadline).foregroundStyle(Look.ink2)
     }
 
     private func jobs(_ n: Int) -> String { n == 1 ? "1 job" : "\(n) jobs" }
@@ -198,7 +192,7 @@ struct PanelView: View {
         if let hat = done.hat {
             let id = done.job.agent, original = model.look(of: id)
             let draft = VisitDraft(selection: model.visitSelection, original: original, choice: original.with(hat: hat.id))
-            head("\(model.name(of: id)) earned a hat!", "\(jobs(model.finished.byAgent[id] ?? hat.jobs)) finished.")
+            head("\(jobs(model.finished.byAgent[id] ?? hat.jobs)) finished!", "\(model.name(of: id)) would like a new hat.")
             HStack(spacing: 16) {
                 AvatarStill(look: draft.choice, framing: .portrait, pixels: 300).frame(width: 96, height: 96).background(Look.raised, in: .rect(cornerRadius: 24)).accessibilityHidden(true)
                 Text(hat.name).font(.headline)

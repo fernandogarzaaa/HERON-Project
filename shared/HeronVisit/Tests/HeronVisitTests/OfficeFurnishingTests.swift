@@ -70,7 +70,7 @@ final class OfficeFurnishingTests: XCTestCase {
         let room = RealityOffice.interactiveRoom(style: "lakeside", night: false)
         let desk = try XCTUnwrap(room.findEntity(named: "hero-desk"))
         let letter = try XCTUnwrap(desk.findEntity(named: "paper_airplane"))
-        let lamp = try XCTUnwrap(desk.findEntity(named: "lamp")).visualBounds(relativeTo: desk)
+        let lamp = try XCTUnwrap(desk.findEntity(named: "desk_lamp")).visualBounds(relativeTo: desk)
         let bounds = letter.visualBounds(relativeTo: desk)
         let tabletop = try XCTUnwrap(desk.findEntity(named: "tabletop")).visualBounds(relativeTo: desk)
         XCTAssertGreaterThan(bounds.min.y - 0.035, tabletop.max.y)

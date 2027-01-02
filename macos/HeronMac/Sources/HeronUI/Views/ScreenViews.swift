@@ -121,7 +121,7 @@ struct TodayView: View {
             }
         }
         .task { await model.lake.watch() }
-        // Heron was fishing all along, and now it has one.
+        // The time is over, and Heron brings a fish to celebrate.
         .onChange(of: model.lake.finished) { if !reduceMotion { lake.catchFish() } }
     }
 

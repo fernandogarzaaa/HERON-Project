@@ -13,7 +13,7 @@ final class HeronLakeTests: XCTestCase {
             XCTAssertFalse(try XCTUnwrap(art.island[season], season).isEmpty)
         }
         for weather in weathers { XCTAssertNotNil(art.air[weather], weather) }
-        for id in ["lilies", "lantern", "boat", "hut", "balloon", "rod"] { XCTAssertNotNil(art.grown[id], id) }
+        for id in ["lilies", "lantern", "boat", "hut", "balloon", "rod", "book"] { XCTAssertNotNil(art.grown[id], id) }
         for id in ["duck", "duckling", "otter", "turtle", "deer", "owl"] { XCTAssertNotNil(art.visitors[id], id) }
         for shape in (Array(art.island.values) + Array(art.grown.values) + Array(art.visitors.values)).joined() {
             XCTAssertFalse(shape.path.isEmpty)
@@ -35,7 +35,7 @@ final class HeronLakeTests: XCTestCase {
         {"season":"winter","season_name":"Winter","weather":"snow","weather_name":"Snow","why":"Six meetings and two late tasks.",
          "visitors":[{"id":"ducks","count":3,"name":"A duck with three ducklings","why":"Three meetings are left."}],"wind":0.5,"place":"north",
          "choices":{"place":null,"cheerful":false,"small_talk":true},
-         "focus":{"until":null,"minutes":null,"today":1,"streak":2,"grown":[{"id":"lilies","name":"Water lilies","why":"It grew."}],"next":{"name":"A lantern on the shore","days":3}}}
+         "focus":{"until":null,"minutes":null,"today":1,"days":2,"grown":[{"id":"lilies","name":"Water lilies","why":"It grew."}],"next":{"name":"A lantern on the shore","days":3}}}
         """#.utf8))
         XCTAssertEqual(day.visitors.map(\.count), [3])
         XCTAssertEqual(day.focus.next?.days, 3)
@@ -79,7 +79,7 @@ final class HeronLakeTests: XCTestCase {
         let guests = [LakeDay.Visitor(id: "ducks", count: 4), .init(id: "otter"), .init(id: "turtle"), .init(id: "owl")]
         var pictures: Set<Data> = []
         for (i, (season, weather)) in zip(seasons, ["clear", "rainbow", "rain", "snow", "fog", "clouds"]).enumerated() {
-            let sky = LakeSky.allCases[i % 4], day = LakeDay(season: season, weather: weather, visitors: guests, wind: 0.4, focus: .init(until: 1, streak: 20, grown: grown))
+            let sky = LakeSky.allCases[i % 4], day = LakeDay(season: season, weather: weather, visitors: guests, wind: 0.4, focus: .init(until: 1, days: 20, grown: grown))
             let painter = LakePainter(sky: sky, day: day, t: 40, horizon: 0.42)
             let life = LakeLife(sky: sky, day: day)
             let picture = Canvas { ctx, size in

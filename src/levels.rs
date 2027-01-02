@@ -1,8 +1,8 @@
 //! Levels: an agent gets better known for the kind of work it finishes most.
 //!
 //! They are for fun only. A level is a name and nothing more: nothing that decides what an agent may do
-//! reads this module. A job counts when it really finished ([`Store::finish_job`]), under the kind of
-//! tool that did most of it. Only the counts are kept.
+//! reads this module. A job counts when it really finished ([`Store::finish_job`]) and made or changed
+//! something ([`makes`]), under the kind of tool that did most of it. Only the counts are kept.
 
 use crate::store::Store;
 use anyhow::Result;
@@ -82,6 +82,12 @@ pub fn kind_of(tool: &str, about: &str) -> Option<(Kind, u32)> {
         }
         _ => return None,
     })
+}
+
+/// Whether a call makes, changes or sends something, by the effect it was allowed under
+/// ([`crate::permissions::Effect::label`]). Looking something up does not, and neither does a note Heron keeps for itself.
+pub fn makes(tool: &str, effect: &str) -> bool {
+    !matches!(tool, "remember" | "forget") && matches!(effect, "state" | "write" | "sensitive-write" | "exec" | "external" | "DANGEROUS")
 }
 
 fn kind_of_file(about: &str) -> Kind {
@@ -202,6 +208,14 @@ mod tests {
         assert_eq!((rank(&store, "mango").unwrap().title, rank(&store, "heron")), ("Inbox regular", None));
         forget(&store, "mango").unwrap();
         assert_eq!(rank(&store, "mango"), None);
+    }
+
+    #[test]
+    fn only_a_call_that_leaves_something_behind_makes_something() {
+        use crate::permissions::Effect::*;
+        for (tool, effect, made) in [("write_file", WorkspaceWrite, true), ("shell", ProcessExec, true), ("app__gmail__send_message", ExternalWrite, true), ("task_add", LocalStateWrite, true), ("shell", LocalRead, false), ("read_file", SensitiveRead, false), ("web_search", NetworkRead, false), ("web_fetch", NetworkEgress, false), ("read_file", OutsideRead, false), ("remember", LocalStateWrite, false)] {
+            assert_eq!(makes(tool, effect.label()), made, "{tool} {effect:?}");
+        }
     }
 
     #[test]

@@ -62,7 +62,7 @@ final class LivingWorldPhoneTests: XCTestCase {
 
     func testOfficePropRoutingOnThePhone() {
         XCTAssertEqual(OfficePropShortcut.action(for: "macbook"), .newChat)
-        XCTAssertEqual(OfficePropShortcut.action(for: "coffee_mug"), .focusTimer)
+        XCTAssertEqual(OfficePropShortcut.action(for: "coffee_mug"), .takeBreak)
         XCTAssertEqual(OfficePropShortcut.action(for: "paper_airplane"), .inbox)
         XCTAssertEqual(OfficePropShortcut.action(for: "task-card"), .schedules)
         XCTAssertNil(OfficePropShortcut.action(for: "desktop-icon"))
@@ -102,7 +102,7 @@ final class LivingWorldPhoneTests: XCTestCase {
         focus.hear(remote.wire)
         XCTAssertEqual(focus.session.phase, .focusing)
         XCTAssertEqual(focus.session.remaining, remote.remaining)
-        XCTAssertEqual(focus.session.cue.posture, "desk")
+        XCTAssertEqual(focus.session.cue.posture, "book")
         focus.reset()
     }
 

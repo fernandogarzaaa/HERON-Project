@@ -1518,7 +1518,7 @@ function liveLake(box, sky, day, art) {
     deer: () => `<g transform="translate(430 152)">${lakeArt(art.visitors.deer)}</g>`, owl: () => ['dry', 'rainy'].includes(day.season) ? `<g transform="translate(490 153)">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` : `<g transform="translate(${day.season === 'winter' ? 482 : 480} ${day.season === 'winter' ? 105 : 109})">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` };
   const grown = { lilies: [300, 190], lantern: [512, 160], boat: [250, 172], hut: [394, 154], balloon: [560, 76] };
   const grow = high => (day.focus?.grown || []).filter(g => grown[g.id] && (g.id === 'balloon') === high).map(g => `<g transform="translate(${grown[g.id]})"><g class="bobs">${lakeArt(art.grown[g.id])}</g></g>`).join('');
-  put('float', grow(true)); put('grown', grow(false)); put('rod', day.focus?.until ? lakeArt(art.grown.rod) : '');
+  put('float', grow(true)); put('grown', grow(false)); put('rod', day.heron === 'working' ? lakeArt(art.grown.rod) : day.focus?.until ? lakeArt(art.grown.book) : '');
   put('guests', day.visitors.map(v => guest[v.id]?.(v) || '').join(''));
   const spots = Array.from({ length: air.clouds }, (_, i) => [fixed((i * .381 + .08) % 1.02 * 900), fixed((.2 + (i * .29 % 1) * .5) * 148), [1, .8, 1.25, .9, 1.4, 1.1, 1.5, 1, 1.3][i]]);
   const clouds = `<g class="cloud" fill="${tone}" style="animation-duration:${90 - day.wind * 50}s">${spots.map(([x, y, s]) => `<path transform="translate(${x} ${y}) scale(${s})" opacity="${.5 + air.grey * .45}" d="${lakePath('O 0 0 46 9 O -14 -8 19 12 O 10 -11 21 15 O 28 -3 14 8')}"/>`).join('')}</g>`;
@@ -1538,18 +1538,18 @@ async function tellLake(box, words) {
 function lakeWords() {
   const words = el('details', 'lake-why'); words.hidden = true; const field = (type, text, name, first) => { const l = el('label'), i = el(type === 'select' ? 'select' : 'input'); if (type !== 'select') i.type = type; l.append(...(first ? [i, document.createTextNode(text)] : [document.createTextNode(text), i])); i.onchange = async () => { note.textContent = ''; try { words.show(await api('/lake', { method: 'POST', body: { [name]: type === 'select' ? i.value || null : i.checked } })); } catch (e) { note.textContent = 'That was not saved. ' + e.message; } }; words.append(l); return i; };
   const note = el('p', 'note'); note.setAttribute('role', 'alert');
-  // Focus together: Heron fishes until the time is over, and catches one then.
+  // Focus together: Heron reads beside the owner until the time is over, and catches a fish then.
   const focus = el('div', 'inline'), said = el('p', 'note'), long = el('select'), go = el('button', 'btn quiet'); let until = 0, clock = 0; long.setAttribute('aria-label', 'How long'); for (const m of [15, 25, 50, 90]) long.append(new Option(m + ' minutes', m)); long.value = '25'; focus.append(long, go);
   const send = async (method, body) => { note.textContent = ''; try { words.show(await api('/lake/focus', { method, body })); } catch (e) { note.textContent = 'That did not work. ' + e.message; } };
   go.onclick = () => until ? send('DELETE') : send('POST', { minutes: +long.value });
   words.focus = (f, box) => {
     const ended = until && !f.until && until <= Date.now() / 1000 + 1; until = f.until || 0; clearInterval(clock); long.hidden = !!until; if (until) go.textContent = 'Stop'; else go.replaceChildren('Focus with ', nameLabel()); if (ended) box.fish();
-    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.replaceChildren(nameLabel(), ` is fishing while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`); };
+    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.replaceChildren(nameLabel(), ` is reading beside you while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`); };
     if (until) { clock = setInterval(() => box.isConnected ? left() : clearInterval(clock), 5000); left(); return; }
-    const run = f.streak === 1 ? 'one day' : `${f.streak} days in a row`;
-    if (f.today || f.streak) said.textContent = f.today ? `Done for today: ${run}.` : `So far: ${run}.`;
-    else said.replaceChildren(nameLabel(), ' fishes quietly while you work.');
-    if (f.next) said.append(` “${f.next.name}” comes after ${f.next.days} days in a row. Weekends off are fine.`);
+    const run = f.days === 1 ? 'one day' : `${f.days} days`;
+    if (f.today || f.days) said.textContent = f.today ? `Done for today: ${run}.` : `So far: ${run}.`;
+    else said.replaceChildren(nameLabel(), ' reads quietly beside you while you work.');
+    if (f.next) said.append(` “${f.next.name}” comes after ${f.next.days} days. They add up, and a day off costs nothing.`);
   }; words.append(el('summary'), el('ul'), focus, said); const place = field('select', 'Seasons', 'place'); for (const [v, t] of [['', 'From my time zone'], ...Object.entries(lakeSpot)]) place.append(new Option(t, v));
   words.fields = [place, field('checkbox', 'Always cheerful: no rain, clouds or fog, however busy the day is', 'cheerful', true), field('checkbox', 'Free agents chat with each other in the office. It costs nothing.', 'small_talk', true)]; words.append(note); return words;
 }

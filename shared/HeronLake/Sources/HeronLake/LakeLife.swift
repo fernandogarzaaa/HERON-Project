@@ -160,9 +160,10 @@ public struct LakeLife {
         }
     }
 
-    /// The rod Heron holds while the owner focuses, at Heron's feet.
+    /// What Heron has with it, at Heron's feet: a rod while it works, a book while the owner focuses.
     public func drawRod(_ ctx: GraphicsContext, at feet: CGPoint, scale: Double = 1) {
-        if day.focus.until != nil { draw(art?.grown["rod"], ctx, feet, scale) }
+        let thing = day.heron == "working" ? "rod" : day.focus.until != nil ? "book" : nil
+        if let thing { draw(art?.grown[thing], ctx, feet, scale) }
     }
 
     // MARK: In the air

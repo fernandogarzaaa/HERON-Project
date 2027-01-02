@@ -1711,7 +1711,8 @@ impl App {
             match self.store.finish_job(run_id, session_id, &agent) {
                 Ok(true) => {
                     crate::recap::count_time(&self.store, &agent, self.events.time_worked(run_id).map_or(0, |(_, worked)| worked));
-                    if let Some(kind) = self.events.work_kind(run_id) {
+                    // A level is for work that left something behind, not for a question that read a file.
+                    if let Some(kind) = self.events.work_kind(run_id).filter(|_| self.events.made_something(run_id)) {
                         if let Err(e) = crate::levels::add(&self.store, &agent, kind, crate::util::now_ts()) {
                             eprintln!("heron: could not count the work of a finished job: {e:#}");
                         }

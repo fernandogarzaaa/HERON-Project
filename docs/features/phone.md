@@ -38,7 +38,8 @@ See [Living 3D world](living-world.md).
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.
 - **Looks.** Open anyone and choose Change look: pick a body, colours, clothes and glasses, roll the dice, or
-  describe a look in your own words. You see it before you keep it. Hats are earned at counts of finished jobs.
+  describe a look in your own words. You see it before you keep it. Every hat is free to wear. After 5, 10,
+  25 and 50 finished jobs an agent brings one it would like.
   A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
@@ -244,7 +245,8 @@ be allowed from a card; tapping one that needs you opens the question.
 
 ## Widgets and Apple Watch
 
-- **The lake** (small): who needs you, how many work, or Heron asleep when all is quiet.
+- **The lake** (small): who needs you, how many work, Heron at rest when all is quiet, or asleep when
+  your computer can't be reached.
 - **Your team** (medium): up to three agents, and whether each needs you, works or rests.
 - **What needs you**: numbers only, for the Lock Screen and the watch face.
 - **The Watch app**: the lake, your team, what kind of question waits, and a talk with any agent.

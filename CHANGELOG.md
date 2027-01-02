@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- There is one focus timer. The lake, the office and the iPhone show the same one, and you can pause or stop it from any of them. A focus you finish on the iPhone while it is away from your Mac still counts.
+- Focus days add up and are never lost. Everything that has grown on your lake stays.
+- While you focus, Heron reads beside you. Fishing now always means that Heron is working, and sleeping that your computer can't be reached.
+- In the office, the coffee mug starts a break, a newspaper on the desk brings the morning briefing, and the lamp switches its light.
+- The office and the iPhone say why it rains. The iPhone's lake has the same rain and snow as the Mac's.
+- An agent's level rises only for jobs that made or changed something. Levels you have stay.
+- On iPhone, every hat is free to wear, as on the Mac.
+- With more than twelve agents, the office always shows the ones that wait for you.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

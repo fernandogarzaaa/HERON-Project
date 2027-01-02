@@ -61,6 +61,10 @@ struct PlacePanel: View {
                 title("In the air")
                 PanelRow(spacing: 8) { ForEach(PlaceBook.airOrder, id: \.self) { id in Chip(text: book.airs[id] ?? id, isOn: place.air == id) { change { $0.air = id } } } }
             }
+            if isLake, let why = model.today.lakeWhy {
+                title("Today's weather")
+                Text(why).font(.subheadline).foregroundStyle(Look.ink2).fixedSize(horizontal: false, vertical: true)
+            }
             title("Colour of the land")
             dots(\.land, Self.lands)
             title("Colour of the water")
