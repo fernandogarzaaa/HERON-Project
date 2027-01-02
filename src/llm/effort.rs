@@ -2,17 +2,20 @@
 //!
 //! The router already sorts a request into quick, everyday or hard without calling a model
 //! ([`crate::router`]). This carries that one step further, to the provider's effort setting: a hard
-//! request the owner typed gets `high`, a short question at the start of a conversation gets `low`,
-//! and everything else is left at the model's own default.
+//! request the owner typed gets `high`, and everything else is left at the model's own default.
+//!
+//! Quick questions are not lowered. That was measured (Sonnet 5.6, 63 runs a side): every answer
+//! was right either way, and lowering made them 47% dearer, because a changed effort stops the
+//! provider reusing its cache of the prompt.
 //!
 //! What holds:
 //! - Outside content, a schedule or a helper cannot buy more effort by its words. Only a typed turn in
 //!   a clean conversation may, the same rule as for the deep model.
 //! - A low allowance lowers effort and never raises it.
-//! - `routing = "off"` leaves every request as it was before this existed.
+//! - It is off unless `thinking_effort = "auto"` is set in `[agent]`, and `routing = "off"` switches
+//!   it off too. Off leaves every request as it was before this existed.
 //! - Effort stays the same for all steps of a turn. Between turns it may change, and a change makes
-//!   the provider read the conversation again without its cache, so `low` is used only while the
-//!   conversation is still short.
+//!   the provider read the conversation again without its cache.
 //! - Only models known to take the setting get it, and a server that refuses it is not sent it again.
 
 use crate::config::Config;
@@ -35,13 +38,13 @@ impl Effort {
     }
 }
 
-/// A conversation with more messages than this keeps its effort when a short question comes in.
-const SHORT_CONVERSATION: usize = 4;
-
 /// The effort for one turn, or None for the model's default. A pure function of what the router
-/// decided, the allowance and the length of the conversation.
-pub fn for_turn(cfg: &Config, decision: &Decision, level: Level, messages: usize) -> Option<Effort> {
-    if cfg.agent.routing.eq_ignore_ascii_case("off") || std::env::var("HERON_EFFORT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+/// decided and the allowance.
+pub fn for_turn(cfg: &Config, decision: &Decision, level: Level) -> Option<Effort> {
+    // HERON_EFFORT=auto or off decides for one process, for a measurement; otherwise the setting does.
+    let asked = std::env::var("HERON_EFFORT").ok().map(|v| v.trim().to_lowercase()).filter(|v| v == "auto" || v == "off");
+    let on = asked.as_deref().unwrap_or(cfg.agent.thinking_effort.trim()).eq_ignore_ascii_case("auto");
+    if !on || cfg.agent.routing.eq_ignore_ascii_case("off") {
         return None;
     }
     if level >= Level::Minimal {
@@ -49,7 +52,6 @@ pub fn for_turn(cfg: &Config, decision: &Decision, level: Level, messages: usize
     }
     match (decision.complexity, decision.risk) {
         (Complexity::Deep, Risk::Clean) if level == Level::Normal => Some(Effort::High),
-        (Complexity::Quick, Risk::Clean) if messages <= SHORT_CONVERSATION && !decision.needs_tools => Some(Effort::Low),
         _ => None,
     }
 }
@@ -94,11 +96,12 @@ mod tests {
     use crate::harness::Harness;
     use crate::router::{decide, Inputs};
 
-    fn turn(text: &str, typed: bool, tainted: bool, level: Level, messages: usize, routing: &str) -> Option<Effort> {
+    fn turn(text: &str, typed: bool, tainted: bool, level: Level, _messages: usize, routing: &str) -> Option<Effort> {
         let mut cfg = Config::default();
         cfg.agent.routing = routing.into();
+        cfg.agent.thinking_effort = "auto".into();
         let decision = decide(&cfg, &Inputs { text, typed, tainted, unattended: !typed, level, pin: None, harness: Harness::Heron, harness_auto: false });
-        for_turn(&cfg, &decision, level, messages)
+        for_turn(&cfg, &decision, level)
     }
 
     const HARD: &str = "Refactor the parser so that it streams, and debug why the last test fails:\n```\nfn parse() {}\n```";
@@ -115,9 +118,9 @@ mod tests {
     }
 
     #[test]
-    fn a_short_question_is_low_only_while_the_conversation_is_short() {
-        assert_eq!(turn("What's 12 times 12?", true, false, Level::Normal, 1, "auto"), Some(Effort::Low));
-        assert_eq!(turn("What's 12 times 12?", true, false, Level::Normal, 40, "auto"), None, "a change would cost the cache");
+    fn a_quick_question_keeps_the_models_default() {
+        assert_eq!(turn("What's 12 times 12?", true, false, Level::Normal, 1, "auto"), None);
+        assert_eq!(turn("What's 12 times 12?", true, false, Level::Normal, 40, "auto"), None);
     }
 
     #[test]
@@ -126,9 +129,15 @@ mod tests {
     }
 
     #[test]
+    fn it_is_off_until_the_owner_switches_it_on() {
+        let cfg = Config::default();
+        let decision = decide(&cfg, &Inputs { text: HARD, typed: true, tainted: false, unattended: false, level: Level::Normal, pin: None, harness: Harness::Heron, harness_auto: false });
+        assert_eq!(for_turn(&cfg, &decision, Level::Normal), None);
+    }
+
+    #[test]
     fn routing_off_leaves_requests_alone() {
         assert_eq!(turn(HARD, true, false, Level::Normal, 2, "off"), None);
-        assert_eq!(turn("What's 12 times 12?", true, false, Level::Normal, 1, "off"), None);
     }
 
     #[test]

@@ -1674,7 +1674,7 @@ impl Agent {
             harness_auto: crate::harness::auto_for(&self.store, &session.id, self.doing(&session.id).ok().flatten().as_ref()),
         });
         let route = crate::router::as_route(&decision);
-        let effort = crate::llm::effort::for_turn(&self.cfg, &decision, budget.level, session.messages.len());
+        let effort = crate::llm::effort::for_turn(&self.cfg, &decision, budget.level);
         if std::env::var_os("HERON_EFFORT_LOG").is_some() {
             eprintln!("effort: {effort:?} ({:?}, {:?}, typed {})", decision.complexity, decision.risk, session.owner_typed);
         }
@@ -4346,6 +4346,9 @@ pub(crate) mod tests {
             std::fs::write(ws.path().join("a.txt"), "hello").unwrap();
             let script = vec![ScriptedLlm::tool_call("read_file", json!({"path": "a.txt"})), Message::assistant("It waits on itself.")];
             let (mut agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Auto, Arc::new(AllowAll), ws.path());
+            let mut cfg = (*agent.cfg).clone();
+            cfg.agent.thinking_effort = "auto".into();
+            agent.cfg = Arc::new(cfg);
             let notes = Arc::new(NotesEffort(llm, Mutex::new(Vec::new())));
             agent.llm = notes.clone();
             let mut s = Session::create(&agent.store, "").unwrap();

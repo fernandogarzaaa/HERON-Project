@@ -15,7 +15,7 @@ const CARRIED: [(&str, &[&str]); 5] = [
         &[
             "name", "max_steps", "context_tokens", "auto_memory", "max_delegate_depth", "tool_timeout_secs", "max_tool_output_chars", "tool_output_offload_bytes",
             "tool_output_preview_lines", "browser_visible", "browser_minimized", "neural_memory", "proactive_interval_mins", "proactive_quiet_secs", "proactive_daily_cap",
-            "proactive_open_cap", "background_tokens_per_day", "daily_token_limit", "monthly_token_limit", "routing", "max_repeats", "morning_brief", "morning_brief_at",
+            "proactive_open_cap", "background_tokens_per_day", "daily_token_limit", "monthly_token_limit", "routing", "thinking_effort", "max_repeats", "morning_brief", "morning_brief_at",
             "watch_next_meeting", "watch_calendar_conflicts", "watch_urgent_mail", "quiet_hours", "wake_phrase", "voice_engine", "voice_id", "read_replies_aloud",
             "urgent_senders", "code_mode", "model_context_limit", "handoff_threshold", "organism_max_iterations",
         ],

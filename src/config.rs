@@ -439,6 +439,10 @@ pub struct AgentConfig {
     /// "auto": send short, simple requests to `fast_model` when one is set, and move to the main model
     /// if the request turns out to need real work. "off": always use the main model.
     pub routing: String,
+    /// "off" (the default): every request goes out at the model's own thinking effort. "auto": a hard
+    /// request the owner typed is sent at high effort ([`crate::llm::effort`]). Measured on Sonnet 5.6
+    /// it cost more and showed no gain, so it is opt-in.
+    pub thinking_effort: String,
     /// How many times in a row one block of 1 to 3 calls may repeat with the same results before the
     /// turn stops. 0 turns the stop off and keeps the nudge. 1 is refused.
     pub max_repeats: u32,
@@ -857,6 +861,7 @@ impl Default for AgentConfig {
             daily_token_limit: 0,
             monthly_token_limit: 0,
             routing: "auto".into(),
+            thinking_effort: "off".into(),
             max_repeats: 4,
             egress: "allowlist".into(),
             egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
@@ -2319,6 +2324,7 @@ shell_backend = "host"               # "host" runs commands here; "vm" runs them
 daily_token_limit = 0                # your own cap per day; 0 = none. Heron economises as it runs down
 monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; hard typed turns to deep_model; "off" = never
+thinking_effort = "off"              # "auto": hard requests you typed go to Claude at high effort (costs more; no gain measured on Sonnet 5.6)
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
 copies_dir = ""                      # where copies of a project are kept; empty = ~/HeronCopies

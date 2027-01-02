@@ -361,6 +361,9 @@ impl AnthropicLlm {
             let effort = super::effort::current().filter(|_| !self.no_effort.load(SeqCst) && super::effort::anthropic_takes_it(model));
             if let Some(effort) = effort {
                 body["output_config"]["effort"] = json!(effort.as_str());
+                if std::env::var_os("HERON_EFFORT_LOG").is_some() {
+                    eprintln!("effort sent: {} to {model}", effort.as_str());
+                }
             }
             let mut request = self.post().await.map_err(|e| CallError::retryable(e.to_string()))?;
             if self.thinking && replay == Replay::Drop {
@@ -369,6 +372,9 @@ impl AnthropicLlm {
             let resp = request.json(&body).send().await.map_err(|e| CallError::retryable(format!("network error: {e}")))?;
             let status = resp.status();
             if status.is_success() {
+                if std::env::var_os("HERON_EFFORT_LOG").is_some() {
+                    eprintln!("answered, effort in request: {}", body.get("output_config").is_some());
+                }
                 break resp;
             }
             let retry_after = retry_after_header(resp.headers());
@@ -387,6 +393,9 @@ impl AnthropicLlm {
             }
             // A server that does not take the effort setting gets the same step without it, from now on.
             if effort.is_some() && is_effort_refusal(status.as_u16(), &text) {
+                if std::env::var_os("HERON_EFFORT_LOG").is_some() {
+                    eprintln!("effort refused: {}", crate::util::preview(&text, 200));
+                }
                 self.no_effort.store(true, SeqCst);
                 continue;
             }
