@@ -127,6 +127,9 @@ jobs:
         run: |
           sudo rm -rf out/secret out/ax out/hear
           if [ -f out/report.md ]; then cat out/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          # What every screen said, to read in the run itself. The pictures are in the download below.
+          for f in out/words/*.txt; do [ -f "$f" ] || continue; echo "::group::$(basename "$f" .txt)"; head -c 6000 "$f"; echo; echo "::endgroup::"; done
+          if [ -f out/ai.out ]; then tail -n 20 out/ai.out; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
