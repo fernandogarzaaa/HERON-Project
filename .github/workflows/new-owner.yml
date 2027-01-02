@@ -1,0 +1,156 @@
+# Installs a Heron download on a clean Mac and uses it as a new owner does (eval/new-owner/README.md).
+# Run it before a release is published, on the very file that will be published: a draft release works too.
+name: New owner
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release to try, a draft included"
+        required: true
+        default: v0.4.2
+      before:
+        description: "An older release to install and use first, then update (optional)"
+        default: ""
+      ref:
+        description: "A commit to build and try in place of a release (unsigned, 40 minutes more)"
+        default: ""
+      built:
+        description: "The number of an earlier run whose build to try again, in place of building (optional)"
+        default: ""
+      only:
+        description: "Only these steps, with commas between (optional)"
+        default: ""
+  push:
+    # The try-out itself changed: it must still find what is known to be wrong with 0.4.2.
+    paths: [eval/new-owner/**, .github/workflows/new-owner.yml]
+permissions:
+  contents: read
+concurrency:
+  # One Mac at a time: the tests of pull requests need them too.
+  group: new-owner
+  cancel-in-progress: false
+env:
+  REF: ${{ inputs.ref }}
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # A draft release can only be read with this. Nothing here changes a release.
+      contents: write
+    outputs:
+      ref: ${{ steps.what.outputs.ref }}
+      tries: ${{ steps.what.outputs.tries }}
+    steps:
+      - id: what
+        name: What is tried
+        run: |
+          if [ "$EVENT" = push ]; then
+            # A change of the try-out must still find every fault of 0.4.2, and none in the release after it.
+            tries='[{"tag":"v0.4.2"},{"tag":"v0.4.3"}]'
+          else
+            tries=$(jq -cn --arg tag "$TAG" --arg before "$BEFORE" --arg built "$BUILT" '[{$tag, $before, $built}]')
+          fi
+          { echo "ref=$REF"; echo "tries=$tries"; } >> "$GITHUB_OUTPUT"
+          jq -r '.[] | .tag, (.before // "") | select(. != "")' <<< "$tries" | sort -u > tags
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+          BEFORE: ${{ inputs.before }}
+          BUILT: ${{ inputs.built }}
+      - name: Get the files an owner would get
+        run: |
+          mkdir files
+          while read -r tag; do gh release download "$tag" -R "$GITHUB_REPOSITORY" -p Heron-macos-universal.dmg -O "files/$tag.dmg"; done < tags
+          sha256sum files/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files
+          path: files
+          retention-days: 1
+          compression-level: 0
+  build:
+    needs: download
+    if: needs.download.outputs.ref != ''
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.download.outputs.ref }}
+      - name: Select Xcode 26.3
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "new-owner"
+      - run: bash packaging/macos/build-app.sh --unsigned
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built
+          path: dist/Heron-macos-universal.dmg
+          retention-days: 3
+          compression-level: 0
+  try:
+    needs: [download, build]
+    if: ${{ !cancelled() && needs.download.result == 'success' && needs.build.result != 'failure' }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        try: ${{ fromJSON(needs.download.outputs.tries) }}
+    env:
+      TAG: ${{ matrix.try.tag }}
+      BEFORE: ${{ matrix.try.before }}
+      BUILT: ${{ matrix.try.built }}
+      ONLY: ${{ inputs.only }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: files
+          path: files
+      - uses: actions/download-artifact@v4
+        if: needs.build.result == 'success'
+        with:
+          name: built
+          path: built
+      - if: env.BUILT != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: built
+          path: built
+          run-id: ${{ env.BUILT }}
+          github-token: ${{ github.token }}
+      - name: What this Mac is
+        run: sw_vers; csrutil status; system_profiler SPAudioDataType SPDisplaysDataType | head -40; command -v node || true
+      - name: The stand-in AI
+        run: bash eval/new-owner/setup.sh "$PWD/out"
+      - name: A microphone with a voice in it
+        run: |
+          speech=$(bash eval/new-owner/voice.sh "$PWD/out") || true
+          echo "TRYOUT_SPEECH=$speech" >> "$GITHUB_ENV"
+      - name: Use Heron as a new owner
+        run: |
+          args=("files/$TAG.dmg" out --only "$ONLY")
+          if [ -d built ]; then args=(built/Heron-macos-universal.dmg out --only "$ONLY" --unsigned); fi
+          if [ -n "$BEFORE" ]; then args+=(--before "files/$BEFORE.dmg"); fi
+          if [ "$TAG" = v0.4.2 ] && [ -z "$BEFORE$ONLY" ] && [ ! -d built ]; then args+=(--known eval/new-owner/known-v0.4.2.txt); fi
+          python3 -u eval/new-owner/owner.py "${args[@]}"
+      - name: The report
+        if: always()
+        run: |
+          sudo rm -rf out/secret out/ax out/hear
+          if [ -f out/report.md ]; then cat out/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          # What every screen said, to read in the run itself. The pictures are in the download below.
+          for f in out/words/*.txt; do [ -f "$f" ] || continue; echo "::group::$(basename "$f" .txt)"; head -c 6000 "$f"; echo; echo "::endgroup::"; done
+          if [ -f out/ai.out ]; then tail -n 20 out/ai.out; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: new-owner-${{ env.TAG }}${{ env.BEFORE && '-after-' }}${{ env.BEFORE }}${{ (env.BUILT || env.REF) && '-built' }}
+          path: out
+          retention-days: 14
