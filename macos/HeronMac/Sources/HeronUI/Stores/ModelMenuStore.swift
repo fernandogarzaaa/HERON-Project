@@ -82,7 +82,7 @@ public final class ModelMenuStore {
             error = found.isEmpty ? "No models came back." : nil
         } catch {
             guard mine == asked else { return }
-            self.error = describe(error)
+            if !calledOff(error) { self.error = describe(error) }
         }
         isLoading = false
     }

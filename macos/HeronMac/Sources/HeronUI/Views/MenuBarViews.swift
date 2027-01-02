@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -118,8 +119,10 @@ private struct Panel: View {
 
     private var waiting: [(id: String, title: String, open: () -> Void)] {
         let parked = model.approvals.parked.map { p in (id: "p\(p.id)", title: p.summary, open: { model.review(parked: p.id); openMain() }) }
+        // The open conversation's question is kept there, not in the feed.
+        let here = model.chat.liveApproval.map { r in [(id: r.id, title: r.summary, open: { model.go(.chat); openMain() })] } ?? []
         let live = model.approvals.live.map { r in (id: r.id, title: r.summary, open: { model.review(live: r); openMain() }) }
-        return Array((live + parked).prefix(3))
+        return Array((here + live + parked).prefix(3))
     }
 
     /// The core serves only events in the next day, so one whose time isn't a date ("tomorrow 10:00") is still ahead.
@@ -199,7 +202,7 @@ private struct Panel: View {
                 Text("Quitting stops schedules and the phone connection.").font(HeronFont.foot).foregroundStyle(theme.ink3).padding(.horizontal, Spacing.s3)
             }.padding(Spacing.s2)
         }
-        .frame(width: 320)
+        .frame(width: HeronText.room(340))
         .background(theme.surface)
         .task { await model.today.load(); await model.approvals.load() }
     }

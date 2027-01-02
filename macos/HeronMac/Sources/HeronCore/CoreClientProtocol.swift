@@ -24,6 +24,8 @@ public protocol CoreClientProtocol: Sendable {
     func artifacts(_ request: ArtifactRequest) async throws -> Data
     /// Who owes what (`FollowUpRequest` names the routes).
     func followUps(_ request: FollowUpRequest) async throws -> Data
+    /// How well Heron guesses the owner's answers (`StandInRequest` names the routes).
+    func standIn(_ request: StandInRequest) async throws -> Data
     /// Bills and subscriptions (`BillRequest` names the routes).
     func bills(_ request: BillRequest) async throws -> Data
     /// The agents' office and their looks.
@@ -175,6 +177,8 @@ public protocol CoreClientProtocol: Sendable {
     /// Ready-made identities to start an agent from.
     func agentStarters() async throws -> [AgentStarter]                      // GET /api/agent-starters
     func archiveAgent(id: String) async throws                               // DELETE /api/agents/{id}
+    /// The Agents page's other routes (`AgentDeskRequest` names them).
+    func agentDesk(_ request: AgentDeskRequest) async throws -> Data
 
     // Persona and first run
     func persona() async throws -> Persona                                   // GET /api/persona
@@ -416,6 +420,10 @@ public extension CoreClientProtocol {
 
     func agentStarters() async throws -> [AgentStarter] { [] }
 
+    func agentDesk(_ request: AgentDeskRequest) async throws -> Data {
+        throw CoreError.failed("This client can't do that with agents.")
+    }
+
     func office(_ request: OfficeRequest) async throws -> Data {
         throw CoreError.failed("This client does not have an office.")
     }
@@ -463,6 +471,10 @@ public extension CoreClientProtocol {
     func refreshOAuth(provider: OAuthProviderID, accountID: String) async throws { throw CoreError.failed("Account refresh unavailable.") }
     func addSlackTask(title: String, permalink: String) async throws -> Int { throw CoreError.failed("Slack message unavailable.") }
     func slackTaskLink(id: Int) async throws -> URL { throw CoreError.failed("Slack message unavailable.") }
+
+    func standIn(_ request: StandInRequest) async throws -> Data {
+        throw CoreError.failed("This client does not guess answers.")
+    }
 
     func followUps(_ request: FollowUpRequest) async throws -> Data {
         throw CoreError.failed("This client does not keep follow-ups.")

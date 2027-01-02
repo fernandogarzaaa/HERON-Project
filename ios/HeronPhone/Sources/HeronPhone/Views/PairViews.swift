@@ -28,9 +28,11 @@ struct PairView: View {
         }
         .foregroundStyle(Look.ink)
         .preferredColorScheme(sky.isDark ? .dark : .light)
-        .onAppear {
+        .task {
             guard world == nil else { return }
-            let made = LakeWorld(heron: AgentLook(), sky: sky)
+            let sky = self.sky, built = await LakeScenery.made(HeronPlace(), hour: sky.rawValue)
+            guard world == nil else { return }
+            let made = LakeWorld(heron: AgentLook(), sky: sky, made: built, soon: true)
             made.look(at: "heron", free: max(160, tall * 0.45))
             world = made
         }

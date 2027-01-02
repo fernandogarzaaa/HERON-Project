@@ -1,11 +1,14 @@
 import AppKit
+import HeronText
 import CoreImage.CIFilterBuiltins
 import HeronCore
 import SwiftUI
 
-/// Settings › Phone: pair an iPhone with a code, and remove one that is lost or no longer used.
+/// Settings › Phone: pair an iPhone with a code, remove one that is lost or no longer used, and connect Telegram.
 struct PhoneTab: View {
     let store: PhonesStore
+    /// Left out of the first-run guide, which pairs an iPhone.
+    var telegram: TelegramStore?
     @State private var removing: PairedPhone?
     @Environment(\.heronTheme) private var theme
 
@@ -27,6 +30,7 @@ struct PhoneTab: View {
             if let note = store.listing?.awayNote {
                 Text(note).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             }
+            if let telegram { TelegramSection(store: telegram).padding(.top, Spacing.s2) }
         }
         .task { await store.watch() }
         .confirmationDialog("Remove \(removing?.name ?? "this phone")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { phone in
@@ -66,6 +70,10 @@ struct PhoneTab: View {
             VStack(alignment: .leading) {
                 Text(phone.name).foregroundStyle(theme.ink)
                 if phone.approving == .on { Text("Can allow everything with Face ID").font(HeronFont.callout).foregroundStyle(theme.ink2) }
+                if phone.notified == false {
+                    Text("Gets no notifications. On the iPhone, open Heron › Settings › Notifications.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Last here \(Date(timeIntervalSince1970: phone.lastSeen).formatted(.relative(presentation: .named)))").font(HeronFont.callout).foregroundStyle(theme.ink2)
             }
             Spacer()
@@ -103,7 +111,7 @@ private struct PhoneNumbersField: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             Text("Type the six numbers on your iPhone").foregroundStyle(theme.ink)
             HStack {
-                TextField("Six numbers", text: $digits).textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 120)
+                TextField("Six numbers", text: $digits).textFieldStyle(.roundedBorder).monospacedDigit().frame(width: HeronText.room(120))
                     .accessibilityLabel("The six numbers on \(phone.name)").onSubmit(confirm)
                 Button("Confirm", action: confirm).buttonStyle(HButtonStyle(.primary)).disabled(!ready)
             }

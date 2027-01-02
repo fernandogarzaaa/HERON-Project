@@ -14,7 +14,7 @@ const FIRST_PORT: u16 = if cfg!(test) { 0 } else { 7879 };
 /// app's own work orders (computer use, virtual machines, speech) are not among them.
 const PHONE_EVENTS: &[&str] = &[
     "text", "tool_start", "tool_end", "call_card", "notice", "message_taken", "model", "usage", "session", "run_end", "done", "error", "cancelled", "waiting", "approval", "approval_resolved", "approval_parked", "learned", "notification", "team_message",
-    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "visit_changed", "memory_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
+    "team_said", "team_tasks", "team_turn", "agent_voice", "artifact_changed", "office_changed", "focus_changed", "visit_changed", "memory_changed", "unrestricted_changed", "phone_paired", "phone_removed", "ring", "ring_end",
 ];
 
 struct Open {
@@ -305,7 +305,10 @@ fn router(st: Arc<super::ServerState>) -> Router {
         .route("/phone/card", post(super::phone_card::follow).delete(super::phone_card::unfollow))
         .route("/phone/answer", post(answer_ask).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)))
         .route("/today", get(phone_today))
+        .route("/focus", post(super::office::share_focus))
         .route("/office", get(super::office::get_office))
+        // To look at only. The room is arranged at the computer.
+        .route("/office/room", get(super::office::get_room))
         .route("/jobs/finished", get(super::office::finished))
         .route("/jobs", get(super::phone_jobs::list_jobs))
         .route("/jobs/{id}", post(super::phone_jobs::switch_job))
@@ -368,8 +371,11 @@ async fn phone_today(State(st): super::S) -> super::ApiResult {
     if let Ok(facts) = crate::lake::facts(store, &st.app.cfg(), &clock, &[]) {
         let choices = crate::lake::choices(store);
         let (_, season) = crate::lake::season_now(&choices, &clock.day);
-        today["lake_weather"] = json!(crate::lake::lake(&facts, season, choices.cheerful).weather);
+        let lake = crate::lake::lake(&facts, season, choices.cheerful);
+        today["lake_weather"] = json!(lake.weather);
+        today["lake_why"] = json!(format!("{}. {}", lake.weather_name, lake.why));
     }
+    today["timer"] = crate::focus::session(store, &clock);
     Ok(Json(today))
 }
 
@@ -382,10 +388,10 @@ async fn no_web_pages(req: Request, next: Next) -> Response {
 
 /// What a phone may still send when it may only look: how it is reached, questions and answers to the
 /// assistant, which has the same limit, a no or a yes with their own checks, a rule that only makes
-/// Heron ask more, and two that change nothing.
-const LOOKING: [&str; 18] = [
+/// Heron ask more, the focus timer, and two that change nothing.
+const LOOKING: [&str; 19] = [
     "/phone/push", "/phone/card", "/phone/approve-key", "/phone/answer", "/chat", "/cancel", "/voice/utterance", "/voice/call/ask", "/voice/call", "/voice/call/end", "/ring/{id}",
-    "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate",
+    "/approve", "/approvals/{id}", "/approvals/ask-yes", "/approvals/yes", "/ask-rules", "/files/citation", "/evals/calibrate", "/focus",
 ];
 
 fn only_looks(req: &Request) -> bool {
@@ -782,6 +788,7 @@ pub(super) mod tests {
         }
         let day = phone.json("GET", "/today", Value::Null).await;
         assert_eq!(day["lake_weather"], "clouds");
+        assert!(day["lake_why"].as_str().unwrap().contains("due today"));
         for key in ["focus", "why", "choices", "place", "visitors"] {
             assert!(day.get(key).is_none());
         }
@@ -791,6 +798,10 @@ pub(super) mod tests {
         let next = phone.json("GET", "/today", Value::Null).await;
         assert_eq!(next["lake_weather"], "clear");
         assert_eq!(phone.send("GET", "/lake", Value::Null).await.status(), 404);
+        assert_eq!(next["timer"]["phase"], "idle");
+        let paused = json!({"phase": "paused", "left": 600, "minutes": 25, "rest": 300, "from": "focusing", "at": crate::brief::Clock::local_now().now});
+        assert_eq!(phone.json("POST", "/focus", paused).await["left"], 600);
+        assert_eq!(phone.json("GET", "/today", Value::Null).await["timer"]["phase"], "paused");
     }
 
     #[tokio::test]
@@ -820,13 +831,13 @@ pub(super) mod tests {
     async fn the_door_serves_a_paired_phone_and_only_what_is_meant_for_one() {
         let mac = mac(vec![], |_| {}).await;
         let phone = mac.pair().await;
-        for path in ["/phone", "/teams", "/today", "/office", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards", "/inherit"] {
+        for path in ["/phone", "/teams", "/today", "/office", "/office/room", "/jobs/finished", "/jobs", "/quiet-hours", "/ask-rules", "/looks", "/place", "/visit", "/team/starters", "/team/models", "/voices", "/voices/packs", "/voices/chosen", "/voices/clones", "/sessions", "/approvals", "/approvals/live", "/artifacts", "/evolution/timeline", "/memory/timeline", "/evolution/proposals", "/evolution/scorecards", "/inherit"] {
             assert_eq!(phone.send("GET", path, Value::Null).await.status(), 200, "{path}");
             for key in ["", "mac-token", "x"] {
                 assert_eq!(mac.call("GET", path, key, Value::Null).await.status(), 401, "{path} with {key:?}");
             }
         }
-        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/tasks"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export"), ("POST", "/evolution/proposals/x/approve"), ("POST", "/evolution/idle-pass"), ("POST", "/organism/runs"), ("POST", "/organism/runs/x/tick"), ("POST", "/organism/runs/x/drive")] {
+        for (method, path) in [("GET", "/settings"), ("POST", "/settings"), ("POST", "/mode"), ("GET", "/grants"), ("GET", "/phones"), ("POST", "/phones/pair"), ("DELETE", "/phones/x"), ("GET", "/agents"), ("POST", "/agents"), ("POST", "/agents/x"), ("DELETE", "/agents/x"), ("POST", "/agents/x/suggest"), ("GET", "/agents/x/recent"), ("POST", "/agent-drafts"), ("POST", "/agent-picks"), ("GET", "/archived-agents"), ("POST", "/archived-agents/x/restore"), ("DELETE", "/archived-agents/x"), ("DELETE", "/team/bots/x"), ("POST", "/team/bots/x"), ("POST", "/team/models"), ("POST", "/team/models/x"), ("DELETE", "/team/models/x"), ("GET", "/accounts"), ("POST", "/accounts"), ("POST", "/accounts/x"), ("POST", "/accounts/x/login"), ("POST", "/accounts/main"), ("POST", "/tasks"), ("POST", "/office/room"), ("POST", "/office/room/describe"), ("POST", "/schedules"), ("GET", "/logins"), ("POST", "/sessions/x"), ("DELETE", "/sessions/x"), ("POST", "/undo"), ("GET", "/audit"), ("DELETE", "/ask-rules"), ("DELETE", "/jobs/1"), ("GET", "/jobs/1"), ("GET", "/nevers"), ("POST", "/unrestricted"), ("DELETE", "/artifacts/1"), ("POST", "/artifacts/1/restore"), ("GET", "/artifacts/1/export"), ("POST", "/evolution/proposals/x/approve"), ("POST", "/evolution/idle-pass"), ("GET", "/evolution/code"), ("POST", "/evolution/code"), ("POST", "/organism/runs"), ("POST", "/organism/runs/x/tick"), ("POST", "/organism/runs/x/drive")] {
             let status = phone.send(method, path, if method == "GET" { Value::Null } else { json!({}) }).await.status().as_u16();
             assert!(status == 404 || status == 405, "{method} {path} answered {status}");
         }
@@ -1056,6 +1067,8 @@ pub(super) mod tests {
             let note = super::super::phone_push::tests::open(sent[i]["box"].as_str().unwrap(), &[7; 32]).unwrap();
             (note["working"].as_u64(), note["waiting"].as_u64())
         };
+        let asked = super::super::phone_push::tests::open(sent[0]["box"].as_str().unwrap(), &[7; 32]).unwrap();
+        assert_eq!(asked["need"], id, "a tap opens that question");
         assert_eq!([counts(0), counts(1)], [(Some(0), Some(1)), (Some(0), Some(0))], "for the widgets: first a question, then nothing");
         assert_eq!((sent[0]["address"].as_str(), sent[0]["urgent"].as_bool()), (Some("phone-at-relay"), Some(true)));
 
@@ -1068,6 +1081,24 @@ pub(super) mod tests {
         mac.st.app.events.publish("", "", json!({"type": "notification", "title": "t", "body": "b", "priority": "normal"}));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(got.lock().unwrap().len(), 2, "a phone that said no is left alone");
+    }
+
+    /// A step that was put aside waits as long as it takes, so at night it lights no phone up.
+    #[tokio::test]
+    async fn a_step_put_aside_names_itself_and_is_silent_in_quiet_hours() {
+        let now = crate::alerts::local_minutes();
+        let at = |m: u16| format!("{:02}:{:02}", m % 1440 / 60, m % 60);
+        for (quiet, level) in [(String::new(), "time-sensitive"), (format!("{}-{}", at(now + 1380), at(now + 60)), "passive")] {
+            let (url, got) = relay(200).await;
+            let mac = mac(vec![], |c| (c.server.push_relay, c.agent.quiet_hours) = (Some(url), quiet)).await;
+            let phone = mac.pair().await;
+            super::super::phone_push::start(&mac.st).unwrap();
+            phone.json("POST", "/phone/push", push_to()).await;
+            mac.st.app.events.publish("s", "", json!({"type": "approval_parked", "id": "x", "parked_id": 7, "summary": "Send it"}));
+            wait_for("told", || got.lock().unwrap().len() == 1).await;
+            let note = super::super::phone_push::tests::open(got.lock().unwrap()[0]["box"].as_str().unwrap(), &[7; 32]).unwrap();
+            assert_eq!((note["need"].as_str(), note["level"].as_str()), (Some("parked-7"), Some(level)));
+        }
     }
 
     /// A relay that keeps the kinds of the notes it gets, turns the first away and takes `slow` over each.

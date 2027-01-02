@@ -15,8 +15,8 @@ final class VisitCompanion {
         return cache
     }()
     /// The cache may drop any figure, even the one just read. Whoever is on stage keeps theirs, for the next change of clothes.
-    private struct OnStage { let url: URL?; weak var figure: Entity? }
-    private static var onStage: OnStage?
+    private struct OnStage { weak var figure: Entity? }
+    private static var onStage: [URL: OnStage] = [:]
     private let original: Entity
 
     let root = Entity()
@@ -47,7 +47,8 @@ final class VisitCompanion {
             return nil
         }
         self.original = original
-        Self.onStage = OnStage(url: kind.url, figure: original)
+        Self.onStage = Self.onStage.filter { $0.value.figure != nil }
+        if let url = kind.url { Self.onStage[url] = OnStage(figure: original) }
         self.model = model
         self.body = kind
         self.rest = rest
@@ -101,16 +102,29 @@ final class VisitCompanion {
     private static func original(_ url: URL?) -> Entity? {
         guard let url else { return nil }
         let key = url as NSURL
-        if let onStage, onStage.url == url, let figure = onStage.figure { return figure }
+        if let figure = onStage[url]?.figure { return figure }
         if let figure = originals.object(forKey: key) { return figure }
         do {
             let figure = try Entity.load(contentsOf: url)
-            let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            originals.setObject(figure, forKey: key, cost: bytes)
+            keep(figure, from: url)
             return figure
         } catch {
             log.error("Companion import failed \(error.localizedDescription, privacy: .private)")
             return nil
+        }
+    }
+
+    private static func keep(_ figure: Entity, from url: URL) {
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        originals.setObject(figure, forKey: url as NSURL, cost: bytes)
+    }
+
+    /// Reads the body and hair without holding up the main thread. Before iOS 18 they are read when the figure is made.
+    static func prepare(_ wardrobe: StageWardrobe) async {
+        guard #available(iOS 18.0, macOS 15.0, *), let body = CompanionBody(look: wardrobe.look) else { return }
+        for url in [body.url, body.hairURL(wardrobe.look)].compactMap({ $0 }) {
+            guard onStage[url]?.figure == nil, originals.object(forKey: url as NSURL) == nil else { continue }
+            if let figure = try? await Entity(contentsOf: url) { keep(figure, from: url) }
         }
     }
 
@@ -207,6 +221,11 @@ final class VisitCompanion {
         brim.position += anchors.brim - anchors.head
     }
 
+    /// Where its mouth is when it bites, with the size of its sculpture.
+    func bite(relativeTo room: Entity?) -> simd_float4x4 {
+        clothes.transformMatrix(relativeTo: room) * Transform(translation: body.bite).matrix
+    }
+
     func reset() {
         gaze = .zero
         var pose = CompanionPose()
@@ -215,14 +234,13 @@ final class VisitCompanion {
         apply(pose)
     }
 
-    func animate(time: Float, dt: Float, gazeTarget: SIMD2<Float>, typing: Bool, speech: Float, eat: Float, curious: Float, hop: Float) {
+    func animate(time: Float, dt: Float, gazeTarget: SIMD2<Float>, typing: Bool, speech: Float, meal: FeedingAct?, curious: Float, hop: Float) {
         gaze += (gazeTarget - gaze) * (1 - exp(-dt * 10))
         let voice = min(1, max(0, speech))
         let blinkTime = time.truncatingRemainder(dividingBy: 11.2)
         let close = min(abs(blinkTime - 2.11), abs(blinkTime - 6.38), abs(blinkTime - 9.26))
-        let peck = min(1, eat * 2.4)
         let nod = voice * sin(time * 7.5)
-        let pitch = -gaze.y * 0.11 + peck * 0.14 + nod * 0.024 + (typing ? 0.065 : 0)
+        let pitch = -gaze.y * 0.11 + nod * 0.024 + (typing ? 0.065 : 0)
         let yaw = gaze.x * 0.205 + 0.021 * sin(time * 0.94)
         let roll = curious * 0.094 + 0.012 * sin(time * 1.61)
         var pose = CompanionPose()
@@ -233,14 +251,15 @@ final class VisitCompanion {
         pose.headOffset.y = 0.003 * nod
         pose.gaze = gaze * 0.78
         pose.blink = min(1, max(0, (0.105 - close) / 0.075))
-        pose.mouth = max(voice, peck * (0.48 + 0.34 * sin(time * 18)))
+        pose.mouth = voice
         pose.brow = 0.68 * curious + 0.16 * nod - (typing ? 0.12 : 0)
         pose.brim = -min(0.038, max(0, hop * 0.14))
         pose.tuckBrim = tucksCrest
-        pose.left.raise = min(1, max(0, hop) * 3.2 + 0.10 * peck)
+        pose.left.raise = min(1, max(0, hop) * 3.2)
         pose.right.raise = pose.left.raise * 0.80
-        pose.left.reach = typing ? -0.55 : -0.16 * peck
-        pose.right.reach = typing ? -0.43 : -0.20 * peck
+        pose.left.reach = typing ? -0.55 : 0
+        pose.right.reach = typing ? -0.43 : 0
+        meal?.lead(&pose, body: body)
         apply(pose)
     }
 }

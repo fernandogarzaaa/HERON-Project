@@ -9,10 +9,17 @@ public enum TeamRequest: Sendable, Equatable {
     case connectKey(String, provider: String, model: String)
     /// The models on offer at an address. An empty key means the one saved for it; an empty address, the model in Settings.
     case offeredModels(provider: String, baseURL: String, key: String)
+    /// The apps for models on this Mac (Ollama, LM Studio), and making Heron itself use one of their models.
+    case localModels, useLocalModel(app: String, model: String)
     case accounts, addAccount(ModelAccountDraft), removeAccount(String), checkAccount(String)
     case signIn(String, method: String), signInStatus(String), signInCode(String, String), cancelSignIn(String)
     case startSkillCheck(String), skillCheck(String)
+    /// Which account and model the main agent answers with. An empty account keeps the provider; an empty model takes the account's own.
+    case chooseMain(account: String, model: String)
     case opinion(OpinionRequest)
+
+    /// A large model on this Mac takes minutes to load before its first answer.
+    var timeout: TimeInterval? { if case .useLocalModel = self { 600 } else { nil } }
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         func account(_ id: String, _ rest: String = "") -> String {
@@ -38,6 +45,8 @@ public enum TeamRequest: Sendable, Equatable {
             return ("POST", "/accounts/key", .object(["key": .string(key), "provider": .string(provider), "model": .string(model)]))
         case let .offeredModels(provider, baseURL, key):
             return ("POST", "/accounts/models", .object(["provider": .string(provider), "base_url": .string(baseURL), "key": .string(key)]))
+        case .localModels: return ("GET", "/accounts/local", nil)
+        case let .useLocalModel(app, model): return ("POST", "/accounts/local", .object(["id": .string(app), "model": .string(model)]))
         case .removeAccount(let id): return ("DELETE", account(id), nil)
         case .checkAccount(let id): return ("POST", account(id, "/check"), nothing)
         case let .signIn(id, method): return ("POST", account(id, "/login"), .object(["method": .string(method)]))
@@ -46,6 +55,8 @@ public enum TeamRequest: Sendable, Equatable {
         case .cancelSignIn(let id): return ("DELETE", account(id, "/login"), nil)
         case .startSkillCheck(let id): return ("POST", account(id, "/skill-check"), nothing)
         case .skillCheck(let id): return ("GET", account(id, "/skill-check"), nil)
+        case let .chooseMain(account, model):
+            return ("POST", "/accounts/main", .object(["account": .string(account), "model": .string(model)]))
         case .opinion(let request): return request.wire
         }
     }
@@ -276,11 +287,27 @@ public struct ModelAccounts: Sendable, Equatable, Decodable {
     public var accounts: [ModelAccount]
     public var presets: [Preset]
     public var clis: [CLI]
+    /// What the main agent answers with. nil from an older core.
+    public var main: MainAI?
 
-    public init(accounts: [ModelAccount] = [], presets: [Preset] = [], clis: [CLI] = []) {
+    public init(accounts: [ModelAccount] = [], presets: [Preset] = [], clis: [CLI] = [], main: MainAI? = nil) {
         self.accounts = accounts
         self.presets = presets
         self.clis = clis
+        self.main = main
+    }
+}
+
+/// The provider and model in Settings, and the account that is, when it is one of them.
+public struct MainAI: Sendable, Equatable, Decodable {
+    public var account: String?
+    public var name: String
+    public var model: String
+
+    public init(account: String? = nil, name: String = "", model: String = "") {
+        self.account = account
+        self.name = name
+        self.model = model
     }
 }
 
@@ -317,6 +344,36 @@ public struct ConnectedKey: Sendable, Equatable, Decodable {
     public var models: [String]
     /// Heron had no model before and uses this one now.
     public var main: Bool
+}
+
+/// An app that runs AI models on this Mac.
+public struct LocalModelApp: Sendable, Equatable, Decodable, Identifiable {
+    /// `ollama` or `lmstudio`.
+    public var id: String
+    public var name: String
+    public var running: Bool
+    /// The models that can do Heron's work.
+    public var models: [String]
+    /// It has models, but none that can use tools.
+    public var noTools: Bool
+    /// The one Heron itself uses now.
+    public var inUse: String?
+}
+
+/// What came of using a model on this Mac. It has answered once.
+public struct LocalModelStart: Sendable, Equatable, Decodable {
+    public var account: ModelAccount
+    /// What the owner can do for better answers, if anything.
+    public var note: String?
+}
+
+private struct LocalModelApps: Decodable { var servers: [LocalModelApp] }
+
+public extension CoreClientProtocol {
+    func localModels() async throws -> [LocalModelApp] { try CoreWire.decode(LocalModelApps.self, try await teams(.localModels)).servers }
+    func useLocalModel(app: String, model: String) async throws -> LocalModelStart {
+        try CoreWire.decode(LocalModelStart.self, try await teams(.useLocalModel(app: app, model: model)))
+    }
 }
 
 public struct ModelAccountCheck: Sendable, Equatable, Decodable {
@@ -390,6 +447,9 @@ public extension CoreClientProtocol {
     func checkModelAccount(id: String) async throws -> ModelAccountCheck { try await teams(.checkAccount(id), as: ModelAccountCheck.self) }
     func startModelSignIn(account: String, method: String) async throws -> ModelSignIn { try await teams(.signIn(account, method: method), as: ModelSignIn.self) }
     func modelSignIn(account: String) async throws -> ModelSignIn { try await teams(.signInStatus(account), as: ModelSignIn.self) }
+    func chooseMainAI(account: String, model: String) async throws -> MainAI {
+        try await teams(.chooseMain(account: account, model: model), as: MainAI.self)
+    }
     func startSkillCheck(account: String) async throws -> SkillCheck { try await teams(.startSkillCheck(account), as: SkillCheck.self) }
     func skillCheck(account: String) async throws -> SkillCheck { try await teams(.skillCheck(account), as: SkillCheck.self) }
 }

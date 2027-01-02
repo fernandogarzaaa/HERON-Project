@@ -54,11 +54,16 @@ yellow or a plum in their place.
 
 ## Travel and treats
 
+A Mobile Office room is this office in another style. Everyone keeps their desk, and furniture you arranged yourself
+stays. The iPhone shows the same office: both apps draw it with `shared/HeronVisit/Sources/HeronVisit/Office/`. If you change the
+room after a trip, the trip's style becomes the office's own. On an outdoor floor up to four other agents stand around the main one.
+
 The Mac and a paired iPhone share a room, a finish and a feeding count. Giving a treat
-on either device updates both. A new treat animates once in the same room. Opening
+on either device updates both. Heron eats a new treat once, in three bites, in the room or in the
+team's office, where it turns to you and the view comes closer for a moment. Opening
 the office again only shows the saved count. Changing an outfit gives a brief sparkle on either device.
-With Reduce Motion, a treat appears briefly
-and disappears without moving. On the Mac, an outdoor floor stands Heron in a real 3D place (a city roof, dunes, snowy
+With Reduce Motion, a treat is shown beside
+Heron's mouth and gets smaller with each bite, without moving. On the Mac, an outdoor floor stands Heron in a real 3D place (a city roof, dunes, snowy
 mountains, a lake or a garden), at the hour it is. The paper plane and steam also stay still.
 The Mac and iPhone share one window frame, without the planner’s overlapping panels.
 
@@ -72,12 +77,14 @@ A new agent gets a look of its own. Click it to change that; Heron too. See
 [Avatars](avatars.md). Models from a team that are not saved agents get a look
 too, but it cannot be changed.
 
-The room shows up to twelve characters.
+The room shows up to twelve characters. With more agents, the ones that wait for
+you are always among them, then the ones at work.
 
 ## Levels
 
 Heron counts the jobs each agent finishes, by kind: email, writing, code,
-research and so on. The kind an agent does most is what it is known for. Its
+research and so on. A job counts when it made or changed something, such as a
+file, a calendar entry or a sent message. An answer alone doesn't. The kind an agent does most is what it is known for. Its
 title, such as "Postmaster", stands over its name while it is free, and its
 level is on its card. Level 2 takes three finished jobs, level 3 six, level 4
 ten.

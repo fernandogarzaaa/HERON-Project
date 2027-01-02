@@ -124,7 +124,7 @@ struct MemoryImpactSheet: View {
             day = max(next.validThrough ?? Date(), Date())
             impact = next
         } catch {
-            failure = describe(error)
+            if !calledOff(error) { failure = describe(error) }
         }
     }
 
@@ -235,7 +235,7 @@ struct AnswerMemorySheet: View {
             let details = try await client.answerContext(session: session, position: position, answer: answer)
             guard !Task.isCancelled else { return }
             context = details
-        } catch { failure = describe(error) }
+        } catch { if !calledOff(error) { failure = describe(error) } }
     }
 
     private func ask(_ id: Int) async {

@@ -213,8 +213,9 @@ public enum RealityOffice {
         if let lamp = RealityFigure.load("desk_lamp.usdz") {
             lamp.position = SIMD3(0.30, 0.70, -0.12)
             lamp.scale = SIMD3(repeating: 0.72)
-            lamp.name = "lamp"
+            lamp.name = "desk_lamp"
             node.addChild(lamp)
+            node.addChild(lampGlow())
             let foot = VisitShaders.material(color: OfficeColor(0xA66947), finish: .satin)
             let base = ModelEntity(mesh: RealityMesh.cylinder(height: 0.018, radius: 0.074), materials: [foot])
             base.position = [0.30, OfficeInterior.desktop + 0.009, -0.12]
@@ -224,8 +225,47 @@ public enum RealityOffice {
         OfficeInterior.contact(in: node, at: [-0.34, OfficeInterior.desktop, 0.02], width: 0.46, depth: 0.34)
         OfficeInterior.contact(in: node, at: [0.10, OfficeInterior.desktop, 0.14], width: 0.19, depth: 0.16)
         node.addChild(foldedLetter())
+        node.addChild(newspaper())
         node.addChild(mugSteam())
         return node
+    }
+
+    /// The light of the desk lamp, off until it is tapped.
+    private static func lampGlow() -> Entity {
+        let glow = Entity()
+        glow.name = "lamp-glow"
+        glow.position = SIMD3(0.24, 0.98, -0.06)
+        var light = PointLightComponent(color: VisitPaint.rgb(1, 0.80, 0.55), intensity: 2_600)
+        light.attenuationRadius = 1.6
+        glow.components.set(light)
+        glow.isEnabled = false
+        return glow
+    }
+
+    /// Today's paper, folded once, for the morning briefing. Blocks of grey stand for columns and a picture, so nothing on it can be read as news.
+    private static func newspaper() -> Entity {
+        let paper = Entity()
+        paper.name = "newspaper"
+        // In front of the lamp, where neither the mug nor the folded letter covers it from Heron's usual camera.
+        paper.position = SIMD3(0.29, OfficeInterior.desktop, 0.20)
+        paper.orientation = simd_quatf(angle: 0.22, axis: SIMD3(0, 1, 0))
+        let sheet = OfficeColor(0xEFE8D8), ink = OfficeColor(0x8B857A), dark = OfficeColor(0x4A463F)
+        for (index, shift) in [Float(0), 0.004].enumerated() {
+            let layer = RealityParts.box(SIMD3(0.20 - shift, 0.005, 0.15 - shift), color: sheet, finish: .matte)
+            layer.position = SIMD3(0, 0.003 + Float(index) * 0.0055, 0)
+            paper.addChild(layer)
+        }
+        func print(_ x: Float, _ z: Float, _ width: Float, _ depth: Float, _ color: OfficeColor) {
+            let mark = RealityParts.box(SIMD3(width, 0.0008, depth), color: color, finish: .matte)
+            mark.position = SIMD3(x, 0.0114, z)
+            paper.addChild(mark)
+        }
+        print(0, -0.056, 0.15, 0.014, dark)
+        print(-0.045, -0.006, 0.08, 0.052, ink)
+        for row in 0..<7 { print(0.048, -0.030 + Float(row) * 0.014, 0.078, 0.005, ink) }
+        for row in 0..<3 { print(-0.045, 0.034 + Float(row) * 0.012, 0.08, 0.005, ink) }
+        OfficeInterior.contact(in: paper, at: .zero, width: 0.25, depth: 0.20)
+        return paper
     }
 
     private static func fillMug(_ mug: Entity) {

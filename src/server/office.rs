@@ -202,15 +202,18 @@ fn office(st: &super::ServerState) -> Result<Value> {
         if let Some(mut a) = activity(store, &sid, last.get(&sid).map(|e| &**e), going(&sid), asks.get(&sid)) {
             a.outside = outside(&sid);
             let own = crate::agents::session_agent(store, &sid);
-            if let Some(agent) = crate::agents::at_work(&sid) {
-                // The one it was handed to does it, and the chat's own agent waits for the answer.
-                if a.doing != Doing::Waiting {
-                    a = Activity { outside: a.outside, ..Activity::new(Doing::Working, &sid) };
-                }
+            let handed = crate::agents::at_work(&sid);
+            // Those it was handed to do it, and the chat's own agent waits for the answer. A question
+            // belongs to the one that asks it.
+            let asks = crate::agents::who_asks(&sid).filter(|_| a.doing == Doing::Waiting).unwrap_or_else(|| own.clone());
+            for who in handed.iter().filter(|who| **who != asks) {
+                found.entry(who.clone()).or_default().push(Activity { outside: a.outside, ..Activity::new(Doing::Working, &sid) });
+            }
+            if !handed.is_empty() && (asks != own || a.doing != Doing::Waiting) {
                 found.entry(own).or_default().push(Activity { outside: a.outside, ..Activity::new(Doing::Listening, &sid) });
-                found.entry(agent).or_default().push(a);
-            } else {
-                found.entry(own).or_default().push(a);
+            }
+            if handed.is_empty() || a.doing == Doing::Waiting {
+                found.entry(asks).or_default().push(a);
             }
         }
     }
@@ -218,7 +221,7 @@ fn office(st: &super::ServerState) -> Result<Value> {
     for p in store.pending_approvals()? {
         let mut a = Activity::new(Doing::Waiting, &p.session_id).using(Some(&p.tool), Some(&p.summary));
         a.outside = p.tainted;
-        let who = crate::agents::at_work(&p.session_id).unwrap_or_else(|| crate::agents::session_agent(store, &p.session_id));
+        let who = crate::agents::who_asks(&p.session_id).unwrap_or_else(|| crate::agents::session_agent(store, &p.session_id));
         found.entry(who).or_default().push(a);
     }
 
@@ -255,12 +258,26 @@ fn office(st: &super::ServerState) -> Result<Value> {
                 "team": a.as_ref().is_some_and(|a| a.team), "outside": a.as_ref().is_some_and(|a| a.outside)})
         })
         .collect();
+    let rows = pressing_first(rows);
     let choices = crate::lake::choices(store);
     let season = crate::lake::season_now(&choices, &clock.day).1;
     // An office shows its first twelve, so only they talk.
     free.retain(|f| rows.iter().take(SHOWN).any(|r| r["id"] == f.id));
     let talk = if choices.small_talk { small_talk::talk(&free, season, clock.now) } else { None };
     Ok(json!({"agents": rows, "board": board, "talk": talk}))
+}
+
+/// An office that can't show everyone shows Heron, then who waits for the owner, then who works or is stuck, then the
+/// free ones. While everyone fits, the order stays as it is, and so does each one's desk.
+fn pressing_first(mut rows: Vec<Value>) -> Vec<Value> {
+    if rows.len() > SHOWN {
+        rows[1..].sort_by_key(|row| match row["state"].as_str() {
+            Some("waiting") => 0,
+            Some("idle") => 2,
+            _ => 1,
+        });
+    }
+    rows
 }
 
 /// Choose how an agent makes small talk. It changes nothing about its work.
@@ -282,19 +299,41 @@ pub(super) async fn get_lake(State(st): super::S) -> super::ApiResult {
         .filter(|r| r.status == "running" && (running.contains(&r.id) || st.app.runs.contains(&r.session_id)))
         .map(|r| r.started)
         .collect();
-    Ok(Json(crate::lake::now(&st.app.store, &st.app.cfg(), &crate::brief::Clock::local_now(), &going)?))
+    let mut lake = crate::lake::now(&st.app.store, &st.app.cfg(), &crate::brief::Clock::local_now(), &going)?;
+    // What Heron itself does, as the office says it. The office lists it first.
+    lake["heron"] = office(&st)?["agents"][0]["state"].clone();
+    Ok(Json(lake))
 }
 
-/// Heron fishes on the lake while the owner works for `minutes`. Nothing else changes.
+/// Heron reads beside the owner while they work for `minutes`. Nothing else changes.
 pub(super) async fn start_focus(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    if b["phase"].is_string() {
+        let _ = share_focus(State(st.clone()), Json(b)).await?;
+        return get_lake(State(st)).await;
+    }
     let minutes = b["minutes"].as_i64().filter(|m| crate::focus::LENGTH.contains(m)).ok_or_else(|| super::bad("Choose between 5 and 180 minutes."))?;
     crate::focus::start(&st.app.store, &crate::brief::Clock::local_now(), minutes)?;
+    focus_changed(&st);
     get_lake(State(st)).await
+}
+
+/// The one focus timer, as it is after the owner changed it in the Mac app or on the phone. It is company and permits nothing.
+pub(super) async fn share_focus(State(st): super::S, Json(b): Json<Value>) -> super::ApiResult {
+    let session: crate::focus::Session = serde_json::from_value(b).map_err(|_| super::bad("That is not a focus timer."))?;
+    let now = crate::focus::share(&st.app.store, &crate::brief::Clock::local_now(), &session)?.map_err(super::bad)?;
+    focus_changed(&st);
+    Ok(Json(now))
+}
+
+/// So that the other device shows the same timer.
+fn focus_changed(st: &super::ServerState) {
+    st.app.events.publish("", "", json!({"type": "focus_changed"}));
 }
 
 /// Stop early. It is not counted, and nothing is lost.
 pub(super) async fn stop_focus(State(st): super::S) -> super::ApiResult {
     crate::focus::stop(&st.app.store, &crate::brief::Clock::local_now())?;
+    focus_changed(&st);
     get_lake(State(st)).await
 }
 
@@ -320,7 +359,7 @@ pub(super) async fn finished(State(st): super::S) -> super::ApiResult {
 }
 
 /// The room as the owner arranged it. What a plan leaves out comes from its style.
-async fn get_room(State(st): super::S) -> super::ApiResult {
+pub(super) async fn get_room(State(st): super::S) -> super::ApiResult {
     Ok(Json(json!({"plan": plans::load(&st.app.store)})))
 }
 
@@ -375,4 +414,18 @@ pub(super) fn routes() -> Router<Arc<super::ServerState>> {
         .route("/lake", get(get_lake).post(set_lake))
         .route("/lake/focus", post(start_focus).delete(stop_focus))
         .route("/lake/pictures", get(lake_pictures))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_that_waits_is_never_cut_from_a_full_office() {
+        let row = |id: usize, state: &str| json!({"id": id, "state": state});
+        let ids = |rows: Vec<Value>| rows.iter().map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>();
+        let crowd = |n: usize| (0..n).map(|i| row(i, if i == n - 1 { "waiting" } else if i == n - 2 { "working" } else { "idle" })).collect::<Vec<_>>();
+        assert_eq!(ids(pressing_first(crowd(SHOWN))), (0..12).collect::<Vec<_>>(), "everyone fits, so nobody moves");
+        assert_eq!(ids(pressing_first(crowd(14)))[..5], [0, 13, 12, 1, 2]);
+    }
 }

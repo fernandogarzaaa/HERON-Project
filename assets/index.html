@@ -51,7 +51,7 @@ h1,h2,h3{font-family:var(--sans);font-weight:600;letter-spacing:-.005em;margin:0
 .brand{display:flex;align-items:center;gap:11px;padding:0 8px 14px}
 .brand b{display:block;font-weight:600;font-size:16px;line-height:1.25;overflow-wrap:anywhere}
 [data-assistant]{overflow-wrap:anywhere}
-.brand span{display:block;font-size:12.5px;line-height:1.35;color:var(--ink2)}
+.brand span{display:block;font-size:13.5px;line-height:1.35;color:var(--ink2)}
 /* Heron's avatar: the state shows without reading, by colour and motion */
 .av{width:36px;height:36px;flex:none;color:var(--slate);overflow:visible}
 .av circle{transform-origin:50% 50%;transform-box:fill-box}
@@ -129,7 +129,7 @@ nav [data-view="usage"]{margin-top:12px}
   #feature-tour .tour-top{font-size:14px}
   #feature-tour .foot button{min-height:44px;padding-inline:10px}
 }
-.count{margin-left:auto;font-size:12.5px;font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
+.count{margin-left:auto;font-size:13.5px;font-weight:500;color:var(--ink2);font-variant-numeric:tabular-nums}
 #wait-n{font-weight:600;background:var(--talon-soft);color:var(--talon-ink);border-radius:9px;padding:0 7px;line-height:18px}
 .rail .rail-h{margin:0;font:600 12.5px/1 var(--sans);color:var(--muted);padding:14px 10px 6px}
 .sessions{flex:1;overflow:auto;min-height:7rem;display:flex;flex-direction:column;gap:1px}
@@ -142,7 +142,7 @@ nav [data-view="usage"]{margin-top:12px}
 .runs button{display:flex;gap:12px;align-items:baseline;width:100%;min-height:42px;padding:9px 14px;border:0;background:none;text-align:left;color:var(--ink)}
 .runs button:hover{background:var(--hover)}
 .runs b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.runs span,.runs time{flex:none;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.runs span,.runs time{flex:none;font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .runs span{flex-shrink:1;max-width:50%}
 .ch-only{display:inline-flex;gap:8px;align-items:center;margin:0 0 6px;font-size:14px;color:var(--ink2);min-height:32px}
 .ch-only input{width:16px;height:16px;accent-color:var(--slate)}
@@ -155,13 +155,13 @@ nav [data-view="usage"]{margin-top:12px}
 .ch-job li+li{border-top:1px solid var(--line)}
 .ch-job li>div{flex:1;min-width:0}
 .ch-job li p{margin:0;overflow-wrap:anywhere}
-.ch-job li small{display:block;color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.ch-job li small{display:block;color:var(--muted);font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
 .ch-job .btn{flex:none;padding:4px 12px;font-size:13.5px}
 .ch-diff{margin:0 0 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:auto;max-height:320px;font:12.5px/1.55 var(--mono)}
 .ch-diff div{padding:0 12px;white-space:pre;width:max-content;min-width:100%}
 .ch-diff .a{background:var(--ok-soft);color:var(--ok)}.ch-diff .r{background:var(--danger-soft);color:var(--danger)}.ch-diff .h{color:var(--muted)}
 .sessions p{color:var(--muted);font-size:13.5px;padding:4px 10px;margin:0}
-.rail footer{font-size:12.5px;color:var(--ink2);padding:10px 10px 0;border-top:1px solid var(--line);margin-top:8px;overflow-wrap:anywhere}
+.rail footer{font-size:13.5px;color:var(--ink2);padding:10px 10px 0;border-top:1px solid var(--line);margin-top:8px;overflow-wrap:anywhere}
 
 /* ---------- main ---------- */
 main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
@@ -170,12 +170,12 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .menu{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E");display:none;border:0;background:none;border-radius:8px;width:40px;height:40px;margin-left:-10px;place-items:center}
 .menu::before{background:var(--ink)}
 .modes{display:flex;gap:2px;padding:2px;border-radius:8px;background:var(--press)}
-.modes button{border:0;background:none;padding:4px 11px;border-radius:6px;font-size:13px;color:var(--ink2)}
+.modes button{border:0;background:none;padding:4px 11px;border-radius:6px;font-size:13.5px;color:var(--ink2)}
 .modes button:hover{color:var(--ink)}
 .modes button[aria-pressed="true"]{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.16)}
 @media (prefers-color-scheme:dark){.modes button[aria-pressed="true"]{background:#463B34}}
 .modes button[data-mode="yolo"][aria-pressed="true"]{background:var(--danger);color:var(--danger-ink)}
-.ghost{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:4px 11px;font-size:13px}
+.ghost{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:4px 11px;font-size:13.5px}
 .ghost:hover{border-color:var(--muted)}
 .view{flex:1;overflow:auto;min-height:0}
 .view[hidden]{display:none}
@@ -236,7 +236,7 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .panel li{display:flex;gap:11px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .panel li:first-child{border-top:0}
 .panel li>span:first-of-type{flex:1;min-width:0}
-.panel li small{display:block;color:var(--muted);font-size:13px}
+.panel li small{display:block;color:var(--muted);font-size:13.5px}
 .panel li time{flex:none;width:9.5em;color:var(--ink2);font-size:13.5px;line-height:1.7;font-variant-numeric:tabular-nums}
 .panel li.ticked{color:var(--muted);transition:color var(--std)}
 .panel li.ticked>span:first-of-type{flex:0 1 auto;margin-right:auto}
@@ -250,7 +250,7 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .check:hover{border-color:var(--slate)}
 .check:checked{border-color:var(--slate);background:var(--slate) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center/14px no-repeat}
 @media (prefers-color-scheme:dark){.check:checked{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23071A33' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E")}}
-.tag{flex:none;font-size:12.5px;font-weight:500;line-height:20px;padding:0 7px;border-radius:5px;background:var(--raised);color:var(--ink2);white-space:nowrap}
+.tag{flex:none;font-size:13.5px;font-weight:500;line-height:20px;padding:0 7px;border-radius:5px;background:var(--raised);color:var(--ink2);white-space:nowrap}
 .tag.late{background:var(--danger-soft);color:var(--danger)}
 .tag.good{background:var(--ok-soft);color:var(--ok)}
 .empty>div>.offer:last-child{margin-bottom:16px}
@@ -285,7 +285,7 @@ main{display:flex;flex-direction:column;min-width:0;height:100vh;height:100dvh}
 .src .inline{margin-bottom:8px}
 .src .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .src .btn{padding:6px 12px;font-size:14px}
-.src small{display:block;color:var(--muted);font-size:13px;margin-top:8px;max-width:64ch}
+.src small{display:block;color:var(--muted);font-size:13.5px;margin-top:8px;max-width:64ch}
 .src ul{margin:10px 0 0;padding-left:1.2em;font-size:14.5px}
 .src .fail{margin:10px 0 0;font-size:14px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
@@ -361,13 +361,109 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .owncopy .field{max-width:560px}
 .owncopy .list b{display:block}.owncopy .list div span{color:var(--muted);font-size:13.5px}
 .owncopy input[type=text]{width:100%}
-.src textarea,#t-goal{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
+.src textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .src .field{margin-bottom:10px}
-.agent summary{cursor:pointer}
-.agent summary h4{display:inline}
-.agent summary .st{margin:0 0 0 8px}
-.agent form{margin-top:12px}
-.page #t-new{margin-top:20px}
+/* the Agents page: one box to start work, a card for each agent, and a profile behind each card */
+.work{margin-top:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:12px 14px}
+.work:has(>textarea:focus){border-color:var(--slate);box-shadow:0 0 0 2px var(--slate)}
+.work>textarea{display:block;width:100%;border:0;background:none;resize:none;field-sizing:content;min-height:2.2em;max-height:30vh;padding:4px 0;font-size:16px}
+.work>textarea,.work>textarea:focus-visible{outline:2px solid transparent}
+.work-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px}
+.work .pick{padding:6px 0}
+.picked{display:flex;align-items:center;gap:12px;background:var(--raised);border-radius:10px;padding:10px 14px;margin-top:8px}
+.picked .faces{display:flex;flex:none}.picked .faces .face+.face{margin-left:-10px}
+.picked p{flex:1;min-width:0;margin:0;font-weight:500;overflow-wrap:anywhere}
+.pop{position:relative}
+.pop>summary{list-style:none;cursor:pointer;width:max-content;max-width:100%}
+.pop>summary::-webkit-details-marker{display:none}
+#w-who>summary::after{content:" ▾";color:var(--muted)}
+.pop-box{position:absolute;z-index:6;top:calc(100% + 4px);left:0;display:flex;flex-direction:column;gap:2px;padding:8px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);width:max-content;max-width:min(340px,calc(100vw - 72px))}
+.pop-box button{display:block;width:100%;border:0;background:none;text-align:left;border-radius:8px;padding:7px 10px;font-size:14px}
+.pop-box button:hover{background:var(--hover)}
+.pop-box button[aria-pressed="true"]{background:var(--slate-soft)}
+.pop-box button span{display:block;color:var(--muted);font-size:13px}
+.pop-box .chips{display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid var(--line);padding:8px 2px 2px;margin-top:4px}
+.pop-box .chips p{flex:1 0 100%;margin:0;color:var(--muted);font-size:13px}
+.pop-box .chips button{width:auto;display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:4px 10px 4px 5px}
+.pop-box .chips .face{width:24px;height:24px}
+.cards-a{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.acard{position:relative;display:flex;align-items:center;gap:10px;min-width:0;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:14px}
+.acard:hover{border-color:var(--muted)}
+.acard.wait{border-color:var(--talon)}
+.acard .open{flex:1;min-width:0;display:flex;align-items:center;gap:14px;border:0;background:none;padding:0;text-align:left}
+.acard .open::after{content:"";position:absolute;inset:0;border-radius:12px}
+.acard .open:focus-visible{outline:none}.acard .open:focus-visible::after{outline:3px solid color-mix(in srgb,var(--slate) 55%,transparent)}
+.acard .face,.who-head .face{width:60px;height:60px}
+.acard .words{display:block;min-width:0;overflow-wrap:anywhere}
+.acard .words>b{display:block;font-size:16px}
+.acard .words>span{display:block;color:var(--ink2);font-size:13.5px}
+.acard .words>.state,.state{font-size:13px;color:var(--ink2);margin-top:3px}
+.state::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
+.acard .words>.state.working,.state.working{color:var(--ink);font-weight:600}.state.working::before{background:var(--slate)}
+.acard .words>.state.waiting,.state.waiting{color:var(--talon-ink);font-weight:600}.state.waiting::before{background:var(--talon)}
+.state.stopped::before{background:var(--danger)}
+.acard>.btn{position:relative;z-index:1;flex:none;align-self:flex-end}
+.acard>.pop{position:absolute;z-index:2;top:8px;right:8px}
+.acard>.pop[open]{z-index:6}
+.acard .words>b{padding-right:28px}
+.acard>.pop>summary,.acct .pop>summary{padding:2px 9px;border-radius:6px;color:var(--ink2);font-weight:700}
+.acard>.pop>summary:hover,.acct .pop>summary:hover{background:var(--hover)}
+.acard>.pop .pop-box,.acct .pop-box{left:auto;right:0}
+.cards-a>.add{border:1px dashed var(--muted);border-radius:12px;background:none;min-height:90px;color:var(--ink2)}
+.cards-a>.add:hover{background:var(--hover);color:var(--ink)}
+.old{margin-top:12px}.old>summary{cursor:pointer;width:max-content}.old .list{margin-top:8px}
+.old li{align-items:center;flex-wrap:wrap}
+#g-list button::after{content:"›";color:var(--muted)}
+.runs button span.due{color:var(--talon-ink);font-weight:600}
+#g-more{margin:0 0 8px}
+.acc-line{display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--ink2);font-size:14px;margin:22px 0 0}
+.acc-line.ok::before{content:"✓";color:var(--ok);font-weight:700}
+#k-page a{color:var(--slate)}
+.sheet details.pop{border:0;padding:0}
+.ask-change{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px}
+.ask-change .field{flex:1;min-width:min(100%,260px);margin:0}
+.ask-change .field textarea{display:block;resize:none;field-sizing:content;max-height:30vh}
+.who-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:6px}
+.who-head .face{width:96px;height:96px}
+.who-head>div{flex:1;min-width:150px;overflow-wrap:anywhere}
+.who-head p{margin:0;color:var(--ink2)}
+.sheet .grid2 .field{margin-bottom:6px}
+.sheet .st{color:var(--muted);font-size:14px;margin:4px 0}
+.sheet input:not([type=checkbox]),.sheet select,.sheet textarea{max-width:100%}
+.sheet details.prow{padding:0}
+.sheet .prow>summary{display:flex;align-items:baseline;gap:4px 14px;padding:11px 0;list-style:none}
+.sheet .prow>summary::-webkit-details-marker{display:none}
+.sheet .prow>summary b{flex:none;width:11.5em;font-size:14px}
+.sheet .prow>summary span{flex:1;min-width:0;color:var(--ink2);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sheet .prow>summary::after{content:"›";color:var(--muted)}
+.sheet .prow[open]>summary::after{transform:rotate(90deg)}
+@media(max-width:540px){.sheet .prow>summary{flex-wrap:wrap}.sheet .prow>summary b{width:auto;flex:1 0 calc(100% - 30px)}.sheet .prow>summary::after{margin-top:-1.4em;order:-1;margin-left:auto}.sheet .prow>summary b{order:-2}}
+.ask-change+div{margin-bottom:10px}
+.prow .row,.change .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.change{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:12px 14px;margin:8px 0}
+.change p{margin:0 0 8px;overflow-wrap:anywhere;white-space:pre-wrap}
+.change .faces .face{width:48px;height:48px;margin-right:8px}
+.tiles-a{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-bottom:10px}
+.tiles-a button{border:1px solid transparent;border-radius:10px;background:none;padding:8px 4px;display:flex;flex-direction:column;align-items:center;gap:2px;overflow-wrap:anywhere;font-size:13px}
+.tiles-a button:hover{background:var(--hover);border-color:var(--line)}
+.tiles-a .face{width:56px;height:56px}
+.tiles-a span{color:var(--muted);font-size:12.5px;line-height:1.3}
+.sheet.narrow{width:min(520px,calc(100vw - 32px))}
+#sheet:has(.foot.stay){scroll-padding-bottom:76px}
+.sheet .foot.stay{position:sticky;bottom:0;z-index:2;margin:20px -24px -24px;padding:12px 24px;background:var(--paper);border-top:1px solid var(--line)}
+.sum{display:flex;gap:14px;align-items:flex-start}.sum>.face{width:72px;height:72px;flex:none}.sum>div{flex:1;min-width:0}.sum .field{margin-bottom:8px}
+.drafted{scroll-margin-bottom:76px}.drafted .two{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:4px 0 10px;overflow-wrap:anywhere}
+.sheet .drafted details{margin-top:12px;border:0;padding:0}
+.acct{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:10px 14px;margin-bottom:8px}
+.acct .head{display:flex;align-items:center;gap:12px}
+.acct .head>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.acct small{display:block;color:var(--muted);font-size:13px}
+.acct .ok{color:var(--ok);font-size:13.5px;font-weight:600}.acct .bad{color:var(--danger);font-size:13.5px;font-weight:600}
+.acct .pop-box{min-width:200px}
+.acct .st{margin:6px 0 0}
+.inline-field{display:flex;align-items:flex-end;gap:8px}
+.inline-field .field{flex:1;min-width:0}.inline-field .btn{margin-bottom:16px}
+#k-more,#m-more{margin-bottom:10px}
 .src h4+.grid2{margin-top:10px}
 #u-bots td{vertical-align:middle;overflow-wrap:anywhere;white-space:normal}
 #u-bots input{font:inherit;width:100%;max-width:120px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
@@ -401,7 +497,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .step button{all:unset;cursor:pointer;display:block;width:100%}
 .step button:focus-visible{outline:2px solid var(--slate);outline-offset:2px;border-radius:4px}
 .step b{font-weight:500;color:var(--ink)}
-.step .what{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+.step .what{font-family:var(--mono);font-size:13.5px;overflow-wrap:anywhere}
 .step .res{display:none;margin:4px 0 6px;padding:8px 11px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 .step.open .res{display:block}
 .step.err .res{display:block;color:var(--danger);background:var(--danger-soft)}
@@ -413,7 +509,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .ask h3{font:600 17px/1.3 var(--sans)}
 .ask .why{margin:4px 0 0;color:var(--ink2);font-size:14px}
 .ask .outside{margin:10px 0 0;padding:8px 11px;border-radius:6px;background:var(--outside-soft);color:var(--outside);font-size:14px}
-.grant{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.grant>div{min-width:0}.grant span{overflow-wrap:anywhere}.grant small{display:block;margin-top:2px;color:var(--muted);font-size:13px}.grant .btn{flex:none}
+.grant{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.grant>div{min-width:0}.grant span{overflow-wrap:anywhere}.grant small{display:block;margin-top:2px;color:var(--muted);font-size:13.5px}.grant .btn{flex:none}
 .sure{margin-top:12px;padding:12px 14px;border:1px solid var(--danger);border-radius:10px}
 .ask .sure .warn,.sure .warn{color:var(--ink);font-weight:400;font-size:14px;margin:0 0 12px}
 .sure .choice{padding:12px 0;border-top:1px solid var(--line)}.sure .choice .warn{overflow-wrap:anywhere}.sure .choice .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
@@ -435,10 +531,10 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .composer form:focus-within{border-color:var(--slate)}
 .composer textarea{flex:1;min-width:0;resize:none;max-height:38vh;min-height:38px;padding:8px 9px;border:0;background:none;line-height:1.45;outline:none}
 .composer .btn{min-height:38px;padding:0 16px;border-radius:9px}
-.composer small{display:block;max-width:720px;margin:8px auto 0;padding:0 10px;color:var(--muted);font-size:12.5px}
+.composer small{display:block;max-width:720px;margin:8px auto 0;padding:0 10px;color:var(--muted);font-size:13.5px}
 .shares{max-width:720px;margin:0 auto 8px;display:flex;flex-wrap:wrap;gap:6px}
 .shares:empty{display:none}
-.shares span{display:flex;align-items:center;gap:6px;max-width:260px;padding:3px 4px 3px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:13px}
+.shares span{display:flex;align-items:center;gap:6px;max-width:260px;padding:3px 4px 3px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:13.5px}
 .shares b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .shares button{border:0;background:none;color:var(--muted);cursor:pointer;min-width:24px;min-height:24px}
 .waits{max-width:720px;margin:0 auto 8px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
@@ -446,7 +542,7 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .waits div{display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap;padding:8px 12px;font-size:14px}
 .waits div+div{border-top:1px solid var(--line)}
 .waits p{flex:1 1 220px;min-width:0;margin:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.waits small{margin:0;padding:0;font-size:12.5px;max-width:none;flex:0 0 100%;order:9}
+.waits small{margin:0;padding:0;font-size:13.5px;max-width:none;flex:0 0 100%;order:9}
 .composer.dropping form{border-color:var(--slate);border-style:dashed}
 .stop{background:var(--surface);color:var(--danger);border-color:var(--danger)}
 
@@ -456,24 +552,23 @@ td select{padding:4px 8px;border:1px solid var(--line);border-radius:6px;backgro
 .field{display:block;margin:0 0 16px}
 .field span{display:block;font-weight:500;font-size:14px;margin-bottom:5px}
 .models{display:flex;gap:8px;margin-top:6px}.models select{flex:1;min-width:0}.models button{flex:none}
-.field small{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+.field small{display:block;color:var(--muted);font-size:13.5px;margin-top:4px}
 .field input,.field select,.inline input,.inline select{width:100%;padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
 .field textarea{width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);resize:vertical}
 .inline{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
 .inline input{flex:1;min-width:180px}
 .inline select{width:auto}
-#a-starter{max-width:100%}
 .list{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
 .list li{display:flex;gap:12px;align-items:flex-start;padding:11px 16px;border-bottom:1px solid var(--line)}
 .list li.blank{display:block}
 .list li:last-child{border-bottom:0}
 .list .body{flex:1;min-width:0;overflow-wrap:anywhere}
-.list .meta{display:block;color:var(--muted);font-size:13px;margin-top:2px}
+.list .meta{display:block;color:var(--muted);font-size:13.5px;margin-top:2px}
 .list .x{border:0;background:none;color:var(--muted);padding:2px 6px;border-radius:5px;font-size:13.5px;flex:none}
 .list .x:hover{color:var(--danger);background:var(--danger-soft)}
 .list .tag{margin-top:1px}
 .list .done .body{color:var(--muted);text-decoration:line-through}
-.kind{display:inline-block;font-size:12.5px;color:var(--ink2);background:var(--raised);border-radius:5px;padding:0 7px;margin-right:8px;line-height:20px}
+.kind{display:inline-block;font-size:13.5px;color:var(--ink2);background:var(--raised);border-radius:5px;padding:0 7px;margin-right:8px;line-height:20px}
 .blank{color:var(--ink2);padding:18px 16px;list-style:none}
 div>.blank{padding-left:0}
 .page h3{font:600 15px/1.3 var(--sans);margin:28px 0 10px}
@@ -494,7 +589,7 @@ div>.blank{padding-left:0}
 #v-awareness .btn{max-width:100%;white-space:normal}
 #aw-pro-note,#aw-mode-info{overflow-wrap:anywhere}
 .presets{display:flex;gap:6px;flex-wrap:wrap;margin:-8px 0 16px}
-.presets button{font-size:13px;padding:3px 10px}
+.presets button{font-size:13.5px;padding:3px 10px}
 .saved{color:var(--ok);font-weight:500;margin-left:10px}
 table{width:100%;border-collapse:collapse;font-size:14px}
 #audit table{min-width:640px}
@@ -524,7 +619,7 @@ td.m{font:12.5px/1.5 var(--mono)}
   .composer form:has(#add:not([hidden])) textarea{flex-basis:100%}
   .composer form:has(#add:not([hidden])) #attach{display:none}
   .waits .link{min-height:32px}
-  .composer textarea,#u-bots input,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
+  .composer textarea,.work>textarea,#u-bots input,.field input,.field select,.field textarea,.inline input,.inline select{font-size:16px}
   .col{padding:20px 16px 32px}
   .empty h2{font-size:28px}
   .lake{height:140px;margin-bottom:16px}
@@ -540,9 +635,9 @@ td.m{font:12.5px/1.5 var(--mono)}
 /* usage */
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:14px 0 22px}
 .tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
-.tile h4{margin:0 0 6px;font-size:13px;font-weight:600;color:var(--muted)}
+.tile h4{margin:0 0 6px;font-size:13.5px;font-weight:600;color:var(--muted)}
 .tile b{display:block;font-size:24px;line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.tile small{display:block;color:var(--muted);font-size:13px;margin-top:4px;font-variant-numeric:tabular-nums}
+.tile small{display:block;color:var(--muted);font-size:13.5px;margin-top:4px;font-variant-numeric:tabular-nums}
 .meter{height:8px;border-radius:999px;background:var(--slate-soft);margin-top:10px;overflow:hidden}
 .meter i{display:block;height:100%;border-radius:999px;background:var(--slate);transition:width .3s ease}
 .meter.low i{background:var(--talon)}.meter.out i{background:var(--danger)}
@@ -636,22 +731,22 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 .cite:hover{background:var(--slate);color:var(--slate-ink)}
 .cited{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 12px;padding:0;list-style:none}
 .cited li{min-width:0;max-width:100%}
-.cited li:first-child{font-size:13px;color:var(--muted);margin-right:2px}
-.cited button{display:block;max-width:100%;padding:4px 10px 4px 5px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cited li:first-child{font-size:13.5px;color:var(--muted);margin-right:2px}
+.cited button{display:block;max-width:100%;padding:4px 10px 4px 5px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13.5px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cited button:hover{border-color:var(--muted);color:var(--ink)}
 .cited button b{display:inline-block;min-width:17px;margin-right:6px;border-radius:5px;background:var(--slate-soft);color:var(--slate);font:600 11.5px/17px var(--sans);text-align:center}
 .sheet .passage{margin:0 0 6px;padding:2px 0 2px 14px;border-left:3px solid var(--outside);white-space:pre-wrap;overflow-wrap:anywhere;max-height:46vh;overflow:auto;overscroll-behavior:contain}
-.sheet .where{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.sheet .where{font-size:13.5px;color:var(--muted);overflow-wrap:anywhere}
 .folders{list-style:none;margin:0 0 12px;padding:0;border:1px solid var(--line);border-radius:10px}
 .folders li{display:flex;gap:12px;align-items:center;padding:10px 14px}
 .folders li+li{border-top:1px solid var(--line)}
 .folders div{flex:1;min-width:0}
 .folders b{display:block;font-weight:600;overflow-wrap:anywhere}
-.folders small{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.folders small{display:block;color:var(--muted);font-size:13.5px;overflow-wrap:anywhere}
 .folders progress,.reading progress{width:100%;height:6px;accent-color:var(--slate)}
 .reading{margin:0 0 12px;font-size:13.5px;color:var(--ink2)}
 .acts{display:flex;gap:6px;margin:-2px 0 14px}
-.acts button{border:1px solid transparent;background:none;color:var(--muted);border-radius:7px;padding:5px 10px;font-size:13px;min-height:32px;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+.acts button{border:1px solid transparent;background:none;color:var(--muted);border-radius:7px;padding:5px 10px;font-size:13.5px;min-height:32px;transition:background-color .15s ease,color .15s ease,border-color .15s ease}
 #thread.ro .second{display:none}
 .acts button:hover,.acts button:focus-visible{color:var(--ink);background:var(--surface);border-color:var(--line)}
 /* ---------- the office ---------- */
@@ -763,59 +858,30 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
 
   <section class="view page" id="v-agents" hidden><div class="col">
     <h2>Agents</h2>
-    <p>Each agent can run on its own AI provider and model. Put two to four of them on one task and they work it out in a chat you can read and join.</p>
-    <h3 class="part">Team chats</h3>
-    <ul class="list" id="t-list"></ul>
-    <form id="t-new">
-      <label class="field"><span>What should the team do?</span><textarea id="t-goal" rows="3" placeholder="e.g. Add a dark mode to the site in this folder, with tests"></textarea></label>
-      <div role="group" aria-labelledby="t-who"><b id="t-who">Who is on the team</b><div id="t-picks"></div></div>
-      <div id="t-roles"></div>
-      <div class="owncopy" id="t-copy"></div>
-      <button class="btn" id="t-go">Start the team</button>
+    <form class="work" id="t-new">
+      <textarea id="t-goal" rows="1" aria-label="What do you want done?" placeholder="What do you want done?"></textarea>
+      <div class="picked" id="w-pick" role="status" hidden></div>
+      <div id="w-team" hidden>
+        <div role="group" aria-labelledby="t-who"><b id="t-who">Who is on the team</b><div id="t-picks"></div></div>
+        <div id="t-roles"></div>
+        <div class="owncopy" id="t-copy"></div>
+      </div>
+      <div class="work-foot">
+        <details class="pop" id="w-who"><summary class="btn quiet" id="w-who-now">Who</summary><div class="pop-box" id="w-who-box"></div></details>
+        <button class="btn" id="t-go">Start</button>
+      </div>
       <div class="fail" id="t-err" role="alert" hidden></div>
     </form>
-    <h3 class="part">Second opinion</h3>
-    <p>Ask several AIs the same question. They answer on their own, read each other’s answers and argue, and Heron shows you where they still disagree.</p>
-    <ul class="list" id="so-list"></ul>
-    <button class="btn quiet" type="button" id="so-new">Ask several AIs</button>
     <h3 class="part">Your agents</h3>
-    <div id="a-list"></div>
-    <form class="inline" id="a-add">
-      <select id="a-starter" aria-label="Template for the new agent" disabled><option value="">No template</option></select>
-      <input id="a-name" aria-label="Name of the new agent" placeholder="Name a new agent" required>
-      <button class="btn quiet" id="a-create">Add agent</button>
-    </form>
-    <div class="fail" id="a-starter-error" role="alert" hidden></div>
-    <button type="button" class="btn quiet" id="a-starter-retry" hidden>Retry templates</button>
+    <div class="cards-a" id="a-list"></div>
     <div class="fail" id="a-error" role="alert" hidden></div>
-    <h3 class="part">Model accounts</h3>
-    <p>A subscription you sign in to, or an API key. Heron keeps keys in this computer’s password store and never shows them again.</p>
-    <div id="m-list"></div>
-    <form class="src" id="k-add">
-      <h4>Connect with an API key</h4>
-      <p class="st">Paste a key. Heron checks it, uses the model you choose or picks a good one, and tells you when it works. You pay that company for what Heron uses.</p>
-      <div class="grid2">
-        <label class="field"><span>Provider</span><select id="k-provider"></select><small id="k-page"></small></label>
-        <label class="field"><span>API key</span><input id="k-key" type="password" autocomplete="off" required></label>
-        <label class="field"><span>Model</span><input id="k-model" placeholder="Let Heron pick a good model"></label>
-      </div>
-      <button class="btn" id="k-go">Connect</button>
-      <div class="st" id="k-note" role="status"></div>
-      <div class="fail" id="k-err" role="alert" hidden></div>
-    </form>
-    <form class="src" id="m-add">
-      <h4>Add an account</h4>
-      <div class="grid2">
-        <label class="field"><span>Provider</span><select id="m-kind"></select></label>
-        <label class="field"><span>Name</span><input id="m-name" placeholder="e.g. Work Claude"></label>
-        <label class="field"><span>Model</span><input id="m-model"></label>
-        <label class="field" id="m-key-row"><span>API key</span><input id="m-key" type="password" autocomplete="off"><small id="m-key-page"></small></label>
-        <label class="field" id="m-url-row"><span>Address</span><input id="m-url" type="url" placeholder="https://"></label>
-      </div>
-      <label class="pick" id="m-separate-row"><input type="checkbox" id="m-separate"><div>Use a separate sign-in<span>For a second account with the same provider. Leave it off to use the sign-in this computer already has.</span></div></label>
-      <button class="btn">Add account</button>
-      <div class="fail" id="m-err" role="alert" hidden></div>
-    </form>
+    <details class="old" id="a-old" hidden><summary class="link" id="a-old-n">Archived agents</summary><ul class="list" id="a-old-list"></ul></details>
+    <div id="g-part" hidden>
+      <h3 class="part">Recent group work</h3>
+      <ul class="runs" id="g-list"></ul>
+      <button type="button" class="link" id="g-more" hidden></button>
+    </div>
+    <p class="acc-line" id="acc-line"></p>
   </div></section>
 
   <section class="view page" id="v-followups" hidden><div class="col">
@@ -846,6 +912,26 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <div id="bl-subs"></div>
     <div id="bl-bills-part"><h3 class="part">Bills</h3><div id="bl-bills"></div></div>
     <details id="bl-old" hidden><summary>Cancelled</summary><div id="bl-ended"></div></details>
+    <h3 class="part">Statements</h3>
+    <p class="st">See what came in and went out of your Philippine bank and e-wallet accounts, such as GCash, Maya, BDO or BPI. Add the PDF or CSV they send you.</p>
+    <div id="st-accounts"></div>
+    <div class="src">
+      <label class="pick"><input type="checkbox" id="st-mail"><div>Add statements from my mail<span>Heron looks through the last 13 months for PDF and CSV files from banks and e-wallets such as GCash, Maya, BDO, BPI, Metrobank, UnionBank and Landbank. It opens one only when your mail server confirmed the sender. No AI sees these mails or files.</span></div></label>
+      <p class="st" id="st-mail-note" role="status"></p>
+      <div id="st-waiting"></div>
+      <details id="st-left" hidden><summary>Files Heron did not add</summary><div id="st-left-list"></div></details>
+    </div>
+    <div class="src">
+      <label class="field"><span>Statement (PDF or CSV)</span><input type="file" id="st-file" accept=".pdf,.csv,.tsv,application/pdf,text/csv"></label>
+      <label class="field"><span>Password, if the file is locked</span><input type="password" id="st-password" autocomplete="off"></label>
+      <p class="st">The mail with your statement says how its password is made. For GCash it’s your last name in small letters and the last 4 digits of your number. Never type your MPIN, a one-time code or your bank sign-in here.</p>
+      <label class="field"><span>Account name, if Heron can’t tell</span><input type="text" id="st-account" maxlength="40" placeholder="BDO savings"></label>
+      <button type="button" class="btn" id="st-add">Add the statement</button>
+      <p class="st" id="st-note" role="status"></p>
+      <div class="fail" id="st-err" role="alert" hidden></div>
+      <p class="st">The file is read on this computer, without AI. Heron keeps its payments, encrypted, and not the file or its password.</p>
+      <label class="pick"><input type="checkbox" id="st-chat"><div>Let conversations use my statements<span>Then you can ask “How much did I spend with GCash in May?”. The payments and sums Heron looks up for that go to your AI model.</span></div></label>
+    </div>
     <h3 class="part">Mail</h3>
     <div class="src">
       <label class="pick"><input type="checkbox" id="bl-on"><div>Look for bills in my mail<span>Heron looks through your mail for subjects such as “receipt”, “invoice” and “renewal”, up to 13 months back. The lines about money go to your AI model. Heron keeps the company, the price, the days and one sentence from each mail, not the mail.</span></div></label>
@@ -1187,6 +1273,37 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
   </div></section>
 
   <dialog class="sheet" id="feature-tour" aria-labelledby="tour-title"></dialog>
+  <dialog class="sheet narrow" id="acc" aria-labelledby="acc-h"><div class="in">
+    <h2 id="acc-h">AI accounts</h2>
+    <p class="lead">A subscription you sign in to, or an API key. Keys stay in this computer’s password store and are never shown again.</p>
+    <div id="m-list"></div>
+    <div id="m-found"></div>
+    <form id="k-add">
+      <div class="inline-field">
+        <label class="field"><span>Paste an API key</span><input id="k-key" type="password" autocomplete="off" required></label>
+        <button class="btn quiet" id="k-go">Connect</button>
+      </div>
+      <label class="field"><span>Provider</span><select id="k-provider"></select><small id="k-page"></small></label>
+      <details id="k-more"><summary>Choose the model</summary><label class="field"><span>Model</span><input id="k-model" placeholder="A good one is picked for you"></label></details>
+      <div class="st" id="k-note" role="status"></div>
+      <div class="fail" id="k-err" role="alert" hidden></div>
+    </form>
+    <details id="m-more"><summary>More choices: another provider, a second account, a certain model</summary>
+    <form id="m-add">
+      <div class="grid2">
+        <label class="field"><span>Provider</span><select id="m-kind"></select></label>
+        <label class="field"><span>Name</span><input id="m-name" placeholder="e.g. Work Claude"></label>
+        <label class="field"><span>Model</span><input id="m-model"></label>
+        <label class="field" id="m-key-row"><span>API key</span><input id="m-key" type="password" autocomplete="off"><small id="m-key-page"></small></label>
+        <label class="field" id="m-url-row"><span>Address</span><input id="m-url" type="url" placeholder="https://"></label>
+      </div>
+      <label class="pick" id="m-separate-row"><input type="checkbox" id="m-separate"><div>Use a separate sign-in<span>For a second account with the same provider. Leave it off to use the sign-in this computer already has.</span></div></label>
+      <button class="btn">Add account</button>
+      <div class="fail" id="m-err" role="alert" hidden></div>
+    </form>
+    </details>
+    <div class="foot"><button type="button" class="btn quiet" id="acc-close">Close</button></div>
+  </div></dialog>
   <dialog class="sheet" id="sheet" aria-labelledby="sheet-h"><div class="in" id="sheet-in"></div></dialog>
 
   <div class="composer" id="composer">
@@ -1359,7 +1476,7 @@ function showName() {
   document.querySelectorAll('[data-assistant]').forEach(node => node.textContent = name);
   me.title = `Change how ${name} looks`; me.setAttribute('aria-label', me.title);
   composerName();
-  if (!$('#v-agents').hidden) suggestAgentName();
+  ag.renamed?.();
   $('#j-list').querySelectorAll('.main-job-value').forEach(field => field.placeholder = jobHint(name));
   $('#later').title = `${name} answers this once the reply is done`;
   $('#add').title = `${name} reads this at its next step (Enter)`;
@@ -1518,7 +1635,7 @@ function liveLake(box, sky, day, art) {
     deer: () => `<g transform="translate(430 152)">${lakeArt(art.visitors.deer)}</g>`, owl: () => ['dry', 'rainy'].includes(day.season) ? `<g transform="translate(490 153)">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` : `<g transform="translate(${day.season === 'winter' ? 482 : 480} ${day.season === 'winter' ? 105 : 109})">${lakeArtAt(art.visitors.owl, .3 + .7 * Math.max(light, .6))}</g>` };
   const grown = { lilies: [300, 190], lantern: [512, 160], boat: [250, 172], hut: [394, 154], balloon: [560, 76] };
   const grow = high => (day.focus?.grown || []).filter(g => grown[g.id] && (g.id === 'balloon') === high).map(g => `<g transform="translate(${grown[g.id]})"><g class="bobs">${lakeArt(art.grown[g.id])}</g></g>`).join('');
-  put('float', grow(true)); put('grown', grow(false)); put('rod', day.focus?.until ? lakeArt(art.grown.rod) : '');
+  put('float', grow(true)); put('grown', grow(false)); put('rod', day.heron === 'working' ? lakeArt(art.grown.rod) : day.focus?.until ? lakeArt(art.grown.book) : '');
   put('guests', day.visitors.map(v => guest[v.id]?.(v) || '').join(''));
   const spots = Array.from({ length: air.clouds }, (_, i) => [fixed((i * .381 + .08) % 1.02 * 900), fixed((.2 + (i * .29 % 1) * .5) * 148), [1, .8, 1.25, .9, 1.4, 1.1, 1.5, 1, 1.3][i]]);
   const clouds = `<g class="cloud" fill="${tone}" style="animation-duration:${90 - day.wind * 50}s">${spots.map(([x, y, s]) => `<path transform="translate(${x} ${y}) scale(${s})" opacity="${.5 + air.grey * .45}" d="${lakePath('O 0 0 46 9 O -14 -8 19 12 O 10 -11 21 15 O 28 -3 14 8')}"/>`).join('')}</g>`;
@@ -1538,18 +1655,18 @@ async function tellLake(box, words) {
 function lakeWords() {
   const words = el('details', 'lake-why'); words.hidden = true; const field = (type, text, name, first) => { const l = el('label'), i = el(type === 'select' ? 'select' : 'input'); if (type !== 'select') i.type = type; l.append(...(first ? [i, document.createTextNode(text)] : [document.createTextNode(text), i])); i.onchange = async () => { note.textContent = ''; try { words.show(await api('/lake', { method: 'POST', body: { [name]: type === 'select' ? i.value || null : i.checked } })); } catch (e) { note.textContent = 'That was not saved. ' + e.message; } }; words.append(l); return i; };
   const note = el('p', 'note'); note.setAttribute('role', 'alert');
-  // Focus together: Heron fishes until the time is over, and catches one then.
+  // Focus together: Heron reads beside the owner until the time is over, and catches a fish then.
   const focus = el('div', 'inline'), said = el('p', 'note'), long = el('select'), go = el('button', 'btn quiet'); let until = 0, clock = 0; long.setAttribute('aria-label', 'How long'); for (const m of [15, 25, 50, 90]) long.append(new Option(m + ' minutes', m)); long.value = '25'; focus.append(long, go);
   const send = async (method, body) => { note.textContent = ''; try { words.show(await api('/lake/focus', { method, body })); } catch (e) { note.textContent = 'That did not work. ' + e.message; } };
   go.onclick = () => until ? send('DELETE') : send('POST', { minutes: +long.value });
   words.focus = (f, box) => {
     const ended = until && !f.until && until <= Date.now() / 1000 + 1; until = f.until || 0; clearInterval(clock); long.hidden = !!until; if (until) go.textContent = 'Stop'; else go.replaceChildren('Focus with ', nameLabel()); if (ended) box.fish();
-    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.replaceChildren(nameLabel(), ` is fishing while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`); };
+    const left = () => { const s = until - Date.now() / 1000; if (s <= 0) { clearInterval(clock); words.tick(); } said.replaceChildren(nameLabel(), ` is reading beside you while you work. ${s > 60 ? Math.ceil(s / 60) + ' minutes' : 'Less than a minute'} left.`); };
     if (until) { clock = setInterval(() => box.isConnected ? left() : clearInterval(clock), 5000); left(); return; }
-    const run = f.streak === 1 ? 'one day' : `${f.streak} days in a row`;
-    if (f.today || f.streak) said.textContent = f.today ? `Done for today: ${run}.` : `So far: ${run}.`;
-    else said.replaceChildren(nameLabel(), ' fishes quietly while you work.');
-    if (f.next) said.append(` “${f.next.name}” comes after ${f.next.days} days in a row. Weekends off are fine.`);
+    const run = f.days === 1 ? 'one day' : `${f.days} days`;
+    if (f.today || f.days) said.textContent = f.today ? `Done for today: ${run}.` : `So far: ${run}.`;
+    else said.replaceChildren(nameLabel(), ' reads quietly beside you while you work.');
+    if (f.next) said.append(` “${f.next.name}” comes after ${f.next.days} days. They add up, and a day off costs nothing.`);
   }; words.append(el('summary'), el('ul'), focus, said); const place = field('select', 'Seasons', 'place'); for (const [v, t] of [['', 'From my time zone'], ...Object.entries(lakeSpot)]) place.append(new Option(t, v));
   words.fields = [place, field('checkbox', 'Always cheerful: no rain, clouds or fog, however busy the day is', 'cheerful', true), field('checkbox', 'Free agents chat with each other in the office. It costs nothing.', 'small_talk', true)]; words.append(note); return words;
 }
@@ -1854,9 +1971,12 @@ function recoverDraft(text, files, reattach = false) {
   line.append(el('p', '', [text, ...files.map(f => f.name)].filter(Boolean).join(' · ')), recover, discard, help);
   $('#unsent').append(line);
 }
-async function send(text, shared = []) {
+// `to`: the agent a new conversation is for, `{ id, call }`.
+async function send(text, shared = [], to) {
   if (openingChat || preparingChat || readOnly || busy) return;
   const opening = chatRevision;
+  // What goes back in the composer names the agent, so that sending it again still reaches it.
+  const again = to ? `@${to.call} ${text}` : text;
   try {
     if ((!current && copyNext.on) || workNext) prepareChat(true);
     if (!current && copyNext.on) await startCopy(text, opening);
@@ -1865,18 +1985,20 @@ async function send(text, shared = []) {
     if (opening !== chatRevision) return;
   } catch (e) {
     if (opening !== chatRevision) return;
-    recoverDraft(text, shared); $('#hint').textContent = e.message; return;
+    recoverDraft(again, shared); $('#hint').textContent = e.message; return;
   } finally {
     if (opening === chatRevision && preparingChat) prepareChat(false);
   }
-  addUser([text, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
+  // A conversation made beforehand (its own copy) is the main agent's, which hands the work on when it is named.
+  const message = to && current ? again : text, agent = current ? undefined : to?.id;
+  addUser([message, shared.map(s => `[Shared: ${s.name}]`).join('\n')].filter(Boolean).join('\n\n'));
   await watch(async signal => {
     let response;
     try {
-      response = await fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message: text, attachments: shared }) });
+      response = await fetch('/api/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-heron-token': token || '' }, body: JSON.stringify({ session_id: current, message, agent, attachments: shared }) });
       return response;
     } finally {
-      if (!response?.ok && !signal.aborted && opening === chatRevision) recoverDraft(text, shared);
+      if (!response?.ok && !signal.aborted && opening === chatRevision) recoverDraft(again, shared);
     }
   });
 }
@@ -2242,7 +2364,7 @@ function grow() { input.style.height = 'auto'; input.style.height = Math.min(inp
 $('#send').onsubmit = e => { e.preventDefault(); if (openingChat || preparingChat || readOnly) return; if (busy) return stop(); const t = input.value.trim(); if (!sharesReady() || (!t && !shares.length)) return; input.value = ''; grow(); send(t, takeShares()); };
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (busy && team && (input.value.trim() || shares.length || shareBatch.reading)) tellTeam(); else if (busy && !team) add('now'); else if (!busy) $('#send').requestSubmit(); } });
 input.addEventListener('input', () => { grow(); offerAdd(); });
-document.addEventListener('keydown', e => { if ($('#feature-tour').open || $('#sheet').open || e.defaultPrevented) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
+document.addEventListener('keydown', e => { if ($('#feature-tour').open || $('#sheet').open || $('#acc').open || e.defaultPrevented) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); startNew(); } if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); else if (busy) stop(); } });
 $('#new').onclick = startNew;
 $('#menu').onclick = () => document.body.classList.toggle('nav-open');
 new MutationObserver(() => $('#menu').setAttribute('aria-expanded', document.body.classList.contains('nav-open'))).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -2507,7 +2629,7 @@ function reviewFile(text, d) {
 
 // ----- agents -----
 const HERON_MODEL = 'settings';
-let ag = { agents: [], accounts: [], clis: [], presets: [], starters: [], roles: null, nameEdited: false };
+let ag = { agents: [], accounts: [], clis: [], presets: [], starters: [], roles: null, main: null, teams: [], opinions: [], times: {}, office: null, archived: [] };
 const say = (box, text) => { box.hidden = !text; box.textContent = text || ''; };
 const option = (value, text, chosen) => { const o = el('option', '', text); o.value = value; o.selected = value === chosen; return o; };
 const field = (label, control) => { const l = el('label', 'field'); l.append(el('span', '', label), control); return l; };
@@ -2548,40 +2670,149 @@ function fillStarters(select, empty) {
   select.disabled = !ag.starters.length;
 }
 async function loadStarters() {
-  const retry = $('#a-starter-retry'), error = $('#a-starter-error');
-  if (retry.disabled || ag.starters.length) return;
-  retry.disabled = true; say(error, '');
+  if (ag.loadingStarters || ag.starters.length) return;
+  ag.loadingStarters = true; ag.starterError = ''; ag.showStarters?.();
   try {
     const list = await api('/agent-starters');
     if (!Array.isArray(list) || !list.length) throw new Error('No templates were returned.');
     ag.starters = list;
-    fillStarters($('#a-starter'), 'No template');
-    $('#a-starter').disabled = $('#a-create').disabled;
-    document.querySelectorAll('[data-copy-profile]').forEach(select => fillStarters(select, 'Your own words'));
-  } catch (e) { say(error, `Could not load templates. ${e.message} You can still add an agent by name.`); }
-  finally { retry.hidden = !!ag.starters.length; retry.disabled = false; }
+    document.querySelectorAll('.copy-from').forEach(select => fillStarters(select, 'Your own words'));
+  } catch (e) { ag.starterError = `Could not load templates. ${e.message} You can still start empty.`; }
+  finally { ag.loadingStarters = false; ag.showStarters?.(); }
 }
-$('#a-starter-retry').onclick = loadStarters;
 let agentsRequest = 0;
 async function loadAgents() {
   const request = ++agentsRequest, previousName = state.name;
   loadStarters();
   const [agents, acc, teams] = await Promise.all([api('/agents'), api('/accounts'), api('/teams')]);
   if (request !== agentsRequest) return;
-  Object.assign(ag, { agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets });
   const main = agents.find(a => a.id === 'heron');
+  Object.assign(ag, { heron: main, agents: agents.filter(a => a.id !== 'heron'), accounts: acc.accounts, clis: acc.clis, presets: acc.presets, main: acc.main || null, teams: teams.teams });
   if (main?.name && previousName === state.name && main.name !== state.name) { state.name = main.name; showName(); }
-  else suggestAgentName();
-  const list = $('#t-list'); list.replaceChildren();
-  for (const t of teams.teams) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => openSession(t.session_id);
-    const li = row([el('b', '', t.title || 'Team')], `${{ working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' }[t.status]} · ${t.members.map(m => m.name).join(', ')}`); if (t.status === 'waiting') li.querySelector('.meta').classList.add('due'); li.append(open); list.append(li); }
-  if (!teams.teams.length) blank(list, 'No team chats yet. Start one below.');
-  loadOpinions();
-  renderAgentRows(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); loadLooks();
+  renderCards(); renderWho(); renderAccountLine(); renderAccounts(); renderKinds(); renderKeyProviders(); renderPicks(); renderTeamCopy(); renderGroup(); loadLooks();
+  loadOpinions(); loadArchived(); loadStatus();
 }
-const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: `${a.model || ag.accounts.find(x => x.id === a.account)?.model || 'its default model'} · ${ag.accounts.find(x => x.id === a.account)?.name || 'Provider in Settings'}` })),
+
+// ----- what each agent is doing -----
+// The same answer the Office draws from. Without it the cards say nothing about it.
+let agentsTimer = null;
+async function loadStatus() {
+  clearTimeout(agentsTimer);
+  let office = null, sessions = null;
+  try { office = (await api('/office')).agents || null; } catch (e) {}
+  if (ag.teams.length || office?.some(a => a.session_id)) sessions = await api('/sessions?include_scheduled=true').catch(() => null);
+  if (sessions) ag.times = Object.fromEntries(sessions.map(s => [s.id, s]));
+  const mark = JSON.stringify([office?.map(a => [a.id, a.state, a.session_id]), Object.values(ag.times).map(s => [s.id, s.title])]);
+  ag.office = office;
+  if (mark !== ag.mark && ![...$('#a-list').querySelectorAll('.pop')].some(d => d.open)) { ag.mark = mark; renderCards(); renderGroup(); }
+  // Only while the page is open and in front.
+  if (!$('#v-agents').hidden && !document.hidden) agentsTimer = setTimeout(() => { if (!$('#v-agents').hidden) loadStatus(); }, 10000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#v-agents').hidden) loadStatus(); });
+// Who needs the owner comes first, then what just ended, then who is working, then who is free.
+const URGENCY = ['waiting', 'stopped', 'finished', 'working', 'ready'];
+const urgency = id => { const i = URGENCY.indexOf(statusOf(id)?.kind); return i < 0 ? URGENCY.length : i; };
+// The state of one agent in words, or null when it is not known.
+function statusOf(id) {
+  const now = ag.office?.find(a => a.id === id); if (!now) return null;
+  if (now.state === 'waiting') return { kind: 'waiting', words: 'Waiting for your yes', session: now.session_id };
+  if (['working', 'thinking', 'talking', 'listening'].includes(now.state)) { const title = ag.times[now.session_id]?.title; return { kind: 'working', words: title ? `Working on “${title}”` : 'Working' }; }
+  if (now.state === 'error') return { kind: 'stopped', words: 'Stopped on a problem' };
+  if (now.state === 'done') { const title = ag.times[now.session_id]?.title; return { kind: 'finished', words: title ? `Finished “${title}”` : 'Finished' }; }
+  const account = ag.accounts.find(a => a.id === ag.agents.find(x => x.id === id)?.account);
+  return account?.blocked ? { kind: 'stopped', words: 'Its AI account needs attention' } : { kind: 'ready', words: 'Ready' };
+}
+const stateLine = (s, tag = 'span') => el(tag, 'state ' + s.kind, s.words);
+// A conversation cannot be opened or started while a reply is still arriving in another one.
+const stillReplying = () => busy && !team ? `${assistantName()} is still replying in another conversation. Stop it first, or wait.` : '';
+function goTo(session) { const why = stillReplying(); say($('#a-error'), why); if (!why) openSession(session); }
+function talkTo(id) {
+  const why = stillReplying(); if (why) { say($('#a-error'), why); return; }
+  startNew(); const a = ag.agents.find(a => a.id === id);
+  if (!current && a) { const to = `@${a.call_names?.[0] || a.name} `; if (!input.value.startsWith(to)) input.value = to + input.value; grow(); }
+}
+
+// A "…" button and its choices. A plain disclosure, so Tab and Enter work as they do everywhere.
+function moreMenu(label, items) {
+  const d = el('details', 'pop'), s = el('summary', '', '…'), box = el('div', 'pop-box'); s.setAttribute('aria-label', label);
+  for (const [text, fn] of items) box.append(button(text, true, () => { d.open = false; s.focus(); fn(); }));
+  d.append(s, box); closesOnEscape(d, s); return d;
+}
+function closesOnEscape(d, summary) {
+  d.onkeydown = e => { if (e.key === 'Escape' && d.open) { e.preventDefault(); e.stopPropagation(); d.open = false; summary.focus(); } };
+}
+closesOnEscape($('#w-who'), $('#w-who-now'));
+document.addEventListener('click', e => { document.querySelectorAll('details.pop[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
+
+// ----- the cards -----
+async function archiveAgent(a) {
+  if (!confirm(`Archive ${a.name}? You can bring it back from Archived agents. Conversations you already had stay.`)) return false;
+  say($('#a-error'), '');
+  try { await api('/agents/' + a.id, { method: 'DELETE' }); } catch (e) { say($('#a-error'), e.message); return e.message; }
+  await loadAgents().catch(e => say($('#a-error'), e.message)); return true;
+}
+const shareAgent = a => { $('#sheet').close(); shareThing({ bot: a.id }); };
+function renderCards() {
+  const box = $('#a-list'), had = document.activeElement?.dataset?.card; box.replaceChildren();
+  const cards = [{ id: 'heron' }, ...ag.agents].sort((a, b) => urgency(a.id) - urgency(b.id)).map(a => {
+    const main = a.id === 'heron', name = main ? assistantName() : a.name, now = statusOf(a.id);
+    const card = el('div', 'acard' + (now?.kind === 'waiting' ? ' wait' : '')), open = el('button', 'open'), words = el('span', 'words'); open.type = 'button'; open.dataset.card = a.id; open.onclick = () => openProfile(a.id);
+    words.append(main ? nameLabel('b') : el('b', '', name), el('span', '', main ? 'Your main agent' : a.identity?.title || 'No job title yet'));
+    if (a.borrowed) words.append(el('span', 'from-other', 'From someone else'));
+    if (now) words.append(stateLine(now));
+    open.append(face(a.id), words); card.append(open);
+    if (now?.kind === 'waiting' && now.session) { const review = button('Review', true, () => goTo(now.session)); review.setAttribute('aria-label', `Review what ${name} asks`); card.append(review); }
+    card.append(moreMenu(`More for ${name}`, [['Open chat', () => talkTo(a.id)], ...(main ? [] : [['Share', () => shareAgent(a)], ['Archive', () => archiveAgent(a)]])]));
+    if (had === a.id) ag.refocus = open;
+    return card;
+  });
+  const add = el('button', 'add', '+ Add an agent'); add.type = 'button'; add.onclick = addAgent;
+  box.append(...cards, add); ag.refocus?.focus(); ag.refocus = null;
+}
+
+// ----- agents put away -----
+async function loadArchived() {
+  let list = []; try { list = (await api('/archived-agents')).agents || []; } catch (e) {}
+  const box = $('#a-old'), rows = $('#a-old-list'); box.hidden = !list.length; $('#a-old-n').textContent = `Archived agents (${list.length})`; rows.replaceChildren();
+  for (const a of list) {
+    const li = el('li'), words = el('div', 'body'), err = el('span', 'meta'); words.append(el('b', '', a.name), el('span', 'meta', a.title || ''), err);
+    const act = (text, fn) => { const b = button(text, true, async () => { b.disabled = true; err.textContent = ''; try { if (await fn() !== false) await loadAgents(); } catch (e) { err.textContent = e.message; } b.disabled = false; }); b.setAttribute('aria-label', `${text}: ${a.name}`); li.append(b); };
+    li.append(words);
+    act('Bring back', () => api(`/archived-agents/${a.id}/restore`, { method: 'POST' }));
+    act('Delete for good', () => confirm(`Delete ${a.name} for good? It can’t be brought back.`) && api('/archived-agents/' + a.id, { method: 'DELETE' }));
+    rows.append(li);
+  }
+}
+
+// ----- group work: team chats and second opinions in one list -----
+let allGroup = false;
+const TEAM_STATE = { working: 'Working', waiting: 'Waiting for you', done: 'Finished', stopped: 'Stopped' };
+function renderGroup() {
+  const list = $('#g-list'), rows = [
+    ...ag.teams.map(t => ({ at: ag.times[t.session_id]?.updated_at || 0, title: t.title || 'Team', meta: `${t.members.map(m => m.name).join(', ')} · ${TEAM_STATE[t.status]}`, due: t.status === 'waiting', open: () => goTo(t.session_id) })),
+    ...ag.opinions.map(o => ({ at: o.at || 0, title: o.question, meta: `${o.voices.join(', ')} · ${o.stage === 'done' ? points(o.differ) : SO_STAGE[o.stage]}`, open: () => showOpinion(o.id) }))].sort((a, b) => b.at - a.at);
+  list.replaceChildren(...(allGroup ? rows : rows.slice(0, 5)).map(r => { const li = el('li'), b = el('button'); b.type = 'button'; b.onclick = r.open; b.append(el('b', '', r.title), el('span', r.due ? 'due' : '', r.meta)); li.append(b); return li; }));
+  if (ag.opinionsError) list.append(el('li', 'blank', `Second opinions could not be read. ${ag.opinionsError}`));
+  $('#g-part').hidden = !rows.length && !ag.opinionsError;
+  const more = $('#g-more'); more.hidden = rows.length <= 5; more.textContent = allGroup ? 'Show fewer' : `Show all ${rows.length}`; more.onclick = () => { allGroup = !allGroup; renderGroup(); };
+}
+
+// ----- the AI accounts, in one line -----
+const accountTrouble = a => a.blocked ? `${a.name}: ${a.blocked}` : a.limited_until ? `${a.name} is at its limit until ${fmtTime(a.limited_until)}.` : a.trouble ? `${a.name} ${a.trouble}.` : '';
+function renderAccountLine() {
+  const line = $('#acc-line'), n = ag.accounts.length, bad = ag.accounts.map(accountTrouble).filter(Boolean), manage = el('button', 'link', 'Manage'); manage.type = 'button'; manage.onclick = openAccounts;
+  const words = el('span'); if (!n) words.append('No AI accounts yet. ', nameLabel(), ' uses the model in Settings.');
+  else words.textContent = `${count(n, 'AI account', 'AI accounts')} connected. ${bad.length ? bad[0] + (bad.length > 1 ? ` And ${bad.length - 1} more.` : '') : 'No known problems.'}`;
+  line.classList.toggle('ok', n > 0 && !bad.length); line.replaceChildren(words, manage);
+}
+function openAccounts() { const d = $('#acc'); renderAccounts(); if (!d.open) d.showModal(); }
+$('#acc-close').onclick = () => $('#acc').close();
+// A key that was typed does not stay behind in a closed dialog.
+$('#acc').onclose = () => { $('#k-key').value = $('#m-key').value = ''; ag.accountsClosed?.(); };
+
+const candidates = () => [...ag.agents.map(a => ({ key: 'agent:' + a.id, pick: { agent: a.id }, name: a.name, note: [a.model || ag.accounts.find(x => x.id === a.account)?.model, ag.accounts.find(x => x.id === a.account)?.name].filter(Boolean).join(' · ') })),
   { key: 'account:' + HERON_MODEL, pick: { account: HERON_MODEL }, name: `${assistantName()}’s model`, note: state.model || '' },
-  ...ag.accounts.map(a => ({ key: 'account:' + a.id, pick: { account: a.id }, name: a.name, note: `${a.model || 'its default model'} · ${a.provider_name}`, blocked: a.blocked }))];
+  ...ag.accounts.map(a => ({ key: 'account:' + a.id, pick: { account: a.id }, name: a.name, note: [a.model, a.provider_name].filter(Boolean).join(' · '), blocked: a.blocked }))];
 function renderPicks() {
   const box = $('#t-picks'); box.replaceChildren(); const all = candidates();
   if (!ag.picked) ag.picked = all.filter(c => !c.blocked && c.pick.account).slice(0, 4).map(c => c.key);
@@ -2589,47 +2820,121 @@ function renderPicks() {
   for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = ag.picked.includes(c.key); i.disabled = !!c.blocked;
     i.onchange = () => { ag.picked = i.checked ? [...ag.picked, c.key] : ag.picked.filter(k => k !== c.key); renderRoles(); };
     const d = el('div'); if (c.pick.account === HERON_MODEL) d.append(nameLabel(), '’s model'); else d.textContent = c.name;
-    d.append(el('span', '', c.blocked || c.note)); l.append(i, d); box.append(l); }
+    if (c.blocked || c.note) d.append(el('span', '', c.blocked || c.note)); l.append(i, d); box.append(l); }
   renderRoles();
 }
 const chosen = () => candidates().filter(c => ag.picked.includes(c.key)).map(c => c.pick);
 const ROLE_SKILL = { lead: ['planning', 'Plans the work and gives the final answer'], builder: ['building', 'Makes the changes'], reviewer: ['reviewing', 'Checks what the builder made'], researcher: ['researching', 'Finds things out'] };
 const teamFits = picks => picks.length >= 2 && picks.length <= 4;
-let startingTeam = false;
-function teamReady() { $('#t-go').disabled = startingTeam || !teamFits(chosen()); }
+const work = { who: 'auto', pick: null, for: '', asked: 0, timer: null, starting: false };
+function teamReady() { $('#t-go').disabled = work.starting || (work.who === 'team' && !teamFits(chosen())); }
 async function renderRoles() {
   const box = $('#t-roles'), picks = chosen(), key = JSON.stringify(picks); box.replaceChildren(); ag.roles = null; ag.key = key; teamReady();
-  if (!teamFits(picks)) { box.append(el('p', 'note', picks.length > 4 ? 'A team has at most four bots.' : 'Choose two to four bots. Add an account or an agent below if you have only one.')); return; }
+  if (!teamFits(picks)) { box.append(el('p', 'note', picks.length > 4 ? 'A team has at most four bots.' : 'Choose two to four bots. Add an account or an agent if you have only one.')); return; }
   let plan; try { plan = await api('/teams/plan', { method: 'POST', body: { members: picks } }); } catch (e) { if (ag.key === key) box.append(el('p', 'note', e.message)); return; }
   if (ag.key !== key) return;
-  ag.roles = { ...plan.roles }; const t = el('table', 'roles'), tb = el('tbody');
+  // After "Change", the roles stay the ones that were shown.
+  ag.roles = { ...(ag.wanted?.key === key ? ag.wanted.roles : plan.roles) }; const t = el('table', 'roles'), tb = el('tbody');
+  // When nobody in any role has a score, that is said once under the table, not in every row.
+  const whys = [], none = el('p', 'note', 'No published score for these models. Run the skill check on an account to learn more.');
+  const strength = (role, skill) => plan.members[ag.roles[role]].strengths.find(x => x.skill === skill);
+  const explainAll = () => { none.hidden = !Object.entries(ROLE_SKILL).every(([role, [skill]]) => !strength(role, skill).evidence.length); whys.forEach(explain => explain()); };
   for (const [role, [skill, does]] of Object.entries(ROLE_SKILL)) {
     const tr = el('tr'), who = el('td'); who.append(el('b', '', role[0].toUpperCase() + role.slice(1)), el('br'), el('span', 'note', does));
-    const sel = el('select'); sel.setAttribute('aria-label', 'Who is the ' + role); plan.members.forEach((m, i) => sel.append(option(String(i), m.name, String(plan.roles[role]))));
-    const why = el('td'); const explain = () => { const s = plan.members[ag.roles[role]].strengths.find(x => x.skill === skill); why.replaceChildren();
-      if (!s.evidence.length) why.textContent = 'No published score for this model. Run Heron’s check on its account to learn more.';
-      s.evidence.forEach((e, i) => { if (i) why.append(el('br')); why.append(`${e.score} on `); if (e.source) { const a = el('a', '', e.test); a.href = e.source; a.target = '_blank'; a.rel = 'noopener noreferrer'; why.append(a); } else why.append(e.test); if (e.stands_in) why.append(` (the score of ${e.stands_in}, the model before it)`); }); };
-    sel.onchange = () => { ag.roles[role] = Number(sel.value); explain(); }; explain(); const td = el('td'); td.append(sel); tr.append(who, td, why); tb.append(tr); }
-  t.append(tb); box.append(t, el('p', 'note', `Heron chose from published scores (read on ${plan.benchmarks_read}) and its own check, and keeps the reviewer apart from the builder. You can change any role.`));
+    const sel = el('select'); sel.setAttribute('aria-label', 'Who is the ' + role); plan.members.forEach((m, i) => sel.append(option(String(i), m.name, String(ag.roles[role])))); sel.value = String(ag.roles[role]);
+    const why = el('td'); whys.push(() => { const s = strength(role, skill); why.replaceChildren();
+      if (!s.evidence.length && none.hidden) why.textContent = 'No published score for this model. Run the skill check on its account to learn more.';
+      s.evidence.forEach((e, i) => { if (i) why.append(el('br')); why.append(`${e.score} on `); if (e.source) { const a = el('a', '', e.test); a.href = e.source; a.target = '_blank'; a.rel = 'noopener noreferrer'; why.append(a); } else why.append(e.test); if (e.stands_in) why.append(` (the score of ${e.stands_in}, the model before it)`); }); });
+    sel.onchange = () => { ag.roles[role] = Number(sel.value); explainAll(); }; const td = el('td'); td.append(sel); tr.append(who, td, why); tb.append(tr); }
+  explainAll(); t.append(tb); box.append(t, none, namedLine('p', '', ` chose from published scores (read on ${plan.benchmarks_read}) and its own check, and keeps the reviewer apart from the builder. You can change any role.`, 'note'));
 }
 const teamCopy = { on: false, folder: '' };
 function renderTeamCopy() { $('#t-copy').replaceChildren(...copyChoice(teamCopy, 'All its bots share the copy. The project stays as it is until you bring the changes in.')); }
-$('#t-new').onsubmit = async e => { e.preventDefault(); if (startingTeam) return; const typed = $('#t-goal').value, goal = typed.trim(), err = $('#t-err'); say(err, ''); if (!goal) { say(err, 'Say what the team should do.'); $('#t-goal').focus(); return; }
-  if (busy && !team) { say(err, `${assistantName()} is still replying in another conversation. Stop it first, or wait.`); return; }
-  startingTeam = true; teamReady();
-  try { const r = await api('/teams', { method: 'POST', body: { goal, members: chosen(), ...(ag.roles ? { roles: ag.roles } : {}), ...(teamCopy.on ? { copy: true, folder: teamCopy.folder.trim() || null } : {}) } }); if ($('#t-goal').value === typed) $('#t-goal').value = ''; teamCopy.on = false; renderTeamCopy(); await openSession(r.session_id); }
-  catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : er.message); } finally { startingTeam = false; teamReady(); } };
+
+// ----- the box that starts work -----
+function renderWho() {
+  const now = $('#w-who-now'), box = $('#w-who-box'), one = work.who.startsWith('agent:') ? work.who.slice(6) : null;
+  const named = id => id === 'heron' ? nameLabel() : el('bdi', '', ag.agents.find(a => a.id === id)?.name || '');
+  if (one && one !== 'heron' && !ag.agents.some(a => a.id === one)) work.who = 'auto';
+  now.setAttribute('aria-label', 'Who does it');
+  if (work.who === 'auto') now.replaceChildren(nameLabel(), ' picks who'); else if (work.who === 'team') now.textContent = 'Choose the team yourself'; else if (work.who === 'ask') now.textContent = 'Ask several AIs'; else now.replaceChildren(named(one));
+  const choice = (value, title, about) => { const b = el('button'); b.type = 'button'; b.setAttribute('aria-pressed', work.who === value); b.append(...title); if (about) b.append(el('span', '', about)); b.onclick = () => { $('#w-who').open = false; now.focus(); chooseWho(value); }; return b; };
+  const chips = el('div', 'chips'); chips.append(el('p', '', 'Or one agent'), ...['heron', ...ag.agents.map(a => a.id)].map(id => choice('agent:' + id, [face(id), named(id)])));
+  box.replaceChildren(choice('auto', [nameLabel(), ' picks who'], 'One agent, or a team for bigger work'), choice('team', ['Choose the team yourself'], 'Who is on it, who does what, and where they work'), choice('ask', ['Ask several AIs'], 'They answer, argue, and show where they differ'), chips);
+}
+function chooseWho(value) {
+  work.who = value; say($('#t-err'), ''); $('#w-team').hidden = value !== 'team'; renderWho();
+  if (value === 'team') renderPicks();
+  if (value === 'auto') { if (work.pick && work.for === $('#t-goal').value.trim()) showPick(work.pick); else askPick(); } else $('#w-pick').hidden = true;
+  teamReady();
+}
+function showPick(r) {
+  const box = $('#w-pick'); work.pick = r; box.hidden = !r; box.replaceChildren(); if (!r) return;
+  const faces = el('span', 'faces'); faces.append(...(r.kind === 'main' ? [face('heron')] : r.members.map(m => face(m.agent || 'heron'))));
+  const change = el('button', 'link', 'Change'); change.type = 'button'; change.setAttribute('aria-label', 'Change who does it'); change.onclick = () => changePick(r);
+  box.append(faces, el('p', '', r.line), change);
+}
+const keyOfPick = p => p.agent ? 'agent:' + p.agent : 'account:' + p.account;
+function changePick(r) {
+  const keys = (r.members.length ? r.members : [{ account: HERON_MODEL }]).map(keyOfPick);
+  ag.picked = candidates().filter(c => keys.includes(c.key) && !c.blocked).map(c => c.key); ag.wanted = null;
+  // A role is a place in the list of members, and the ticked list has its own order.
+  if (r.roles && ag.picked.length === keys.length) { const picks = chosen(), at = picks.map(keyOfPick); ag.wanted = { key: JSON.stringify(picks), roles: Object.fromEntries(Object.entries(r.roles).map(([role, i]) => [role, at.indexOf(keys[i])])) }; }
+  chooseWho('team');
+}
+// Who would do it, for the words as they are now. An answer for older words is dropped.
+async function askPick() {
+  clearTimeout(work.timer);
+  const words = $('#t-goal').value.trim(), mine = ++work.asked; if (!words) return null;
+  const r = await api('/agent-picks', { method: 'POST', body: { goal: words } });
+  if (mine !== work.asked || words !== $('#t-goal').value.trim()) return null;
+  work.for = words; if (work.who === 'auto') showPick(r); return r;
+}
+$('#t-goal').oninput = () => {
+  grow($('#t-goal'));
+  const words = $('#t-goal').value.trim(); say($('#t-err'), ''); clearTimeout(work.timer);
+  if (words !== work.for) showPick(null);
+  // A pick that fails here is asked for again at Start, which says why.
+  if (work.who === 'auto' && words) work.timer = setTimeout(() => askPick().catch(() => {}), 500);
+};
+$('#t-goal').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('#t-new').onsubmit(e); } };
+// A new chat, with the words sent once. If it fails, they wait in its composer.
+function startChat(typed, words, id) {
+  const a = ag.agents.find(a => a.id === id);
+  if ($('#t-goal').value === typed) { $('#t-goal').value = ''; showPick(null); work.for = ''; }
+  startNew(); send(words, [], a && { id: a.id, call: a.call_names?.[0] || a.name });
+}
+async function startTeam(typed, goal, members, roles, copy) {
+  const r = await api('/teams', { method: 'POST', body: { goal, members, ...(roles ? { roles } : {}), ...(copy ? { copy: true, folder: copy.folder.trim() || null } : {}) } });
+  if ($('#t-goal').value === typed) { $('#t-goal').value = ''; showPick(null); work.for = ''; }
+  if (copy) { teamCopy.on = false; renderTeamCopy(); }
+  await openSession(r.session_id);
+}
+$('#t-new').onsubmit = async e => { e.preventDefault(); if (work.starting) return; const typed = $('#t-goal').value, goal = typed.trim(), err = $('#t-err'); say(err, '');
+  if (work.who === 'ask') { askOpinion(null, goal); return; }
+  if (!goal) { say(err, 'Say what you want done.'); $('#t-goal').focus(); return; }
+  if (stillReplying()) { say(err, stillReplying()); return; }
+  work.starting = true; teamReady();
+  try {
+    if (work.who === 'team') await startTeam(typed, goal, chosen(), ag.roles, teamCopy.on ? teamCopy : null);
+    else if (work.who !== 'auto') startChat(typed, goal, work.who.slice(6));
+    else {
+      const p = work.pick && work.for === goal ? work.pick : await askPick();
+      // The words changed while it was being asked: nothing starts with words nobody pressed Start on.
+      if (!p) return;
+      if (p.kind === 'team') await startTeam(typed, goal, p.members, p.roles, null); else startChat(typed, goal, p.kind === 'agent' ? p.members[0].agent : 'heron');
+    }
+  } catch (er) { say(err, er.message === 'risk_notice_not_accepted' ? 'Accept Heron’s risk notice first.' : `Nothing was started. ${er.message}`); }
+  finally { work.starting = false; teamReady(); } };
 
 // ----- second opinions -----
 const SO_STAGE = { answering: 'Answering', arguing: 'Arguing', comparing: 'Comparing', done: 'Finished', stopped: 'Stopped', failed: 'Not finished' };
 const soOver = o => ['done', 'stopped', 'failed'].includes(o.stage);
 const points = n => n ? `${n} open ${n === 1 ? 'point' : 'points'}` : 'No disagreement that matters';
 async function loadOpinions() {
-  const list = $('#so-list'); let r; try { r = await api('/opinions'); } catch (e) { list.replaceChildren(); blank(list, e.message); return; } list.replaceChildren();
-  for (const o of r.opinions) { const open = el('button', 'btn quiet', 'Open'); open.onclick = () => showOpinion(o.id);
-    const li = row([el('b', '', o.question)], `${o.stage === 'done' ? points(o.differ) : SO_STAGE[o.stage]} · ${o.voices.join(', ')}`); li.append(open); list.append(li); }
+  try { ag.opinions = (await api('/opinions')).opinions; ag.opinionsError = ''; } catch (e) { ag.opinions = []; ag.opinionsError = e.message; }
+  renderGroup();
 }
-$('#so-new').onclick = () => askOpinion(null);
 // What it will cost, in words. `f` is the core's forecast.
 function priceOf(f) {
   const often = `${f.calls} calls to AI models, where one answer takes one.`;
@@ -2637,12 +2942,12 @@ function priceOf(f) {
   const known = f.most > 0 ? `About ${usd(f.likely)}, at most ${usd(f.most)}.` : '';
   return [known, often, f.paid_calls < f.calls ? `${f.paid_calls} of them are paid by use.` : '', f.unpriced.length ? `Heron doesn’t know the price of ${f.unpriced.join(' and ')}, so that is not in the amount.` : '', 'It counts towards your spending limits.'].filter(Boolean).join(' ');
 }
-async function askOpinion(session) {
+async function askOpinion(session, question) {
   const s = sheet('Second opinion', session ? 'Other AIs answer the same question without seeing the first answer. Then they all argue, and you see where they disagree.' : 'Several AIs answer your question on their own. Then they argue, and you see where they disagree.');
   const wait = el('p', 'note', 'Looking for your AIs…'); s.add(wait);
   try { await loadAgents(); } catch (e) { if (s.live()) { wait.remove(); s.end(); s.fail(e.message); } return; }
   if (!s.live()) return;
-  const ask = el('textarea'); ask.rows = 3; ask.maxLength = 8000; ask.placeholder = 'e.g. Should I rent or buy with these numbers?';
+  const ask = el('textarea'); ask.rows = 3; ask.maxLength = 8000; ask.placeholder = 'e.g. Should I rent or buy with these numbers?'; ask.value = question || '';
   const least = session ? 1 : 2, most = session ? 3 : 4;
   // Heron suggests AIs on different models. With too few of them, the price line says what is missing.
   let first; try { first = await api('/opinions/plan', { method: 'POST', body: { session_id: session, rounds: 1 } }); } catch (e) { first = null; }
@@ -2654,8 +2959,8 @@ async function askOpinion(session) {
   const who = el('div'); who.setAttribute('role', 'group'); who.setAttribute('aria-label', 'Who to ask');
   who.append(el('b', '', session ? 'Who else to ask' : 'Who to ask'));
   for (const c of all) { const l = el('label', 'pick'), i = el('input'); i.type = 'checkbox'; i.checked = picked.has(c.key); i.disabled = !!c.blocked; i.onchange = () => { picked[i.checked ? 'add' : 'delete'](c.key); price(); };
-    const d = el('div', '', c.name); d.append(el('span', '', c.blocked || c.note)); l.append(i, d); who.append(l); }
-  if (all.filter(c => !c.blocked).length < least) who.append(el('p', 'note', 'Add another model account on the Agents page first. An API key or a subscription both work.'));
+    const d = el('div', '', c.name); if (c.blocked || c.note) d.append(el('span', '', c.blocked || c.note)); l.append(i, d); who.append(l); }
+  if (all.filter(c => !c.blocked).length < least) who.append(el('p', 'note', 'Add another AI account first, with Manage on the Agents page. An API key or a subscription both work.'));
   const rounds = el('select'); rounds.append(option('0', 'Don’t argue, only compare', '1'), option('1', 'One round', '1'), option('2', 'Up to two rounds', '1')); rounds.onchange = () => price();
   const cost = el('p', 'note'); cost.setAttribute('role', 'status');
   const body = () => ({ question: ask.value.trim(), session_id: session, members: all.filter(c => picked.has(c.key)).map(c => c.pick), rounds: Number(rounds.value) });
@@ -2711,85 +3016,310 @@ async function showOpinion(id) {
   }
 }
 const senses = a => a.senses && [{ yes: 'Sees pictures', no: 'Can’t see pictures', maybe: 'May see pictures' }[a.senses.see], a.senses.hear === 'yes' ? 'hears recordings' : 'reads what recordings say'].join(', ');
-// Who leads a bot's work and its check. They are read when its card opens, and again after a save: which harness fits depends on the provider.
-function agentWork(id, card) {
-  const box = el('div'); let w = null, asked = false;
-  const read = async () => { try { w = workFields(await api(`/agents/${id}/work`)); box.replaceChildren(...w.nodes); } catch (e) { w = null; box.replaceChildren(el('p', 'note', e.message)); } };
-  const once = () => { if (card.open && !asked) { asked = true; read(); } }; card.addEventListener('toggle', once); once();
-  return { box, save: async () => { if (w?.changed()) await api(`/agents/${id}/work`, { method: 'POST', body: w.body() }); await read(); } };
+// Who leads a bot's work and its check. `told` gets it in one line for the closed row.
+function agentWork(id, told) {
+  const box = el('div'); let w = null;
+  const read = async () => { try { const d = await api(`/agents/${id}/work`); w = workFields(d); box.replaceChildren(...w.nodes); const lead = d.harnesses.find(h => h.id === d.harness) || d.harnesses[0]; told(`Led by ${lead.name}. ${d.check?.command ? `Done when ${d.check.command} passes` : 'No check'}`); } catch (e) { w = null; box.replaceChildren(el('p', 'note', e.message)); told('Could not be read'); } };
+  read();
+  return { box, read, save: async () => { if (w?.changed()) await api(`/agents/${id}/work`, { method: 'POST', body: w.body() }); await read(); } };
 }
-function heronRow(open) {
-  const card = el('details', 'src agent'), head = el('summary'), f = el('form'), save = el('button', 'btn', 'Save'), out = el('span', 'saved'), r = el('div', 'row'); card.dataset.id = 'heron'; card.open = open; out.setAttribute('role', 'status');
-  head.append(face('heron'), nameLabel('h4'), el('span', 'st', 'Who leads its work, and when it is done')); const lead = agentWork('heron', card); r.append(save, out); f.append(lead.box, r); card.append(head, f);
-  f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { await lead.save(); out.textContent = 'Saved'; } catch (er) { out.textContent = er.message; } }; return card;
+// A picture of a look that no saved agent wears yet.
+function portrait(look) {
+  const i = el('img', 'face'); i.alt = '';
+  const paint = () => { try { i.src = globalThis.HeronOffice.picture(look, { size: 128 }); } catch (e) {} };
+  if (look) { if (globalThis.HeronOffice) paint(); else drawn?.then(paint, () => {}); }
+  return i;
 }
-function renderAgentRows() {
-  const box = $('#a-list'), open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.id)); box.replaceChildren(heronRow(open.has('heron'))); if (!ag.agents.length) box.append(el('p', 'note', 'No agents yet. An agent has its own character, skills, provider and model.'));
-  for (const a of ag.agents) {
-    const f = el('form'), card = el('details', 'src agent'); card.dataset.id = a.id; card.open = open.has(a.id) || !(a.identity && a.identity.title); const who = a.identity || {}, sub = el('span', 'st', who.title || ''), head = el('summary', '', ''); head.append(face(a.id), el('h4', '', a.name), ...(a.borrowed ? [el('span', 'from-other', 'From someone else')] : []), sub); card.append(head, f); if (senses(a)) f.append(el('p', 'note', senses(a))); const g = el('div', 'grid2');
-    const title = el('input'), skills = el('input'), nature = el('textarea'), from = el('select'); title.value = who.title || ''; title.maxLength = 80; title.placeholder = 'e.g. Careful code reviewer'; skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security'; nature.rows = 2; nature.maxLength = 1000; nature.value = who.personality || ''; nature.placeholder = 'e.g. Sceptical but kind. Praises what is good.';
-    from.dataset.copyProfile = ''; fillStarters(from, 'Your own words');
-    from.onchange = () => { const s = ag.starters.find(s => s.id === from.value); if (!s) return; title.value = s.title; skills.value = s.expertise.join(', '); nature.value = s.personality; words.value = starterInstructions(s); out.textContent = 'Not saved yet'; };
-    const id = el('div', 'grid2'); id.append(field('Copy profile text from', from), field('Who it is', title));
-    const acc = el('select'); acc.append(option('', 'Provider in Settings', a.account || ''), ...ag.accounts.map(x => option(x.id, x.name, a.account || '')));
-    const model = el('input'), pickModel = el('div'); model.value = a.model || ''; model.placeholder = 'The account’s own model'; pickModel.append(field('Model', model)); const menu = modelMenu(model, () => modelsOf(acc.value));
-    acc.onchange = () => { model.value = ''; menu.reset(); };
-    g.append(field('AI provider', acc), pickModel); const words = el('textarea'); words.rows = 2; words.value = a.instructions; const out = el('span', 'saved'); out.setAttribute('role', 'status');
-    const save = el('button', 'btn', 'Save'), no = el('button', 'btn quiet', 'Archive'); no.type = 'button';
-    no.onclick = async () => { if (!confirm(`Archive ${a.name}? Conversations you already had stay.`)) return; try { await api('/agents/' + a.id, { method: 'DELETE' }); loadAgents(); } catch (e) { out.textContent = e.message; } };
-    const lead = agentWork(a.id, card);
-    f.onsubmit = async e => { e.preventDefault(); out.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { instructions: words.value, identity: { title: title.value, personality: nature.value, expertise: skills.value.split(',') }, account: acc.value, model: model.value.trim() } })); await lead.save(); sub.textContent = a.identity.title; out.textContent = 'Saved'; renderPicks(); } catch (er) { out.textContent = er.message; } };
-    const shareIt = el('button', 'btn quiet', 'Share'); shareIt.type = 'button'; shareIt.onclick = () => shareThing({ bot: a.id });
-    const r = el('div', 'row'); r.append(save, shareIt, no, out); f.append(id, field('Personality', nature), field('Good at', skills), field('How it works', words), g, lead.box, r); box.append(card); }
+const MAY = { readonly: 'Only looks and reads, never changes anything', ask: 'Asks you before it changes anything', auto: 'Changes files on its own, asks before risky things', yolo: 'Rarely asks' };
+// Never more than this computer allows, and what it has already.
+function mayChoice(value) {
+  const order = Object.keys(MAY), top = state.unrestricted ? order.length - 1 : Math.max(0, order.indexOf(state.mode)), sel = el('select');
+  sel.append(...order.filter((m, i) => i <= top || m === value).map(m => option(m, MAY[m], value))); sel.value = value; return sel;
 }
-const selectedStarter = () => ag.starters.find(s => s.id === $('#a-starter').value);
+const skillsOf = text => text.split(',').map(s => s.trim()).filter(Boolean);
+// One closed row of a profile: its name, what it holds now, and its editor.
+function profileRow(title, value) {
+  const d = el('details', 'prow'), s = el('summary'), now = el('span', '', value); s.append(el('b', '', title), now); d.append(s);
+  return { d, now: text => { now.textContent = text; } };
+}
+// A form inside a row, with its own Save and its own word on how that went.
+function rowForm(nodes, save, label = 'Save') {
+  const f = el('form'), go = el('button', 'btn', label), out = el('span', 'saved'), line = el('div', 'row'); out.setAttribute('role', 'status'); line.append(go, out); f.append(...nodes, line);
+  f.onsubmit = async e => { e.preventDefault(); if (go.disabled) return; go.disabled = true; out.textContent = ''; try { await save(); out.textContent = 'Saved'; } catch (er) { out.textContent = `Not saved. ${er.message}`; } go.disabled = false; };
+  return { f, out };
+}
+
+// The two pickers: where its AI comes from, and which model. A choice is saved once it stands for a moment or the picker is left,
+// so arrow keys can pass over names. `a` is null for the main agent, whose choice is the one in Settings.
+const OTHER_MODEL = '+';
+function aiPickers(a, after) {
+  const box = el('div'), provider = el('select'), pick = el('select'), again = el('button', 'btn quiet', '↻'), other = el('input'), said = el('p', 'st'), note = el('small');
+  said.setAttribute('role', 'status'); note.setAttribute('role', 'status'); pick.setAttribute('aria-label', 'Model');
+  again.type = 'button'; again.title = 'Get the latest models'; again.setAttribute('aria-label', 'Get the latest models');
+  other.placeholder = 'e.g. the model’s id'; other.autocomplete = 'off'; other.spellcheck = false;
+  const typed = field('Model name', other); typed.hidden = true;
+  const now = () => a ? { account: a.account || '', model: a.model || '' } : { account: ag.main?.account || '', model: ag.main?.model || '' };
+  let queue = Promise.resolve(), names = [], state = '', turn = 0;
+  function showModels(value) {
+    const own = [value, now().model].filter((m, i, all) => m && m !== OTHER_MODEL && !names.includes(m) && all.indexOf(m) === i);
+    pick.replaceChildren(option('', a && !now().account ? `Same as ${assistantName()}` : 'Its usual model', value), ...[...own, ...names].map(m => option(m, m, value)), option(OTHER_MODEL, 'Another model…', value));
+    pick.value = value;
+  }
+  function forget() { turn++; state = ''; names = []; again.disabled = false; note.textContent = ''; }
+  // Asked for when the owner goes to the list or the button, not on the way past.
+  async function load() {
+    const mine = ++turn; state = 'busy'; again.disabled = true; note.textContent = 'Getting the models…';
+    try { const got = await modelsOf(now().account); if (mine !== turn) return; names = got; state = 'done'; showModels(pick.value); note.textContent = got.length ? '' : 'No list for this one. Choose “Another model…” to type its name.'; }
+    catch (e) { if (mine !== turn) return; state = ''; note.textContent = `${e.message} You can still choose “Another model…”.`; }
+    again.disabled = false;
+  }
+  function fill() {
+    const v = now(), own = a ? [option('', `Same as ${assistantName()}`, v.account)] : v.account ? [] : [option('', ag.main?.name ? `${ag.main.name} (from Settings)` : 'From Settings', '')];
+    provider.replaceChildren(...own, ...ag.accounts.map(x => option(x.id, x.name, v.account)), option('+', 'Connect another…', v.account));
+    provider.value = v.account; typed.hidden = true; showModels(v.model);
+  }
+  // `want` says what to change; the rest is as it is when its turn comes.
+  const save = want => { queue = queue.then(async () => {
+    const was = now(), account = want.account ?? was.account, model = want.model ?? (account === was.account ? was.model : '');
+    if (account === was.account && model === was.model) return;
+    said.textContent = 'Saving…';
+    try {
+      if (a) Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: { account, model } }));
+      // No account named: the provider stays and only the model changes.
+      else ag.main = await api('/accounts/main', { method: 'POST', body: account !== was.account || !model ? { account, model } : { account: '', model } });
+      said.textContent = 'Saved';
+      if (account !== was.account) forget();
+      fill(); await after();
+    } catch (e) { said.textContent = `Not saved. ${e.message}`; fill(); }
+  }); return queue; };
+  const settled = (select, commit) => {
+    let timer = null, waiting = false;
+    const done = () => { if (!waiting) return; waiting = false; clearTimeout(timer); commit(); };
+    select.onchange = () => { waiting = true; clearTimeout(timer); timer = setTimeout(done, 600); };
+    select.onblur = done;
+  };
+  settled(provider, () => { if (provider.value === '+') { provider.value = now().account; openAccounts(); } else save({ account: provider.value }); });
+  settled(pick, () => { if (pick.value !== OTHER_MODEL) { typed.hidden = true; save({ model: pick.value }); } });
+  const chosen = pick.onchange;
+  pick.onchange = () => { if (pick.value === OTHER_MODEL) { typed.hidden = false; other.value = now().model; } chosen(); };
+  const look = () => { if (!state) load(); };
+  pick.onpointerdown = look; pick.onkeydown = e => { if (['ArrowUp', 'ArrowDown', ' ', 'Enter'].includes(e.key)) look(); };
+  again.onclick = load;
+  const name = () => { const model = other.value.trim(); if (model && !typed.hidden) save({ model }); };
+  other.onblur = name; other.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); name(); } };
+  const g = el('div', 'grid2'), right = el('div', 'field'), line = el('div', 'models'); line.append(pick, again); right.append(el('span', '', 'Model'), line, note);
+  const rightSide = el('div'); rightSide.append(right, typed); g.append(field('AI provider', provider), rightSide); box.append(g, said);
+  fill(); ag.accountsClosed = fill;
+  if (a && senses(a)) box.append(el('p', 'note', senses(a)));
+  return box;
+}
+
+// "Tell it what to change": shown in words first, saved only with "Use it".
+// Where the browser cannot size a text box to its words, it is done here.
+function grow(box) { if (globalThis.CSS?.supports?.('field-sizing', 'content') === false) { box.style.height = 'auto'; box.style.height = box.scrollHeight + 2 + 'px'; } }
+function askChange(a, done) {
+  const box = el('div'), form = el('form'), words = el('textarea'), go = el('button', 'btn quiet', 'Preview change'), out = el('div'); let turn = 0;
+  words.rows = 1; words.maxLength = 1000; words.placeholder = 'e.g. Be stricter about tests'; form.className = 'ask-change'; out.setAttribute('role', 'status');
+  const label = field('', words); label.children[0].replaceChildren('Tell ', nameLabel(), ` what to change about ${a.name}`);
+  form.append(label, go); box.append(form, out);
+  words.oninput = () => { turn++; out.replaceChildren(); grow(words); };
+  form.onsubmit = async e => {
+    e.preventDefault(); const typed = words.value.trim(), mine = ++turn; out.replaceChildren(); if (!typed) { words.focus(); return; }
+    go.disabled = true; go.textContent = 'Looking…';
+    try { const r = await api(`/agents/${a.id}/suggest`, { method: 'POST', body: { words: typed } }); if (mine === turn) show(r.change || {}, r.note); }
+    catch (er) { if (mine === turn) out.replaceChildren(el('p', 'fail', er.message)); }
+    go.disabled = false; go.textContent = 'Preview change';
+  };
+  function show(change, note) {
+    const card = el('div', 'change'), lines = [], was = a.identity || {};
+    const line = (what, before, after) => { if (before !== after) lines.push(el('b', '', what), el('p', '', `Now: ${before || 'nothing'}\nNew: ${after || 'nothing'}`)); };
+    if (change.name != null) line('Name', a.name, change.name);
+    if (change.identity) { line('Job title', was.title || '', change.identity.title || ''); line('Character', was.personality || '', change.identity.personality || ''); line('Good at', (was.expertise || []).join(', '), (change.identity.expertise || []).join(', ')); }
+    if (change.instructions != null) line('How it works', a.instructions, change.instructions);
+    if (change.mode_ceiling != null) line('What it may do', MAY[a.mode_ceiling], MAY[change.mode_ceiling] || change.mode_ceiling);
+    if (change.look) { const faces = el('div', 'faces'); faces.append(portrait(a.look), portrait(change.look)); lines.push(el('b', '', 'Look'), el('p', '', 'Its look changes.'), faces); }
+    card.append(...lines); if (note) card.append(el('p', 'note', note));
+    if (lines.length) {
+      const row = el('div', 'row'), err = el('span', 'saved');
+      const use = button('Use it', false, async () => { use.disabled = true; err.textContent = ''; try { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: change })); words.value = ''; out.replaceChildren(); await done(); } catch (er) { err.textContent = `Not saved. ${er.message}`; use.disabled = false; } });
+      row.append(button('No, thanks', true, () => { out.replaceChildren(); words.focus(); }), use, err); card.append(row);
+    }
+    out.replaceChildren(card);
+  }
+  return box;
+}
+
+// ----- one agent's profile -----
+function openProfile(id, note) {
+  const main = id === 'heron', a = main ? null : ag.agents.find(x => x.id === id); if (!main && !a) return;
+  const name = main ? assistantName() : a.name, s = sheet(name), body = el('div');
+  const heading = s.box.querySelector('h2'), head = el('div', 'who-head'), words = el('div'), now = statusOf(id);
+  heading.replaceWith(head); if (main) heading.replaceChildren(nameLabel());
+  words.append(heading, el('p', '', main ? 'Your main agent' : a.identity?.title || 'No job title yet'));
+  if (a?.borrowed) words.append(el('span', 'from-other', 'From someone else'));
+  if (now) words.append(stateLine(now, 'p'));
+  head.append(face(id), words, button('Open chat', true, () => { $('#sheet').close(); talkTo(id); }));
+  if (now?.kind === 'waiting' && now.session) head.append(button('Review', false, () => { $('#sheet').close(); goTo(now.session); }));
+  s.add(body);
+  // A save redraws the cards, so focus goes back to the one this profile came from.
+  ag.closed = () => { ag.closed = null; if (!$('#v-agents').hidden) [...$('#a-list').querySelectorAll('.open')].find(b => b.dataset.card === id)?.focus(); };
+  // Saved changes show on the cards at once, and the profile is drawn again from them.
+  const redraw = async said => { await loadAgents().catch(e => s.fail(e.message)); if (s.live()) openProfile(id, said); };
+  if (note) body.append(el('p', 'st', note));
+  let lead;
+  body.append(el('h3', '', 'AI'), aiPickers(a, async () => { renderCards(); renderPicks(); refreshState().catch(() => {}); await lead.read(); }));
+  if (a) body.append(askChange(a, () => redraw('Saved')));
+  const post = async change => { Object.assign(a, await api('/agents/' + a.id, { method: 'POST', body: change })); renderCards(); renderPicks(); };
+  const rows = [];
+  // Name and character
+  const character = profileRow('Name and character', a ? a.identity?.personality || 'Not described yet' : 'You change this in Settings');
+  if (main) character.d.append(el('p', '', 'The name and personality are changed in Settings.'), button('Change in Settings', true, () => { $('#sheet').close(); show('settings'); }));
+  else {
+    const who = a.identity || {}, named = el('input'), title = el('input'), nature = el('textarea'), skills = el('input'), from = el('select'); let how = null;
+    named.value = a.name; named.maxLength = 40; title.value = who.title || ''; title.maxLength = 80; title.placeholder = 'e.g. Careful code reviewer'; nature.rows = 3; nature.maxLength = 1000; nature.value = who.personality || ''; nature.placeholder = 'e.g. Sceptical but kind. Praises what is good.'; skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security';
+    from.className = 'copy-from'; fillStarters(from, 'Your own words');
+    const form = rowForm([field('Copy profile text from', from), field('Name', named), field('Who it is', title), field('Character', nature), field('Good at', skills)], async () => {
+      const renamed = named.value.trim() && named.value.trim() !== a.name;
+      await post({ ...(renamed ? { name: named.value.trim() } : {}), identity: { title: title.value, personality: nature.value, expertise: skillsOf(skills.value) }, ...(how != null ? { instructions: how } : {}) });
+      how = null; character.now(a.identity?.personality || 'Not described yet');
+      if (renamed) await redraw('Saved');
+    });
+    from.onchange = () => { const t = ag.starters.find(t => t.id === from.value); if (!t) return; title.value = t.title; skills.value = t.expertise.join(', '); nature.value = t.personality; how = starterInstructions(t); form.out.textContent = 'Not saved yet. Saving also replaces how it works.'; };
+    character.d.append(form.f);
+  }
+  rows.push(character);
+  if (a) {
+    const how = profileRow('How it works', a.instructions || 'No instructions yet'), text = el('textarea'); text.rows = 6; text.value = a.instructions || '';
+    // Read when opened, so a change saved in another row is what shows here.
+    how.d.addEventListener('toggle', () => { if (how.d.open) text.value = a.instructions || ''; });
+    how.d.append(rowForm([field('Instructions', text)], async () => { await post({ instructions: text.value }); how.now(a.instructions || 'No instructions yet'); }).f); rows.push(how);
+    const may = profileRow('What it may do', MAY[a.mode_ceiling] || a.mode_ceiling);
+    // A bot someone else wrote keeps the limits it has.
+    if (a.borrowed) may.d.append(el('p', 'note', 'This one is from someone else, so its limits stay as they are.'));
+    else { const sel = mayChoice(a.mode_ceiling); may.d.append(rowForm([field('What it may do', sel)], async () => { await post({ mode_ceiling: sel.value }); may.now(MAY[a.mode_ceiling]); }).f); }
+    rows.push(may);
+  }
+  const look = (a || ag.heron)?.look, looks = profileRow('Look and voice', look?.body ? `Drawn as a ${look.body}` : 'Its own look');
+  looks.d.append(el('p', 'note', 'Its look is changed in the Office. Its voice is chosen in the Mac app.'), button('Change its look', true, () => { $('#sheet').close(); oWant = id; if (office) { pickAgent(oWant); oWant = null; } show('office'); }));
+  rows.push(looks);
+  const leading = profileRow('Leading and checking', 'Reading…'); lead = agentWork(id, leading.now);
+  leading.d.append(rowForm([lead.box], () => lead.save()).f); rows.push(leading);
+  body.append(...rows.map(r => r.d));
+  const recent = el('div'); recent.hidden = true; body.append(recent);
+  api(`/agents/${id}/recent`).then(r => {
+    if (!s.live() || !r.sessions?.length) return; const list = el('ul', 'runs');
+    list.append(...r.sessions.slice(0, 5).map(c => { const li = el('li'), b = el('button'); b.type = 'button'; b.onclick = () => { $('#sheet').close(); goTo(c.id); }; b.append(el('b', '', c.title || 'Untitled'), el('span', '', c.busy ? 'Working' : fmtTime(c.at))); li.append(b); return li; }));
+    recent.hidden = false; recent.append(el('h3', '', 'Recent work'), list);
+  }, () => {});
+  s.foot.classList.add('stay');
+  if (a) s.end(button('Share', true, () => shareAgent(a)), button('Archive', true, async () => { const done = await archiveAgent(a); if (done === true) $('#sheet').close(); else if (done) s.fail(done); }));
+  else s.end();
+}
+
 const starterInstructions = s => s.instructions + (s.skills?.length ? '\n\nRecommended skills: ' + s.skills.join(', ') : '');
-function suggestAgentName() {
-  if (ag.nameEdited) return;
-  const base = selectedStarter()?.default_name || '';
+// A starter's name, with a number when someone is already called that.
+function freeName(base) {
   const taken = new Set([assistantName(), 'heron', ...ag.agents.flatMap(a => [a.name, ...(a.call_names || [])])].map(s => s.trim().toLowerCase()));
   let name = base;
   for (let n = 2; base && taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
-  $('#a-name').value = name;
+  return name;
 }
-$('#a-name').oninput = () => { ag.nameEdited = !!$('#a-name').value.trim(); };
-$('#a-starter').onchange = suggestAgentName;
-$('#a-add').onsubmit = async e => {
-  e.preventDefault();
-  const submit = $('#a-create'), input = $('#a-name'), pick = $('#a-starter'), err = $('#a-error');
-  if (submit.disabled) return;
-  const name = input.value.trim(), s = selectedStarter();
-  if (!name) return say(err, 'Give the agent a name.');
-  if (pick.value && !s) return say(err, 'Choose an available template.');
-  const body = { name };
-  if (s) Object.assign(body, {
-    starter: s.id, instructions: starterInstructions(s), look: s.look,
-    identity: { title: s.title, personality: s.personality, expertise: s.expertise },
-    mode_ceiling: state.mode === 'readonly' || s.suggested_ceiling === 'readonly' ? 'readonly' : 'ask',
-  });
-  say(err, ''); submit.disabled = input.disabled = pick.disabled = true;
-  try {
-    const created = await api('/agents', { method: 'POST', body });
-    if (!created?.id) throw new Error('Could not verify the new agent. Reopen Agents before trying again.');
-    input.value = pick.value = ''; ag.nameEdited = false;
-    try { await loadAgents(); } catch (e) { say(err, `Agent added. Reopen Agents to refresh the list. ${e.message}`); }
-  } catch (e) { say(err, e.message); }
-  finally { input.disabled = submit.disabled = false; pick.disabled = !ag.starters.length; }
-};
+
+// ----- adding an agent -----
+function addAgent() {
+  const s = sheet('Who do you need?'), words = el('textarea'), describe = el('form'), go = el('button', 'btn quiet', 'Fill it in'), draft = el('div'), tiles = el('div'); let typed = '', form = null, turn = 0;
+  words.rows = 2; words.maxLength = 1000; words.placeholder = 'e.g. Someone who keeps an eye on my bills'; describe.append(field('Describe who you need', words), go);
+  // `base` is a draft, a starter or nothing. A name the owner typed stays.
+  function fill(base, open) {
+    const who = base.identity || {}, name = el('input'), title = el('input'), nature = el('textarea'), skills = el('input'), how = el('textarea'), may = mayChoice(base.mode_ceiling || (state.mode === 'readonly' ? 'readonly' : 'ask'));
+    const f = el('form', 'drafted change'), add = el('button', 'btn'), err = el('div', 'fail'); err.hidden = true; err.setAttribute('role', 'alert');
+    name.maxLength = 40; title.maxLength = 80; nature.maxLength = 1000; nature.rows = 3; how.rows = 4; title.value = who.title || ''; nature.value = who.personality || ''; how.value = base.instructions || '';
+    skills.value = (who.expertise || []).join(', '); skills.placeholder = 'e.g. code review, security';
+    name.value = typed || base.name || '';
+    const label = () => { add.textContent = `Add ${name.value.trim() || 'agent'}`; };
+    name.oninput = () => { typed = name.value.trim() ? name.value : ''; label(); }; label();
+    const allowed = el('p', 'note'), character = el('p', 'two');
+    const summary = () => { allowed.textContent = `What it may do: ${MAY[may.value]}`; character.textContent = nature.value.trim(); character.hidden = !nature.value.trim(); };
+    nature.oninput = may.onchange = summary; summary();
+    const top = el('div', 'sum'), first = el('div'); first.append(field('Name', name), field('Job title', title)); top.append(portrait(base.look), first);
+    const row = el('div', 'row'); row.append(add);
+    const more = el('details'); more.open = !!open; more.append(el('summary', '', 'Change something'), field('Character', nature), field('Good at', skills), field('Instructions', how), field('What it may do', may));
+    f.append(top, allowed, character);
+    if (base.note) f.append(el('p', 'note', base.note));
+    f.append(row, err, el('p', 'note', 'Nothing is added until you press the button.'), more);
+    f.onsubmit = async e => {
+      e.preventDefault(); if (add.disabled) return;
+      if (!name.value.trim()) { say(err, 'Give the agent a name.'); name.focus(); return; }
+      const identity = { title: title.value.trim(), personality: nature.value.trim(), expertise: skillsOf(skills.value) };
+      const body = { name: name.value.trim(), ...(base.starter ? { starter: base.starter } : {}), ...(identity.title || identity.personality || identity.expertise.length ? { identity } : {}), ...(how.value || base.starter ? { instructions: how.value } : {}), ...(base.look ? { look: base.look } : {}), ...(base.mode_ceiling || may.value !== 'ask' ? { mode_ceiling: may.value } : {}) };
+      say(err, ''); add.disabled = true;
+      try {
+        const made = await api('/agents', { method: 'POST', body });
+        if (!made?.id) throw new Error('Could not verify the new agent. Reopen Agents before trying again.');
+        if (s.live()) $('#sheet').close();
+        say($('#a-error'), '');
+        try { await loadAgents(); } catch (er) { say($('#a-error'), `Agent added. Reopen Agents to refresh the list. ${er.message}`); }
+      } catch (er) { say(err, er.message); add.disabled = false; }
+    };
+    form = { name, suggest: base.default_name }; draft.replaceChildren(f); f.scrollIntoView?.({ block: 'nearest' });
+  }
+  const starter = t => fill({ name: freeName(t.default_name || ''), default_name: t.default_name, starter: t.id, instructions: starterInstructions(t), look: t.look, identity: { title: t.title, personality: t.personality, expertise: t.expertise }, mode_ceiling: state.mode === 'readonly' || t.suggested_ceiling === 'readonly' ? 'readonly' : 'ask' });
+  describe.onsubmit = async e => {
+    e.preventDefault(); const said = words.value.trim(), mine = ++turn; s.fail(''); if (!said) { words.focus(); return; }
+    go.disabled = true; go.textContent = 'Filling it in…';
+    try { const r = await api('/agent-drafts', { method: 'POST', body: { words: said } }); if (s.live() && mine === turn) fill(r); }
+    catch (er) { if (s.live() && mine === turn) s.fail(er.message); }
+    go.disabled = false; go.textContent = 'Fill it in';
+  };
+  ag.showStarters = () => {
+    if (!s.live()) return;
+    const grid = el('div', 'tiles-a');
+    grid.append(...ag.starters.map(t => { const b = el('button'); b.type = 'button'; b.onclick = () => { turn++; starter(t); form.name.focus(); }; b.append(portrait(t.look), el('b', '', t.title), el('span', '', t.default_name || '')); return b; }));
+    tiles.replaceChildren(grid);
+    if (ag.starterError) tiles.append(el('div', 'fail', ag.starterError), button('Retry templates', true, loadStarters));
+    else if (ag.loadingStarters) tiles.append(el('p', 'note', 'Getting the templates…'));
+  };
+  ag.renamed = () => { if (s.live() && form?.suggest && !typed) { form.name.value = freeName(form.suggest); form.name.oninput(); typed = ''; } };
+  s.add(describe, draft, el('h3', '', 'Or start from one of these'), tiles, button('Start empty', true, () => { turn++; fill({}, true); form.name.focus(); }));
+  s.foot.classList.add('stay'); s.end(); ag.showStarters(); loadStarters(); words.focus();
+}
 function renderAccounts() {
   const box = $('#m-list'); box.replaceChildren(); if (!ag.accounts.length) box.append(namedLine('p', 'No accounts yet. ', ' uses the model in Settings.', 'note'));
   for (const a of ag.accounts) {
-    const c = el('div', 'src'); c.append(el('h4', '', a.name)); const st = el('p', 'st', `${a.provider_name} · ${a.model || 'default model'}`); c.append(st);
-    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another account answers when it can.`));
-    const note = el('div'); note.setAttribute('role', 'status'); const r = el('div', 'row');
-    const act = (text, fn) => { const b = el('button', 'btn quiet', text); b.onclick = async () => { b.disabled = true; note.className = 'st'; note.textContent = 'One moment…'; try { await fn(note); } catch (e) { note.className = 'fail'; note.textContent = e.message; } b.disabled = false; }; r.append(b); };
+    const c = el('div', 'acct'), head = el('div', 'head'), who = el('div'), bad = accountTrouble(a);
+    who.append(el('b', '', a.name), el('small', '', `${a.provider_name} · ${a.model || 'default model'}`));
+    const note = el('div'); note.setAttribute('role', 'status'); const items = [];
+    let busyNow = false;
+    const act = (text, fn) => items.push([text, async () => { if (busyNow) return; busyNow = true; note.className = 'st'; note.textContent = 'One moment…'; try { await fn(note); } catch (e) { note.className = 'fail'; note.textContent = e.message; } busyNow = false; }]);
     for (const m of ag.clis.find(x => a.cli && x.id === a.provider)?.sign_in || []) act('Sign in with ' + m.label, n => signIn(a, m.id, n));
     act('Check connection', async n => { const s = await api(`/accounts/${a.id}/check`, { method: 'POST' }); n.textContent = s.ready ? `Ready${s.plan ? ' · ' + s.plan : ''}.` : s.note || (s.installed ? 'Not signed in yet.' : 'The provider’s app is not installed.'); });
-    act('Test its skills', async n => { if (!confirm(`Heron will ask ${a.name} eight short questions. This uses the account a little. Go on?`)) { n.textContent = ''; return; }
+    act('Test its skills', async n => { if (!confirm(`${assistantName()} will ask ${a.name} eight short questions. This uses the account a little. Go on?`)) { n.textContent = ''; return; }
       await api(`/accounts/${a.id}/skill-check`, { method: 'POST', body: {} }); n.textContent = 'Asking eight questions…'; let s; do { await new Promise(ok => setTimeout(ok, 2000)); s = await api(`/accounts/${a.id}/skill-check`); } while (s.running);
       if (s.error) throw new Error(s.error); n.textContent = Object.entries(s.last.scores).map(([k, v]) => `${k} ${Math.round(v * 100)}`).join(', ') + ' (out of 100).'; renderRoles(); });
+    items.push(['Rename or change model', () => editAccount(a, c, note)]);
     act('Remove', async n => { if (!confirm(`Remove ${a.name}${a.has_key ? ' and its saved key' : ''}?`)) { n.textContent = ''; return; } await api('/accounts/' + a.id, { method: 'DELETE' }); await loadAgents(); });
-    c.append(r, note); box.append(c); }
+    head.append(who, el('span', bad ? 'bad' : 'ok', a.blocked ? 'Can’t be used' : a.limited_until ? 'At its limit' : a.trouble ? 'Having trouble' : 'Connected'), moreMenu(`More for ${a.name}`, items));
+    c.append(head);
+    if (a.blocked) c.append(el('div', 'fail', a.blocked)); if (a.limited_until) c.append(el('p', 'st', `At its limit until ${fmtTime(a.limited_until)}. Another account stands in for it.`)); if (a.trouble) c.append(el('p', 'st', `${a.name} ${a.trouble}. Another account answers when it can.`));
+    c.append(note); box.append(c); }
+  // Subscription apps on this computer that are not accounts yet.
+  const found = $('#m-found'), clis = ag.clis.filter(c => c.installed && !ag.accounts.some(a => a.cli && a.provider === c.id)); found.replaceChildren();
+  if (clis.length) found.append(el('h3', '', 'Found on this computer'));
+  for (const c of clis) {
+    const row = el('div', 'acct'), head = el('div', 'head'), who = el('div'), err = el('div'), name = c.name.replace(/ \(.*/, ''); who.append(el('b', '', name), el('small', '', 'Installed, so your subscription can be used'));
+    const use = button('Use it', false, async () => { use.disabled = true; say(err, '');
+      try { await api('/accounts', { method: 'POST', body: { name, provider: c.id, model: '', base_url: '', separate_login: false } }); ag.picked = null; await loadAgents(); } catch (e) { err.className = 'fail'; say(err, e.message); use.disabled = false; } });
+    use.setAttribute('aria-label', `Use ${name}`); head.append(who, use); row.append(head, err); found.append(row);
+  }
+}
+function editAccount(a, card, note) {
+  if (card.querySelector('form')) return;
+  const f = el('form'), name = el('input'), model = el('input'), holder = el('div'), save = el('button', 'btn', 'Save'), row = el('div', 'row');
+  name.value = a.name; name.required = true; model.value = a.model || ''; holder.append(field('Model', model)); modelMenu(model, () => modelsOf(a.id));
+  row.append(save, button('Cancel', true, () => f.remove())); f.append(field('Name', name), holder, row); card.append(f); name.focus();
+  f.onsubmit = async e => { e.preventDefault(); save.disabled = true;
+    try { await api('/accounts/' + a.id, { method: 'POST', body: { name: name.value.trim(), provider: a.provider, model: model.value.trim(), base_url: a.base_url || '', separate_login: !!a.separate_login } }); await loadAgents(); }
+    catch (er) { note.className = 'fail'; note.textContent = er.message; save.disabled = false; } };
 }
 // The provider's own sign-in runs on this computer. Heron shows its page and passes on the code.
 async function signIn(a, method, box) {
@@ -2831,7 +3361,7 @@ $('#k-key').oninput = () => { const key = $('#k-key').value.trim(), p = ag.prese
 $('#k-add').onsubmit = async e => { e.preventDefault(); const go = $('#k-go'), note = $('#k-note'), err = $('#k-err'); say(err, ''); go.disabled = true; note.textContent = 'Checking the key…';
   try {
     const r = await api('/accounts/key', { method: 'POST', body: { provider: $('#k-provider').value, key: $('#k-key').value, model: $('#k-model').value } }); note.textContent = '';
-    if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); say(err, 'Choose a model, then connect.'); keyMenu.load(); $('#k-model').focus(); }
+    if (!r.account) { if (!r.models.length) throw new Error('This key opens no models.'); say(err, 'Choose a model, then connect.'); $('#k-more').open = true; keyMenu.load(); $('#k-model').focus(); }
     else { $('#k-key').value = ''; keyChanged(); await loadAgents(); note.textContent = `${r.account.name} works, with ${r.account.model}.`; if (r.main) { note.append(' ', nameLabel(), ' uses it from now on.'); refreshState().catch(() => {}); } }
   } catch (er) { note.textContent = ''; say(err, er.message); } go.disabled = false; };
 $('#m-add').onsubmit = async e => { e.preventDefault(); const err = $('#m-err'); say(err, ''); const [kind, id] = $('#m-kind').value.split(':'), p = ag.presets.find(x => x.id === id) || { provider: 'http' };
@@ -3016,12 +3546,13 @@ $('#fu-forget').onclick = () => { if (confirm('Remove all follow-ups found in yo
 $('#fu-wait').onchange = e => fu.save({ wait_days: Number(e.target.value) });
 
 // ----- bills -----
-const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget')], $('#bl-err'), drawBills);
+const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget'), $('#st-chat'), $('#st-mail')], $('#bl-err'), drawBills);
 const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
 const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
 const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
 function loadBills() { return bl.load(); }
 function drawBills(d) {
+  drawStatements(d.statements || { accounts: [] });
   // What someone may only have made up stands apart until the owner says it is theirs.
   const live = d.bills.filter(b => !b.ended && !b.is_new), near = d.bills.filter(b => b.events.length && !b.is_new), rest = live.filter(b => !b.events.length);
   near.sort((a, b) => a.events[0].day.localeCompare(b.events[0].day)); rest.sort((a, b) => a.name.localeCompare(b.name));
@@ -3083,6 +3614,95 @@ $('#bl-on').onchange = e => bl.save({ on: e.target.checked });
 $('#bl-days').onchange = e => bl.save({ days: Number(e.target.value) });
 $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscriptions found in your mail?')) bl.save({ forget: true }); };
 
+// ----- statements -----
+const stMonth = m => new Date(m + '-15T12:00:00').toLocaleDateString([], { month: 'long', year: 'numeric' });
+function drawStatements(s) {
+  $('#st-chat').checked = !!s.in_chat;
+  $('#st-accounts').replaceChildren(...s.accounts.map(statementCard));
+  if (s.problem) $('#st-accounts').append(el('p', 'blank', s.problem));
+  const m = s.mail || { waiting: [], left: [] };
+  $('#st-mail').checked = !!m.on; $('#st-mail').disabled = !m.on && !m.ready;
+  say($('#st-mail-note'), !m.ready ? CONNECT_MAIL + ' The Mail app alone is not enough, because Heron can’t see its attached files.' : !m.on ? '' : m.note || (m.looked_at ? `Last looked ${fmtTime(m.looked_at)}.` : 'The first look starts within a few minutes.'));
+  $('#st-waiting').replaceChildren(...m.waiting.map(statementLock));
+  $('#st-left').hidden = !m.left.length; $('#st-left-list').replaceChildren(...m.left.map(statementLeft));
+}
+// Files of one bank that wait for their password. It is sent once and kept nowhere.
+function statementLock(w) {
+  const box = el('form', 'src'), err = el('div', 'fail'), l = el('label', 'field'), pass = el('input'), open = el('button', 'btn', 'Open'), files = w.files === 1 ? '1 statement' : `${w.files} statements`;
+  err.hidden = true; err.setAttribute('role', 'alert'); pass.type = 'password'; pass.autocomplete = 'off'; open.type = 'submit'; open.setAttribute('aria-label', `Open ${files} from ${w.bank}`);
+  l.append(el('span', '', 'Password of the file, not of your account'), pass);
+  box.append(el('h4', '', `${w.bank}: ${files} locked`), el('p', 'st', `The newest came on ${fmtTime(w.at)}. That mail says how the password is made.`), l, open, err);
+  box.onsubmit = async e => {
+    e.preventDefault(); say(err, '');
+    if (!pass.value) { say(err, 'Type the password first.'); return; }
+    open.disabled = true; open.textContent = 'Opening…';
+    try { const all = await api('/statement-mail', { method: 'POST', body: { bank: w.bank, password: pass.value } }); pass.value = ''; bl.replace(all); say($('#st-mail-note'), statementsOpened(w.bank, all.opened)); }
+    catch (x) { say(err, x.message); open.disabled = false; open.textContent = 'Open'; }
+  };
+  return box;
+}
+function statementsOpened(bank, o) {
+  const n = (count, one) => `${count} ${one}${count === 1 ? '' : 's'}`, words = [];
+  if (o.files) words.push(`Opened ${n(o.files, 'statement')} from ${bank} and added ${n(o.payments, 'payment')}.`);
+  if (o.wrong) words.push(`${n(o.wrong, 'file')} ${o.wrong === 1 ? 'needs' : 'need'} another password.`);
+  if (o.left) words.push(`${n(o.left, 'file')} could not be read as a statement.`);
+  if (o.more) words.push(`${n(o.more, 'more file')} ${o.more === 1 ? 'waits' : 'wait'}. Type the password again to open ${o.more === 1 ? 'it' : 'them'}.`);
+  return words.join(' ');
+}
+function statementLeft(f) {
+  const row = el('div', 'row'), hide = el('button', 'btn quiet', 'Hide'); hide.type = 'button'; hide.setAttribute('aria-label', `Hide the file from ${f.bank}`);
+  hide.onclick = async () => { hide.disabled = true; try { bl.replace(await api('/statement-mail/' + f.id, { method: 'DELETE' })); } catch (e) { say($('#bl-err'), e.message); hide.disabled = false; } };
+  row.append(el('p', 'st', `${f.bank}, ${fmtTime(f.at)}: ${f.why}`), hide); return row;
+}
+function statementCard(a) {
+  const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), sum = cents => blMoney({ cents, currency: a.currency });
+  err.hidden = true; err.setAttribute('role', 'alert'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', a.name);
+  box.append(el('h4', '', a.name), el('p', 'st', `Statements from ${blDay(a.from)} to ${blDay(a.to)}.${a.unsure ? ` Heron could not tell for ${a.unsure} ${a.unsure === 1 ? 'payment' : 'payments'} if the money came in or went out. The sums leave ${a.unsure === 1 ? 'it' : 'them'} out.` : ''}`));
+  for (const m of a.months) {
+    const d = el('details'), rows = el('div'); let shown = false;
+    d.append(el('summary', '', `${stMonth(m.month)}: ${sum(m.money_in)} in, ${sum(m.money_out)} out`), rows);
+    d.ontoggle = async () => {
+      if (!d.open || shown) return;
+      shown = true; say(err, '');
+      try {
+        const got = await api(`/statements/${a.id}/${m.month}`);
+        rows.replaceChildren(...got.rows.map(r => el('p', 'st', `${blDay(r.day)}: ${r.sure ? (r.cents > 0 ? 'in ' : 'out ') : 'in or out not known, '}${sum(Math.abs(r.cents))}${r.what ? `, ${r.what}` : ''}`)));
+      } catch (e) { shown = false; say(err, e.message); d.open = false; }
+    };
+    box.append(d);
+  }
+  const remove = el('button', 'btn quiet', 'Remove'); remove.type = 'button'; remove.setAttribute('aria-label', `Remove ${a.name}`);
+  remove.onclick = async () => {
+    if (!confirm(`Remove ${a.name} and all its payments from Heron?`)) return;
+    remove.disabled = true; say(err, '');
+    try { bl.replace(await api('/statements/' + a.id, { method: 'DELETE' })); } catch (e) { say(err, e.message); remove.disabled = false; }
+  };
+  row.append(remove); box.append(row, err); return box;
+}
+function statementAdded(a) {
+  const n = (count, one, more) => `${count} ${count === 1 ? one : more}`;
+  const words = [a.added ? `Added ${n(a.added, 'payment', 'payments')} to ${a.account}.` : `${a.account} had all these payments already.`];
+  if (a.added && a.known) words.push(`${n(a.known, 'was', 'were')} there already.`);
+  if (a.adds_up) words.push('The balances add up from start to end.');
+  if (a.skipped) words.push(`${n(a.skipped, 'line', 'lines')} could not be read, so check the sums against the file.`);
+  return words.join(' ');
+}
+$('#st-add').onclick = async () => {
+  const file = $('#st-file').files?.[0], add = $('#st-add');
+  say($('#st-err'), ''); say($('#st-note'), '');
+  if (!file) { say($('#st-err'), 'Choose a statement first.'); return; }
+  add.disabled = true; say($('#st-note'), 'Reading the statement…');
+  try {
+    const data = await new Promise((done, fail) => { const r = new FileReader(); r.onload = () => done(String(r.result).split(',')[1] || ''); r.onerror = () => fail(new Error('Heron couldn’t open this file.')); r.readAsDataURL(file); });
+    const all = await api('/statements', { method: 'POST', body: { data, file: file.name, password: $('#st-password').value, account: $('#st-account').value } });
+    bl.replace(all); say($('#st-note'), statementAdded(all.added));
+    $('#st-file').value = ''; $('#st-password').value = ''; $('#st-account').value = '';
+  } catch (e) { say($('#st-note'), ''); say($('#st-err'), e.message); }
+  add.disabled = false;
+};
+$('#st-chat').onchange = e => bl.save({ statements: e.target.checked });
+$('#st-mail').onchange = e => bl.save({ statements_mail: e.target.checked });
+
 // ----- onboarding -----
 const SOURCES = {
   computer: { title: 'This computer', off: () => [nameLabel(), ' can save a system profile with your account name, system, time zone, language, developer tools, up to 25 folder names and your Git name and email if set. File search is separate.'], action: 'Save profile', fields: [] },
@@ -3096,7 +3716,7 @@ const folderSearchNote = 'If Mac-wide search is on, it can still find these file
 function statusRetry(view, load) {
   const retry = button('Retry', true, async () => {
     const page = $('#v-' + view);
-    if (!await load() || page.hidden || $('#feature-tour').open || $('#sheet').open) return;
+    if (!await load() || page.hidden || $('#feature-tour').open || $('#sheet').open || $('#acc').open) return;
     const focus = document.activeElement;
     if (focus && focus !== document.body && focus !== retry) return;
     page.tabIndex = -1;
@@ -3326,7 +3946,7 @@ async function renderWaiting(box) {
   box.append(el('p', 'offers-h', 'Waiting for you'));
   for (const a of items.slice(0, 5)) {
     const c = el('div', 'offer wait'), title = el('h3'); title.append(a.bot || nameLabel(), ' wanted to ' + askAction(a.tool)); c.append(title);
-    c.append(el('p', 'why', `While working on “${a.origin}”, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
+    c.append(el('p', 'why', `${typeof a.chat === 'string' ? (a.chat ? `In the chat “${a.chat}”` : 'In a chat') : `While working on “${a.origin}”`}, ${fmtTime(a.ts)}. It has not been done.${a.tainted ? ' Heron had read outside content (such as an email) at the time, so check this is something you want.' : ''}`));
     c.append(el('pre', '', a.detail || a.summary));
     const row = el('div', 'row'); const msg = el('p', 'why');
     const yes = el('button', 'btn', 'Do it now'); const carryOut = async action => { row.querySelectorAll('button').forEach(b => b.disabled = true); yes.textContent = 'Working…'; try { const done = await api('/approvals/' + a.id, { method: 'POST', body: { action, card: a.card } }); refreshState(); await renderWaiting(box); if (done?.notice) box.prepend(el('p', 'fail', done.notice)); } catch (e) { await renderWaiting(box); box.prepend(el('p', 'fail', e.message)); } };
@@ -3924,7 +4544,7 @@ function renderSchedules(items) {
     const body = $('.body', li);
     if (!s.enabled) {
       const on = el('button', 'btn quiet', 'Turn on');
-      on.style.cssText = 'padding:3px 10px;font-size:13px';
+      on.style.cssText = 'padding:3px 10px;font-size:13.5px';
       on.onclick = async () => {
         if (on.disabled) return;
         on.disabled = true;
@@ -3939,7 +4559,7 @@ function renderSchedules(items) {
     }
     if (s.outline) { body.insertBefore(el('span', 'kind', s.uses_model ? 'Automation, uses the AI model' : 'Automation, no AI model needed'), body.firstChild); const pre = el('pre', '', s.outline); pre.style.cssText = 'margin:8px 0 4px;padding:8px 10px;background:var(--raised);border-radius:6px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere'; body.append(pre); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
-    const run = el('button', 'btn quiet', 'Run now'); run.style.cssText = 'padding:3px 10px;font-size:13px'; const out = el('span', 'meta'); out.style.margin = '0';
+    const run = el('button', 'btn quiet', 'Run now'); run.style.cssText = 'padding:3px 10px;font-size:13.5px'; const out = el('span', 'meta'); out.style.margin = '0';
     out.setAttribute('role', 'status');
     run.onclick = async () => {
       if (run.disabled) return;
@@ -3964,7 +4584,7 @@ function renderSchedules(items) {
       } catch (e) { out.textContent = e.message; }
       finally { run.disabled = false; }
     };
-    const may = el('select'); may.setAttribute('aria-label', 'What this job may do'); may.style.cssText = 'padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:13px';
+    const may = el('select'); may.setAttribute('aria-label', 'What this job may do'); may.style.cssText = 'padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:13.5px';
     for (const [v, t] of [['read', 'May only read and look things up'], ['write', 'May also edit files in my folder'], ['commands', 'May also run commands']]) { const o = el('option', '', t); o.value = v; o.selected = (!s.allow && v === 'read') || (s.allow && s.allow.includes('shell') ? v === 'commands' : s.allow && v === 'write'); may.append(o); }
     const allowed = !s.allow ? 'read' : s.allow.includes('shell') ? 'commands' : 'write';
     may.onchange = async () => {
@@ -3977,11 +4597,11 @@ function renderSchedules(items) {
     };
     if (savedJob === s.id) { savedJob = null; out.textContent = 'Saved.'; }
     tools.append(run, may);
-    if (s.outline && s.last_run) { const hist = el('button', 'btn quiet', 'Show last run'); hist.style.cssText = 'padding:3px 10px;font-size:13px'; hist.onclick = async () => { const runs = await api(`/schedules/${s.id}/runs`); const r = runs[0]; if (!r) return; const ol = el('ol'); ol.style.cssText = 'margin:8px 0 0;padding-left:1.4em;font-size:13.5px';
+    if (s.outline && s.last_run) { const hist = el('button', 'btn quiet', 'Show last run'); hist.style.cssText = 'padding:3px 10px;font-size:13.5px'; hist.onclick = async () => { const runs = await api(`/schedules/${s.id}/runs`); const r = runs[0]; if (!r) return; const ol = el('ol'); ol.style.cssText = 'margin:8px 0 0;padding-left:1.4em;font-size:13.5px';
         for (const st of r.record.steps || []) { const item = el('li', '', `${label(st.what)} — ${({ ok: 'done', failed: 'failed', waiting: 'waiting for you' })[st.status] || st.status}${st.output ? ': ' + st.output.slice(0, 160) : ''}`); if (st.status !== 'ok') item.style.color = 'var(--danger)'; ol.append(item); }
         if (r.record.error) { const e = el('li', '', r.record.error); e.style.color = 'var(--danger)'; ol.append(e); }
         hist.replaceWith(ol); }; tools.append(hist); }
-    if (!s.outline && s.last_run) { const open = el('button', 'btn quiet', 'Open last run'); open.style.cssText = 'padding:3px 10px;font-size:13px'; open.onclick = async () => { const last = (await api(`/schedules/${s.id}/runs`)).find(r => r.session_id); if (last) openSession(last.session_id); else out.textContent = 'That run has no saved conversation.'; }; tools.append(open); }
+    if (!s.outline && s.last_run) { const open = el('button', 'btn quiet', 'Open last run'); open.style.cssText = 'padding:3px 10px;font-size:13.5px'; open.onclick = async () => { const last = (await api(`/schedules/${s.id}/runs`)).find(r => r.session_id); if (last) openSession(last.session_id); else out.textContent = 'That run has no saved conversation.'; }; tools.append(open); }
     tools.append(out); body.append(tools); list.append(li); }
 }
 function reminderError(list, what, error) {
@@ -4097,7 +4717,7 @@ function renderWatches(items) {
     const body = $('.body', li); if (p.history.length > 1) body.append(priceLine(p.history, p.shows));
     if (p.problem && s.enabled) { const bad = namedLine('span', '', ` could not check it: ${p.problem}. It tries again by itself.`, 'meta'); bad.style.color = 'var(--danger)'; body.append(bad); }
     const tools = el('div', 'row'); tools.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px';
-    const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13px'; b.onclick = () => does(b); tools.append(b); };
+    const small = (text, does) => { const b = el('button', 'btn quiet', text); b.style.cssText = 'padding:3px 10px;font-size:13.5px'; b.onclick = () => does(b); tools.append(b); };
     const out = el('span', 'meta'); out.style.margin = '0';
     const enable = on => api('/schedules/' + s.id, { method: 'POST', body: { enabled: on } }).then(loadReminders).catch(er => { out.textContent = er.message; });
     if (s.enabled || p.owed) small(p.owed ? 'Run it now' : 'Check now', async b => { b.disabled = true; out.textContent = p.owed ? 'Running…' : 'Looking…'; const before = [p.checked_at, p.owed, s.last_run].join();
@@ -4107,7 +4727,7 @@ function renderWatches(items) {
       await loadReminders(); refreshState().catch(() => {}); }
       catch (e) { b.disabled = false; out.textContent = (asked ? 'It may still be looking. Check again in a moment. ' : '') + e.message; } });
     small(s.enabled ? 'Pause' : p.finished ? 'Watch again' : 'Resume', () => enable(!s.enabled));
-    const link = el('a', '', 'Open the page'); link.href = p.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.cssText = 'font-size:13px;color:var(--slate)'; tools.append(link, out); body.append(tools); list.append(li); }
+    const link = el('a', '', 'Open the page'); link.href = p.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.style.cssText = 'font-size:13.5px;color:var(--slate)'; tools.append(link, out); body.append(tools); list.append(li); }
 }
 let pwPrices = [];
 function pwForm() { const w = $('#pw-when').value, price = w.startsWith('price');
@@ -4426,7 +5046,7 @@ function sheet(title, lead) {
     fail: m => { fail.textContent = m; fail.hidden = !m; if (m) fail.scrollIntoView({ block: 'nearest' }); } };
 }
 // A key that was typed does not stay behind in a closed dialog.
-$('#sheet').onclose = () => { if ($('#sheet').open) return; sheetTurn++; $('#sheet-in').replaceChildren(); refreshPlugins(); if (!$('#v-onboarding').hidden) loadOnboarding().catch(() => {}); };
+$('#sheet').onclose = () => { if ($('#sheet').open) return; ag.closed?.(); sheetTurn++; $('#sheet-in').replaceChildren(); refreshPlugins(); if (!$('#v-onboarding').hidden) loadOnboarding().catch(() => {}); };
 function refreshPlugins() { if (!$('#v-plugins').hidden && !$('#sheet').open) loadPlugins().catch(() => {}); }
 // A sign-in finished in another tab after its dialog here was closed shows up on coming back.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshPlugins(); });

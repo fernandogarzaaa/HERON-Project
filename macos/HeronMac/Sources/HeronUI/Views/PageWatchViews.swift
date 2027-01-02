@@ -15,7 +15,7 @@ struct PageWatchSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s4) {
-            Text("Watch a page").font(.title2.weight(.semibold)).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            Text("Watch a page").font(HeronFont.title2.weight(.semibold)).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
             Text("Heron looks at a public page while it is running, and looking never uses the AI model.")
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Form {
@@ -97,7 +97,7 @@ struct PageWatchSheet: View {
                 draft.condition = seen.prices.isEmpty ? .changes : .priceDrops
                 draft.once = draft.condition.onceByDefault
                 preview = seen
-            } catch { self.error = describe(error) }
+            } catch { if !calledOff(error) { self.error = describe(error) } }
         }
     }
 

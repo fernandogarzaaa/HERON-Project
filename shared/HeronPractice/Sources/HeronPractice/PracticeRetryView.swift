@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -52,7 +53,7 @@ private struct RetrySheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(question.prompt).font(.title3.weight(.medium)).textSelection(.enabled)
+                    Text(question.prompt).font(HeronText.title3.weight(.medium)).textSelection(.enabled)
                     if let goal {
                         Picker("Focus", selection: Binding(get: { goal.id }, set: { selected = $0 })) {
                             ForEach(goals) { Text($0.title).tag($0.id) }
@@ -66,7 +67,7 @@ private struct RetrySheet: View {
                         }
                     }
                     Text("Your Mac checks English phrases without calling a model. The saved session stays unchanged. This retry closes when you leave.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(HeronText.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
@@ -134,7 +135,7 @@ private struct RetrySheet: View {
         NavigationLink {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    Text(question.prompt).font(.headline)
+                    Text(question.prompt).font(HeronText.headline)
                     Text(answer).textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
@@ -142,12 +143,12 @@ private struct RetrySheet: View {
             .navigationTitle(title)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.headline)
+                Text(title).font(HeronText.headline)
                 Label(quote == nil ? "Phrase missing" : "Phrase found",
                       systemImage: quote == nil ? "circle" : "checkmark.circle.fill")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(HeronText.callout).foregroundStyle(.secondary)
                 Text("“\(quote ?? String(answer.prefix(160)))”").lineLimit(5)
-                Label("Full answer", systemImage: "arrow.up.right").font(.callout).foregroundStyle(Color.accentColor)
+                Label("Full answer", systemImage: "arrow.up.right").font(HeronText.callout).foregroundStyle(Color.accentColor)
             }
             .multilineTextAlignment(.leading)
             .padding(12)

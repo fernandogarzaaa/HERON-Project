@@ -2,7 +2,7 @@ import SceneKit
 import simd
 
 /// What a character's body is doing.
-public enum OfficePose: String, Sendable, CaseIterable { case stand, walk, sit, type, think, talk, wave, cheer, slump, sip, listen, sleep, work, fish, away }
+public enum OfficePose: String, Sendable, CaseIterable { case stand, walk, sit, type, think, talk, wave, cheer, slump, sip, listen, sleep, work, fish, read, away }
 
 /// One character to put in a scene of your own: about 1.3 tall, facing +z, with its feet at y = 0.
 ///
@@ -12,7 +12,7 @@ public enum OfficePose: String, Sendable, CaseIterable { case stand, walk, sit, 
 public final class AvatarCharacter {
     /// What it shows until told otherwise. The app says which one it is; the character never decides that itself.
     public enum State: String, Sendable, CaseIterable {
-        case idle, listening, thinking, speaking, waiting, working, fishing, sleeping, done, error, unreachable
+        case idle, listening, thinking, speaking, waiting, working, fishing, reading, sleeping, done, error, unreachable
 
         public var pose: OfficePose {
             switch self {
@@ -23,6 +23,7 @@ public final class AvatarCharacter {
             case .waiting: .wave
             case .working: .work
             case .fishing: .fish
+            case .reading: .read
             case .sleeping: .sleep
             case .done: .cheer
             case .error: .slump
@@ -66,8 +67,11 @@ public final class AvatarCharacter {
     private var materials: [SCNMaterial] = [], bending: [SCNMaterial] = []
     private var motion: CharacterMotion?
     private var companion: SceneCompanion?
+    private var meal: SceneMeal?
     private var time: Float = 0
     private var grey = false
+    /// The book it reads. Made when it is first needed.
+    private var book: SCNNode?
 
     /// `light` has fewer, larger feathers: for several at once and for small sizes. `now` builds it at once, for a still picture.
     public convenience init(look: AgentLook, light: Bool = true, now: Bool = false) { self.init(look: look, light: light, film: true, now: now) }
@@ -119,6 +123,7 @@ public final class AvatarCharacter {
         self.model = model
         self.motion = motion
         self.companion = companion
+        if let companion { meal?.serve(companion) } else { meal = nil }
         materials = companion?.materials ?? []
         bending = []
         var named: [String: SCNNode] = [:]
@@ -160,7 +165,62 @@ public final class AvatarCharacter {
         whenReady?()
     }
 
+    /// An open book in front of its chest while it reads, leaning and hopping with the body.
+    private func hold(_ reads: Bool) {
+        guard reads || book?.isHidden == false, let model, let root = bones.first else { return }
+        if book == nil { book = Self.openBook() }
+        guard let book else { return }
+        if book.parent !== root {
+            root.addChildNode(book)
+            book.enumerateHierarchy { node, _ in node.categoryBitMask |= lamps }
+        }
+        let chest: Float = model.chest * 0.92 - model.bones[0].rest.y
+        book.simdPosition = SIMD3(0, chest, 0.46)
+        book.simdEulerAngles = SIMD3(-0.55, 0, 0)
+        book.isHidden = !reads
+    }
+
+    private static func openBook() -> SCNNode {
+        func sheet(_ size: SIMD3<Float>, _ color: OfficeColor, rough: Double) -> SCNGeometry {
+            let box = SCNBox(width: CGFloat(size.x), height: CGFloat(size.y), length: CGFloat(size.z), chamferRadius: CGFloat(min(size.x, size.y, size.z) * 0.3))
+            let paint = SCNMaterial()
+            paint.lightingModel = .physicallyBased
+            paint.diffuse.contents = color.platformColor
+            paint.roughness.contents = NSNumber(value: rough)
+            box.materials = [paint]
+            return box
+        }
+        let book = SCNNode()
+        book.name = "book"
+        for side: Float in [-1, 1] {
+            let half = SCNNode()
+            // The covers open toward the reader, who is behind the book.
+            half.simdEulerAngles = SIMD3(0, side * 0.32, 0)
+            let cover = SCNNode(geometry: sheet(SIMD3(0.21, 0.29, 0.014), OfficeColor(0x3E6B73), rough: 0.75))
+            cover.simdPosition = SIMD3(side * 0.105, 0, 0)
+            let pages = SCNNode(geometry: sheet(SIMD3(0.19, 0.265, 0.022), OfficeColor(0xF4ECDC), rough: 0.9))
+            pages.simdPosition = SIMD3(side * 0.099, 0, -0.016)
+            half.addChildNode(cover)
+            half.addChildNode(pages)
+            book.addChildNode(half)
+        }
+        return book
+    }
+
     public func react(_ reaction: Reaction) { motion?.react(reaction.rawValue, at: time) }
+
+    /// Gives it something to eat: the food comes to its mouth and is gone in three bites, and then its state goes on as before.
+    /// False when it can't be shown.
+    @discardableResult
+    public func feed(_ treat: AvatarTreat) -> Bool {
+        guard let companion, let next = SceneMeal(treat, after: meal, lamps: lamps) else { return false }
+        meal?.clear()
+        next.serve(companion)
+        meal = next
+        return true
+    }
+
+    public var isEating: Bool { meal != nil }
 
     /// Moves on by a moment. `still` puts the character in its pose at once, for Reduce Motion. `clock` is when the picture
     /// will be seen, for the voice.
@@ -182,7 +242,15 @@ public final class AvatarCharacter {
             node.simdScale = joint.size
             if node.isHidden == joint.seen { node.isHidden = !joint.seen }
         }
-        companion?.step()
+        let swallowed = meal?.step(dt, still: still) ?? false
+        // With Reduce Motion only the food changes.
+        companion?.step(meal: still ? nil : meal?.act)
+        if meal?.act.isOver == true {
+            meal?.clear()
+            meal = nil
+        }
+        // The book is put away for a treat.
+        hold(pose == .read && meal == nil)
         let b = motion.bend, bend = NSValue(scnVector4: SCNVector4(b.x, b.y, b.z, b.w))
         for material in bending { material.setValue(bend, forKey: "heronBend") }
         if grey != (pose == .away) {
@@ -190,6 +258,7 @@ public final class AvatarCharacter {
             for material in materials { material.setValue(NSNumber(value: grey ? 0.85 : 0), forKey: "heronGrey") }
         }
         SCNTransaction.commit()
+        if swallowed, !still, !seated { react(.tap) }
         if let onMoment { for name in motion.events() { if let moment = Moment(rawValue: name) { onMoment(moment) } } }
     }
 }

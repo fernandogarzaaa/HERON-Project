@@ -69,7 +69,7 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
         "rule_notices": st.app.policy.rule_notices().into_iter().map(|(rule, notice)| json!({"rule": rule, "notice": notice})).collect::<Vec<_>>(),
         "mcp": st.app.mcp_lines(), "mcp_changed": st.app.mcp_changes().keys().collect::<Vec<_>>(),
     });
-    for (key, value) in [("call_morning", json!(cfg.agent.call_morning)), ("call_morning_at", json!(cfg.agent.call_morning_at)), ("call_weekends", json!(cfg.agent.call_weekends)), ("call_waiting", json!(cfg.agent.call_waiting)), ("call_mail", json!(cfg.agent.call_mail))] {
+    for (key, value) in [("call_morning", json!(cfg.agent.call_morning)), ("call_morning_at", json!(cfg.agent.call_morning_at)), ("call_weekends", json!(cfg.agent.call_weekends)), ("call_waiting", json!(cfg.agent.call_waiting)), ("call_mail", json!(cfg.agent.call_mail)), ("call_morning_note", json!(crate::owner_call::morning_note(&cfg.agent)))] {
         settings[key] = value;
     }
     let unrestricted = st.app.unrestricted_status();

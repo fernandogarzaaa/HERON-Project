@@ -5,7 +5,7 @@ import SceneKit
 
 /// What someone on the lake is doing.
 enum LakeMood: Equatable, Sendable {
-    case idle, listening, thinking, working, fishing, waiting, talking, asleep, upset
+    case idle, listening, thinking, working, fishing, reading, waiting, talking, asleep, upset
     /// The computer can't be reached, so nobody knows.
     case away
 }
@@ -82,6 +82,8 @@ final class LakeCharacter {
         }
     }
 
+    func feed(_ treat: AvatarTreat) { body.feed(treat) }
+    var isEating: Bool { body.isEating }
     func celebrate() { body.react(.celebrate) }
     func greet() { body.react(.wave) }
     /// Poked: a small hop.
@@ -128,6 +130,7 @@ final class LakeCharacter {
         case .thinking: .thinking
         case .working: .working
         case .fishing: .fishing
+        case .reading: .reading
         // A wave now and then, not all the time.
         case .waiting: (time - since).truncatingRemainder(dividingBy: 7) < 2 ? .waiting : .listening
         case .talking: .speaking

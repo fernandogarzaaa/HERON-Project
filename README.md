@@ -36,7 +36,7 @@ Heron reads and writes files, runs commands, searches and reads the web, keeps l
 | **Moves with you** | One encrypted file carries your conversations, memory, agents and settings to another Mac ([how it works](docs/features/backup.md)) |
 | **Uses websites for you** | Heron can drive a real browser already on your computer (Chrome, Edge, Chromium or Brave): open pages that need JavaScript, follow links, fill in forms and press buttons. It uses its own browser profile inside the Heron folder, never yours, so it has none of your logins unless you sign in there (set `browser_visible = true` to see and use its window). Reading and following links is treated like fetching a page; typing and pressing buttons is treated like running a command and asks first, always once a page's content is in the conversation. Passwords already in a field are never shown to the model, downloads are off, and internal addresses are refused. |
 | **Knows what it costs** | A Usage page shows tokens used today and this month, what is left of the limits you set, where the month is heading at the recent pace, and a breakdown by model (plus your remaining OpenRouter credit, if that is your provider). Heron paces itself: with a quarter of the allowance left it takes fewer steps and answers briefly; near the end it uses its cheapest model and stops everything it does on its own. It never refuses to answer you. With a cheaper model configured, short simple requests go to it and anything that turns out to need real work moves to the main model part-way. No extra model call is spent deciding any of this. `heron usage` prints the same figures. AXIOM, the built-in token saver, is on by default for every provider ([how it works](docs/axiom.md)). |
-| **From your phone** | Connect a Telegram bot and talk to Heron while your computer is on. It answers exactly one chat — the one that sent the pairing code shown in the app. The code lasts 5 minutes, and pairing again has to be confirmed on the Mac. A phone turn uses the stricter of the desktop mode and that channel's ceiling (ask by default, and never yolo), so a yolo desktop still asks before a shell command. High-risk actions and anything after outside content still have to be approved at the Mac. `/stop` halts a reply. `/status`, `/pending` and `/mute` do not repeat message content. Results of scheduled work are forwarded unless the chat is muted. |
+| **From your phone** | Connect a Telegram bot in Settings › Phone and talk to Heron while your computer is on. It answers exactly one chat — the one that sent the pairing code shown in the app. The code lasts 5 minutes, and pairing again has to be confirmed on the Mac. See [docs/features/easy-setup.md](docs/features/easy-setup.md). A phone turn uses the stricter of the desktop mode and that channel's ceiling (ask by default, and never yolo), so a yolo desktop still asks before a shell command. High-risk actions and anything after outside content still have to be approved at the Mac. `/stop` halts a reply. `/status`, `/pending` and `/mute` do not repeat message content. Results of scheduled work are forwarded unless the chat is muted. |
 | **Spending is capped** | Work Heron starts on its own (suggestions, preparing, taking over, reflection) has a daily token allowance (150,000 by default). Reminders you scheduled always run. |
 | **You can see what it did** | Each action appears on a track beside the reply, and in a permanent activity log. |
 | **Extensible** | Connect services such as Notion, Linear and GitHub, and add plugins, on the Plugins page ([how it works](docs/features/plugins.md)); connect any MCP server to add tools; drop Markdown files in `~/.heron/skills` to teach procedures; Heron can also *serve* its memory and tasks to other MCP apps. |
@@ -67,32 +67,32 @@ To build it yourself (needs Rust and Xcode 15.3 or later), run this from the rep
 
 That build has an ad-hoc signature, not a notarized one, so macOS may ask you to allow it the first time, under System Settings › Privacy & Security. The `Heron-macos-universal.dmg` on the release page is signed and notarized and opens with a normal double-click.
 
-The v0.4.3 files, named as the release workflow publishes them:
+The v0.4.4 files, named as the release workflow publishes them:
 
-- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-macos-universal.dmg)
-- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-Setup-windows-x64.exe)
-- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-windows-x64.zip)
-- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-linux-x64.tar.gz)
-- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/SHA256SUMS.txt)
+- [Heron-macos-universal.dmg](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/Heron-macos-universal.dmg)
+- [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/Heron-Setup-windows-x64.exe)
+- [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/Heron-windows-x64.zip)
+- [Heron-linux-x64.tar.gz](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/Heron-linux-x64.tar.gz)
+- [SHA256SUMS.txt](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/SHA256SUMS.txt)
 
-The v0.4.3 one-line installer downloads the macOS or Linux asset above and checks it:
+The v0.4.4 one-line installer downloads the macOS or Linux asset above and checks it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.4/scripts/install.sh | sh
 ```
 
 **Windows** (10 or 11, 64-bit; unqualified)
 
 ```powershell
-irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.4/scripts/install.ps1 | iex
 ```
 
-Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.3/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
+Or download [Heron-Setup-windows-x64.exe](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/Heron-Setup-windows-x64.exe) and run it (no administrator rights needed), or unzip [Heron-windows-x64.zip](https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.4/Heron-windows-x64.zip) anywhere and open `Heron.exe`.
 
 **Linux** (x86_64; unqualified)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.4/scripts/install.sh | sh
 ```
 
 Then connect a model. The main path is a CLI you already use: install Claude Code or Codex, log in inside the CLI itself (for example `claude auth login`), then open Heron, which looks for it (or pick it as the provider in Settings). The Tier 1 CLIs and their login commands are in [docs/cli-providers.md](docs/cli-providers.md#tier-1-clis). On first launch Heron shows the risk notice, then walks you through the rest: tell Heron about yourself, and connect what you like. An API key, or the built-in demo, which needs no key, also works.
@@ -352,7 +352,7 @@ Platform verification: every pull request, and every push to the main and releas
 
 - Commands run in an operating-system sandbox on Linux (when bubblewrap is installed) and macOS, but not on Windows. The sandbox limits where commands can write and hides Heron's data and your key folders; it does not restrict the network. Where there is no sandbox, risk classification of commands is pattern-based and should be treated as a convenience, not a boundary: the real protections there are approvals and the outside-content rule.
 - The outside-content rule is per conversation and coarse: it does not track which specific data came from where, and files you downloaded and then ask Heron to read are not treated as outside content. A page that lists many addresses could still be used to signal a few bits by which one is fetched. HERON's web-fetch/search client now disables inherited HTTP(S)/ALL_PROXY settings by default to keep the connect-time internal-address check effective, including redirects. If your network requires a **trusted proxy**, explicitly set `HERON_TRUST_WEB_PROXY=1` before starting Heron; the proxy then resolves target hosts and **must enforce its own internal-address/metadata SSRF restrictions**. `HERON_ALLOW_LOCAL_FETCH=1` is a separate, more permissive local-fetch override; `0`, `false`, or an empty value no longer enable it.
-- Telegram turns are capped by a per-channel ceiling (ask by default, never yolo). The desktop settings screen is the only place that changes it. High-risk actions and anything after outside content are still approved at the Mac, not from the phone.
+- Telegram turns are capped by a per-channel ceiling (ask by default, never yolo). Only the settings on the computer change it, in the browser app. High-risk actions and anything after outside content are still approved at the Mac, not from the phone.
 - The Telegram gateway was tested against a stand-in for Telegram's API, not the real service. Messages pass through Telegram's servers. It works only while Heron is running on your computer.
 - [Talking and calls](docs/features/voice-calls.md) and the [iPhone app](docs/features/phone.md) are included. The iPhone app comes through the App Store and needs a paired computer that is on. There is no Android app.
 - Heron does not send email itself: it opens a filled-in draft. It writes to a calendar only on a paired iPhone, after you say yes. Connected apps were tested against a stand-in service, not yet against the real ones.

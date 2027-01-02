@@ -116,7 +116,7 @@ public final class MemoryReviewStore {
             guard generation == request, selection == scope else { return }
             queue = Array(queue.prefix(index))
             history = []
-            self.error = describe(error)
+            if !calledOff(error) { self.error = describe(error) }
         }
     }
 

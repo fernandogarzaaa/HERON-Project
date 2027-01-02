@@ -59,7 +59,7 @@ public final class ShowStore {
             apply(try await client.showing())
             loadState = .loaded
         } catch {
-            if state == nil { loadState = .failed(describe(error)) } else { self.error = describe(error) }
+            if state == nil { loadState = .after(error) } else if !calledOff(error) { self.error = describe(error) }
         }
     }
 

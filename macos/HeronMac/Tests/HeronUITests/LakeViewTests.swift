@@ -61,10 +61,10 @@ final class LakeViewTests: XCTestCase {
         XCTAssertEqual(model.tasks.tasks.first { $0.id == due.id }?.status, "done")
     }
 
-    private func lake(until: Double? = nil, streak: Int = 0) -> LakeDay {
+    private func lake(until: Double? = nil, days: Int = 0) -> LakeDay {
         LakeDay(season: "autumn", weather: "rain", seasonName: "Autumn", weatherName: "Rain", why: "Six meetings today.",
                 visitors: [.init(id: "ducks", count: 2, name: "A duck with two ducklings", why: "Two meetings are left.")], wind: 0.5,
-                focus: .init(until: until, today: streak > 0 ? 1 : 0, streak: streak, next: .init(name: "Water lilies", days: 2)))
+                focus: .init(until: until, today: days > 0 ? 1 : 0, days: days, next: .init(name: "Water lilies", days: 2)))
     }
 
     func test_theLakeIsReadAndAChoiceIsSent() async throws {
@@ -95,7 +95,7 @@ final class LakeViewTests: XCTestCase {
 
     func test_aFocusThatRanItsTimeIsFinishedAndAStoppedOneIsNot() async throws {
         let client = PreviewCoreClient(endpoint: CoreEndpoint(port: 1, token: "t", backgroundOwner: true, version: "test"), now: now)
-        let start = now.timeIntervalSince1970, clock = Clock(now), running = lake(until: start + 1500), done = lake(streak: 1), rest = lake()
+        let start = now.timeIntervalSince1970, clock = Clock(now), running = lake(until: start + 1500), done = lake(days: 1), rest = lake()
         let store = LakeStore(client: client, now: { clock.now })
         client.interceptLake { request in
             if case .focus = request { return running }
@@ -109,15 +109,15 @@ final class LakeViewTests: XCTestCase {
         clock.now = now.addingTimeInterval(1501)
         await store.load()
         XCTAssertEqual(store.finished, 1)
-        XCTAssertEqual(store.day?.focus.streak, 1)
+        XCTAssertEqual(store.day?.focus.days, 1)
     }
 
     func test_focusIsSaidInWords() {
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now, agentName: "Pip"), "Pip is fishing while you work. 2 minutes left.")
-        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now, agentName: "Heron"), "Heron is fishing while you work. Less than a minute left.")
-        XCTAssertEqual(FocusWords.resting(.init(), agentName: "Pip"), "Pip fishes quietly while you work.")
-        XCTAssertEqual(FocusWords.resting(lake(streak: 1).focus, agentName: "Pip"), "Done for today: one day. “Water lilies” comes after 2 days in a row. Weekends off are fine.")
-        XCTAssertEqual(FocusWords.resting(.init(streak: 21), agentName: "Pip"), "So far: 21 days in a row.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 61, now: now, agentName: "Pip"), "Pip is reading beside you while you work. 2 minutes left.")
+        XCTAssertEqual(FocusWords.left(until: now.timeIntervalSince1970 + 5, now: now, agentName: "Heron"), "Heron is reading beside you while you work. Less than a minute left.")
+        XCTAssertEqual(FocusWords.resting(.init(), agentName: "Pip"), "Pip reads quietly beside you while you work.")
+        XCTAssertEqual(FocusWords.resting(lake(days: 1).focus, agentName: "Pip"), "Done for today: one day. “Water lilies” comes after 2 days. They add up, and a day off costs nothing.")
+        XCTAssertEqual(FocusWords.resting(.init(days: 21), agentName: "Pip"), "So far: 21 days.")
     }
 
     func test_the3DLakeShowsTheDayAndWhoWaits() throws {
@@ -131,8 +131,12 @@ final class LakeViewTests: XCTestCase {
         stage.tap(at: CGPoint(x: 300, y: 190))
         XCTAssertEqual(stage.ringsOnWater, 2)
         XCTAssertTrue(stage.show(.init(look: AgentLook(), hour: 13, day: lake(until: 1))))
-        XCTAssertEqual(stage.pose, .fishing)
+        XCTAssertEqual(stage.pose, .reading, "it keeps the owner company")
         XCTAssertFalse(stage.isWaiting)
+        var working = lake(until: 1)
+        working.heron = "working"
+        XCTAssertTrue(stage.show(.init(look: AgentLook(), hour: 13, day: working)))
+        XCTAssertEqual(stage.pose, .fishing, "real work is shown first")
         XCTAssertNotEqual(LakeStage3D.colors(sky: .day, day: lake()), LakeStage3D.colors(sky: .day, day: nil), "rain greys the place")
     }
 

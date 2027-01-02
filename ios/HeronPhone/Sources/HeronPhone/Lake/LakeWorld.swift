@@ -45,6 +45,10 @@ final class LakeWorld {
         fileprivate(set) var here: [String] = []
         fileprivate(set) var afloat: [String] = []
         fileprivate(set) var arrived: Set<String> = []
+        /// Where everyone stands now, and at what hour. A new 3D place takes a moment to build, and until then the last one
+        /// stays, so what is painted behind it follows this and not what was asked for. nil before anything was shown.
+        fileprivate(set) var place: HeronPlace?
+        fileprivate(set) var sky: LakeSky?
     }
 
     private struct Mate {
@@ -95,6 +99,14 @@ final class LakeWorld {
     /// How that scenery lights the characters. nil keeps the studio's light.
     private var sceneryLight: PlaceScenery.Light?
     private var isLitByPlace = false
+    private let soon: Bool
+    /// A place that was built before it was needed. nil inside: it can't be built.
+    private var prepared: (key: String, made: PlaceScenery.Made?)?
+    /// The place on its way, what was last asked to be shown, and the pages that float.
+    private var arriving: (key: String, task: Task<Void, Never>)?
+    private struct Asked { var sky: LakeSky, place: HeronPlace, heron: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool }
+    private var asked: Asked?
+    private var pages: [LakeBoat] = []
     /// A soft dark patch under everyone's feet, which ties them to the floor. Only shown on a 3D place.
     private var grounding: [SCNNode] = []
     private struct Prop { let node: SCNNode; let size: Float; let height: Float; let floats: Bool; let since: Float }
@@ -147,8 +159,13 @@ final class LakeWorld {
         !fish.isHidden || rings.contains { $0.node.opacity > 0 } || drops.contains { !$0.node.isHidden }
     }
 
-    init(heron look: AgentLook, sky: LakeSky) {
+    /// `made` is this place at this hour, built beforehand (`LakeScenery.made`), so nothing waits for it here. With `soon` the
+    /// places after it are also built away from the main thread. Without it each is there at once.
+    init(heron look: AgentLook, sky: LakeSky, place: HeronPlace = HeronPlace(), made: PlaceScenery.Made? = nil, soon: Bool = false) {
         self.sky = sky
+        self.place = place
+        self.soon = soon
+        if let made { prepared = (LakeScenery.key(place, hour: sky.rawValue), made) }
         heron = LakeCharacter(look, rich: true)
         AvatarCharacter.light(scene)
         shine = scene.lightingEnvironment.intensity
@@ -173,6 +190,7 @@ final class LakeWorld {
         addWater()
         placeHeron()
         light()
+        if !place.things.isEmpty { furnish(night: sky == .night, anew: true) }
         step(0.001)
     }
 
@@ -300,16 +318,19 @@ final class LakeWorld {
 
     /// Builds the 3D surroundings of this place at this hour, or takes them away where the place is painted.
     private func surround() {
-        let wanted = LakeScenery.fits(place) ? place.scene + "/" + sky.rawValue : ""
+        let wanted = LakeScenery.key(place, hour: sky.rawValue)
         guard wanted != sceneryOf else { return }
         sceneryOf = wanted
         scenery?.removeFromParentNode()
         scenery = nil
         sceneryLight = nil
         let lens = camera.camera
-        if !wanted.isEmpty, let built = LakeScenery.build(place, hour: sky.rawValue) {
+        let made = prepared?.key == wanted ? prepared?.made : wanted.isEmpty ? nil : LakeScenery.build(place, hour: sky.rawValue)
+        prepared = nil
+        if let made {
+            let built = made.built
             scenery = built.node
-            sceneryLight = LakeScenery.light(place, hour: sky.rawValue)
+            sceneryLight = made.light
             scene.rootNode.addChildNode(built.node)
             scene.background.contents = built.sky
             (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
@@ -429,7 +450,12 @@ final class LakeWorld {
 
     // MARK: What it shows
 
-    func show(sky: LakeSky, place: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool = false) {
+    func show(sky nextSky: LakeSky, place nextPlace: HeronPlace, heron look: AgentLook, mood: LakeMood, bots: [LakeBot], gathered: Bool = false) {
+        asked = Asked(sky: nextSky, place: nextPlace, heron: look, mood: mood, bots: bots, gathered: gathered)
+        // Everyone else changes now, and the place as soon as it is built.
+        let waits = awaits(nextPlace, nextSky), sky = waits ? self.sky : nextSky, place = waits ? self.place : nextPlace
+        if pace.place != place { pace.place = place }
+        if pace.sky != sky { pace.sky = sky }
         let night = sky == .night, moved = place.scene != self.place.scene, turned = moved || night != (self.sky == .night)
         let rearranged = place.things != self.place.things
         let was3D = hasScenery
@@ -479,8 +505,33 @@ final class LakeWorld {
         welcome()
     }
 
+    /// Starts to build a 3D place that isn't there yet. True while it is on its way.
+    private func awaits(_ place: HeronPlace, _ sky: LakeSky) -> Bool {
+        let wanted = LakeScenery.key(place, hour: sky.rawValue)
+        guard soon, !wanted.isEmpty, wanted != sceneryOf, wanted != prepared?.key else {
+            arriving?.task.cancel()
+            arriving = nil
+            return false
+        }
+        if arriving?.key == wanted { return true }
+        arriving?.task.cancel()
+        arriving = (wanted, Task { [weak self] in
+            let made = await LakeScenery.made(place, hour: sky.rawValue)
+            guard !Task.isCancelled, let self, let asked = self.asked else { return }
+            self.arriving = nil
+            self.prepared = (wanted, made)
+            self.show(sky: asked.sky, place: asked.place, heron: asked.heron, mood: asked.mood, bots: asked.bots, gathered: asked.gathered)
+            self.float(self.pages)
+        })
+        return true
+    }
+
+    /// True while a place is being built for it.
+    var awaitsPlace: Bool { arriving != nil }
+
     /// The pages the owner keeps, as paper boats.
     func float(_ pages: [LakeBoat]) {
+        self.pages = pages
         for at in boats.show(pages, night: sky == .night) { ring(at.x, at.y, 0.7, life: 1.6) }
         let names = boats.here.map(\.name)
         if pace.afloat != names { pace.afloat = names }
@@ -605,6 +656,18 @@ final class LakeWorld {
 
     /// Heron catches a finished job.
     func dive() { heron.dive(still: still) }
+
+    /// Heron eats. The camera comes closer for it when nothing else holds its attention.
+    func feed(_ treat: AvatarTreat) {
+        heron.feed(treat)
+        if heron.isEating, aim == Aim() { aim = Self.meal }
+        isStale = true
+    }
+
+    private static let meal = Aim(y: 1.45, tall: 3.5, wide: 2.1)
+
+    /// Something changes also when everything else stands still.
+    var isServing: Bool { heron.isEating }
 
     // MARK: Looking
 
@@ -800,6 +863,7 @@ final class LakeWorld {
         let due = later.filter { $0.at <= time }
         later.removeAll { $0.at <= time }
         for one in due { one.what() }
+        if aim == Self.meal, !heron.isEating { aim = Aim() }
         moveCamera(dt)
         moveCharacters(dt, clock)
         boats.step(dt, time: time, water: Self.water, still: still)

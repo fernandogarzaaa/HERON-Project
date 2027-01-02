@@ -1,46 +1,6 @@
 import SwiftUI
 import HeronCore
 
-/// Agents › Second opinion: ask several AIs the same question, and the ones asked before.
-struct OpinionsSection: View {
-    let model: AppModel
-    @Environment(\.heronTheme) private var theme
-
-    private var store: OpinionStore { model.opinions }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s3) {
-            SectionLabel("Second opinion")
-            Text("Ask several AIs the same question. They answer on their own, read each other's answers and argue, and \(model.agentName) shows you where they still disagree.")
-                .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
-            if let error = store.listError { Text(error).font(HeronFont.callout).foregroundStyle(theme.danger) }
-            if !store.list.isEmpty {
-                RowGroup {
-                    ForEach(Array(store.list.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { RowDivider() }
-                        row(item)
-                    }
-                }
-            }
-            Button("Ask several AIs…") { Task { await store.ask() } }.buttonStyle(HButtonStyle(.secondary))
-        }
-        .task { await store.load() }
-    }
-
-    private func row(_ item: OpinionSummary) -> some View {
-        HStack(spacing: Spacing.s3) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.question).font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink).lineLimit(2)
-                Text(item.line).font(HeronFont.callout).foregroundStyle(theme.ink2)
-            }
-            Spacer(minLength: Spacing.s2)
-            Button("Open") { store.show(item.id) }.buttonStyle(HButtonStyle(.secondary))
-        }
-        .padding(.horizontal, Spacing.s4)
-        .padding(.vertical, 10)
-    }
-}
-
 extension View {
     /// The sheet that asks for a second opinion and shows it.
     func opinionSheet(_ model: AppModel) -> some View {

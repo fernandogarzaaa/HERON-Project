@@ -1,14 +1,18 @@
+#if canImport(AppKit)
+import AppKit
+#else
+import UIKit
+#endif
 import Metal
 import SceneKit
 import simd
 import HeronAvatar
-import HeronCore
 import HeronPlaces
 
 /// The room as its owner arranged it: a dolls' house with two walls, open towards the viewer. `OfficePlanner` says what stands
 /// where, and here it is drawn.
 @MainActor
-final class OfficeRoom {
+public final class OfficeRoom {
     struct Desk {
         var spot: OfficeSpot
         /// Where the light of the screen is, and which way the desk faces.
@@ -28,8 +32,8 @@ final class OfficeRoom {
 
     let node = SCNNode()
     let night: Bool
-    let bounds: OfficeBuilt.Bounds
-    let standing: [OfficeBuilt.Standing]
+    public let bounds: OfficeBuilt.Bounds
+    public let standing: [OfficeBuilt.Standing]
     let desks: [Desk]
     let seats: [OfficeSpot]
     let rests: [OfficeSpot]
@@ -44,8 +48,11 @@ final class OfficeRoom {
     private let shell: OfficeFurniture
     private var shown: OfficeNow.Board??
 
-    /// `outside` is the place seen through the windows (`OfficeOutside.place`).
-    init(_ built: OfficeBuilt, night: Bool, outside: String = "lake") {
+    /// Called when the view from the windows has come. It is photographed away from the main thread, so the room opens at once.
+    var onView: (() -> Void)?
+
+    /// `outside` is the place seen through the windows (`OfficeOutside.place`). `now` has it there at once, for a still picture.
+    init(_ built: OfficeBuilt, night: Bool, outside: String = "lake", now: Bool = true) {
         self.night = night
         bounds = built.bounds
         standing = built.standing
@@ -78,18 +85,14 @@ final class OfficeRoom {
         mat.simdPosition = v3(built.mat.x, 0.045, built.mat.z)
         mat.opacity = 0
         node.addChildNode(mat)
-        addWindow(built, outside: outside)
+        addWindow(built, outside: outside, now: now)
         addBoard(built.board)
         addGround()
     }
 
     /// A flat ring on the floor.
     static func disc(inner: CGFloat, outer: CGFloat, _ color: OfficeColor) -> SCNNode {
-        let shape = NSBezierPath()
-        shape.appendArc(withCenter: .zero, radius: outer, startAngle: 0, endAngle: 360)
-        if inner > 0 { shape.append(NSBezierPath(ovalIn: CGRect(x: -inner, y: -inner, width: inner * 2, height: inner * 2)).reversed) }
-        shape.flatness = 0.004
-        let geometry = SCNShape(path: shape, extrusionDepth: 0)
+        let geometry = SCNShape(path: OfficePlatform.ring(inner: inner, outer: outer), extrusionDepth: 0)
         geometry.materials = [OfficeLight.flat(color)]
         let node = SCNNode(geometry: geometry)
         node.simdOrientation = simd_quatf(angle: -.pi / 2, axis: v3(1, 0, 0))
@@ -100,12 +103,21 @@ final class OfficeRoom {
     /// The windows are real openings in the back wall. Behind them hangs a picture taken of the 3D place, and not the place
     /// itself: the camera looks down, so real ground behind the wall would fill each window and hide its sky, and the
     /// place would spill out around the little room.
-    private func addWindow(_ built: OfficeBuilt, outside: String) {
+    private func addWindow(_ built: OfficeBuilt, outside: String, now: Bool) {
         let view = OfficeLight.flat(.white)
-        if let seen = OfficeOutside.picture(outside, night: night) {
+        if let seen = now ? OfficeOutside.picture(outside, night: night) : OfficeOutside.known(outside, night: night) {
             view.diffuse.contents = seen
         } else {
-            // Without a graphics chip to take the picture, the flat drawing of the view.
+            if !now {
+                let night = self.night
+                Task { [weak self] in
+                    // A room that is gone before its turn comes needs no view.
+                    guard self != nil, let seen = await OfficeOutside.take(outside, night: night) else { return }
+                    view.diffuse.contents = seen
+                    self?.onView?()
+                }
+            }
+            // Until it has come, and without a graphics chip to take it, the flat drawing of the view.
             view.diffuse.contents = OfficeSketch.image(built.view, width: 512, height: 128, scale: 2)
         }
         view.diffuse.mipFilter = .linear
@@ -292,7 +304,12 @@ final class OfficeRoom {
 /// What is outside the windows: one of the app's 3D places, photographed once and kept.
 @MainActor
 enum OfficeOutside {
-    private static var taken: [String: NSImage] = [:]
+    private static var taken: [String: OfficePlatform.Picture] = [:]
+    /// Pictures being taken right now, so that rooms opened one after another share one instead of each building the place.
+    private(set) static var underway: [String: Task<OfficePlatform.Picture?, Never>] = [:]
+
+    /// For a test that takes the first one.
+    static func forget() { taken = [:] }
 
     /// The place that shows what the owner chose to see. Hills are the lake's, or the garden's in the garden room.
     static func place(style: String, view: String) -> String {
@@ -304,11 +321,57 @@ enum OfficeOutside {
     }
 
     /// The place as seen from a window, by day or at night. nil when there is no graphics chip or no such place.
-    static func picture(_ place: String, night: Bool) -> NSImage? {
+    static func picture(_ place: String, night: Bool) -> OfficePlatform.Picture? {
+        if let known = known(place, night: night) { return known }
+        let hour = night ? "night" : "day"
+        guard let colors = colors(place, hour), let built = PlaceScenery.build(place, hour: hour, colors: colors),
+              let shoot = assemble(built, light: PlaceScenery.light(place, hour: hour, colors: colors)) else { return nil }
+        let picture = shoot.take()
+        taken[place + " " + hour] = picture
+        return picture
+    }
+
+    /// The same without holding up the page: the place is built and photographed away from the main thread.
+    static func take(_ place: String, night: Bool) async -> OfficePlatform.Picture? {
+        if let known = known(place, night: night) { return known }
         let hour = night ? "night" : "day", key = place + " " + hour
-        if let known = taken[key] { return known }
-        guard let device = MTLCreateSystemDefaultDevice(), let all = PlaceBook.shared.scenes[place]?.colors,
-              let colors = all[hour] ?? all["day"], let built = PlaceScenery.build(place, hour: hour, colors: colors) else { return nil }
+        if let job = underway[key] { return await job.value }
+        let job = Task { await shot(place, hour) }
+        underway[key] = job
+        let picture = await job.value
+        underway[key] = nil
+        if let picture { taken[key] = picture }
+        return picture
+    }
+
+    private static func shot(_ place: String, _ hour: String) async -> OfficePlatform.Picture? {
+        guard let colors = colors(place, hour), let made = await PlaceScenery.made(place, hour: hour, colors: colors),
+              let shoot = assemble(made.built, light: made.light) else { return nil }
+        // Hand the finished scene over before another thread reads it.
+        SCNTransaction.flush()
+        return await Task.detached(priority: .userInitiated) { shoot.take() }.value
+    }
+
+    /// The picture, if it has been taken already.
+    static func known(_ place: String, night: Bool) -> OfficePlatform.Picture? { taken[place + " " + (night ? "night" : "day")] }
+
+    private static func colors(_ place: String, _ hour: String) -> [String]? {
+        let all = PlaceBook.shared.scenes[place]?.colors
+        return all?[hour] ?? all?["day"]
+    }
+
+    /// A scene ready to be photographed. `@unchecked`: it is handed to one background task and not touched again.
+    private struct Shoot: @unchecked Sendable {
+        let renderer: SCNRenderer
+
+        /// The shape of the sheet behind the windows, 9.4 by 1.9 metres.
+        func take() -> OfficePlatform.Picture {
+            renderer.snapshot(atTime: 0, with: CGSize(width: 1504, height: 304), antialiasingMode: .multisampling4X)
+        }
+    }
+
+    private static func assemble(_ built: PlaceScenery.Built, light: PlaceScenery.Light?) -> Shoot? {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let scene = SCNScene()
         built.node.simdPosition.y = -PlaceScenery.waterLevel
         scene.rootNode.addChildNode(built.node)
@@ -317,7 +380,6 @@ enum OfficeOutside {
         scene.fogStartDistance = built.airFrom
         scene.fogEndDistance = built.airTo
         scene.fogDensityExponent = 1.4
-        let light = PlaceScenery.light(place, hour: hour, colors: colors)
         AvatarCharacter.light(scene, place: light)
         let sun = SCNNode(), lamp = SCNLight()
         lamp.type = .directional
@@ -344,10 +406,7 @@ enum OfficeOutside {
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
         renderer.pointOfView = eye
-        // The shape of the sheet behind the windows, 9.4 by 1.9 metres.
-        let picture = renderer.snapshot(atTime: 0, with: CGSize(width: 1504, height: 304), antialiasingMode: .multisampling4X)
-        taken[key] = picture
-        return picture
+        return Shoot(renderer: renderer)
     }
 }
 
@@ -360,26 +419,23 @@ enum OfficePictures {
         // Measured from the top left, like a page.
         c.translateBy(x: 0, y: CGFloat(height))
         c.scaleBy(x: 1, y: -1)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
-        body(c)
-        NSGraphicsContext.restoreGraphicsState()
+        OfficePlatform.writing(in: c) { body(c) }
         return c.makeImage()
     }
 
     static func board(_ board: OfficeNow.Board?) -> CGImage? {
         let ink = OfficeColor(0x26323D).platformColor, quiet = OfficeColor(0x6A7885).platformColor, green = OfficeColor(0x3FA277).platformColor
-        func text(_ s: String, _ size: CGFloat, _ color: NSColor, bold: Bool = false, in box: CGRect, _ align: NSTextAlignment = .left) {
+        func text(_ s: String, _ size: CGFloat, _ color: PlatformColor, bold: Bool = false, in box: CGRect, _ align: NSTextAlignment = .left) {
             let style = NSMutableParagraphStyle()
             style.alignment = align
             style.lineBreakMode = .byTruncatingTail
-            let font = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+            let font = OfficePlatform.Font.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
             NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
-                .draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+                .draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
         }
-        return draw(1024, 536) { _ in
-            OfficeColor(0xFBFAF6).platformColor.setFill()
-            CGRect(x: 0, y: 0, width: 1024, height: 536).fill()
+        return draw(1024, 536) { c in
+            c.setFillColor(OfficeColor(0xFBFAF6).platformColor.cgColor)
+            c.fill(CGRect(x: 0, y: 0, width: 1024, height: 536))
             guard let board, !board.tasks.isEmpty else {
                 text(board == nil ? "No team at work" : "Planning…", 52, ink, bold: true, in: CGRect(x: 60, y: 205, width: 904, height: 66), .center)
                 text(board?.title ?? "Start one from the Agents page", 34, quiet, in: CGRect(x: 60, y: 284, width: 904, height: 46), .center)
@@ -391,22 +447,17 @@ enum OfficePictures {
             let rows = (done.suffix(max(1, 6 - live.count)) + live).prefix(6)
             for (i, task) in rows.enumerated() {
                 let y = 142 + CGFloat(i) * 66, ok = task.state == "done"
-                let box = NSBezierPath(roundedRect: CGRect(x: 50, y: y - 18, width: 36, height: 36), xRadius: 8, yRadius: 8)
+                c.addPath(CGPath(roundedRect: CGRect(x: 50, y: y - 18, width: 36, height: 36), cornerWidth: 8, cornerHeight: 8, transform: nil))
+                c.setLineWidth(5)
                 if ok {
-                    green.setFill()
-                    box.fill()
-                    let tick = NSBezierPath()
-                    tick.move(to: CGPoint(x: 58, y: y))
-                    tick.line(to: CGPoint(x: 66, y: y + 8))
-                    tick.line(to: CGPoint(x: 79, y: y - 8))
-                    tick.lineWidth = 5
-                    NSColor.white.setStroke()
-                    tick.stroke()
+                    c.setFillColor(green.cgColor)
+                    c.fillPath()
+                    c.addLines(between: [CGPoint(x: 58, y: y), CGPoint(x: 66, y: y + 8), CGPoint(x: 79, y: y - 8)])
+                    c.setStrokeColor(PlatformColor.white.cgColor)
                 } else {
-                    box.lineWidth = 5
-                    OfficeColor(0x93A1AD).platformColor.setStroke()
-                    box.stroke()
+                    c.setStrokeColor(OfficeColor(0x93A1AD).platformColor.cgColor)
                 }
+                c.strokePath()
                 text(task.title, 36, ok ? OfficeColor(0x8996A1).platformColor : ink, in: CGRect(x: 110, y: y - 23, width: 620, height: 48))
                 text(task.state == "review" ? "in review" : task.owner, 30, quiet, in: CGRect(x: 744, y: y - 19, width: 232, height: 40), .right)
             }

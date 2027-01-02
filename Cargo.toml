@@ -1,6 +1,6 @@
 [package]
 name = "heron"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 description = "Heron — a local-first, private, proactive personal AI agent"
 license-file = "LICENSE"
@@ -125,6 +125,7 @@ neural = ["dep:fastembed"]
 
 [build-dependencies]
 winresource = "0.1.34"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

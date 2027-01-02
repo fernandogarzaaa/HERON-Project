@@ -102,7 +102,7 @@ public final class IdentityStore {
             trustVerifiedVoice = answer.trustVerifiedVoice
             error = nil
         } catch {
-            self.error = describe(error)
+            if !calledOff(error) { self.error = describe(error) }
         }
     }
 

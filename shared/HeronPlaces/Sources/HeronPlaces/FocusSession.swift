@@ -4,6 +4,16 @@ import Observation
 /// What a co-working focus session is doing.
 public enum FocusPhase: String, Equatable, Sendable, Codable, CaseIterable {
     case idle, focusing, paused, breakTime, finished
+
+    public var words: String {
+        switch self {
+        case .idle: "Ready"
+        case .focusing: "Focusing"
+        case .paused: "Paused"
+        case .breakTime: "On a break"
+        case .finished: "Done"
+        }
+    }
 }
 
 /// How long a session lasts. Pomodoro is the default; custom is clamped to a working range.
@@ -15,7 +25,7 @@ public struct FocusDuration: Equatable, Sendable, Codable {
     public static let short = FocusDuration(workSeconds: 15 * 60, breakSeconds: 3 * 60)
 
     public init(workSeconds: Int, breakSeconds: Int) {
-        self.workSeconds = min(90 * 60, max(60, workSeconds))
+        self.workSeconds = min(180 * 60, max(60, workSeconds))
         self.breakSeconds = min(30 * 60, max(30, breakSeconds))
     }
 
@@ -24,7 +34,7 @@ public struct FocusDuration: Equatable, Sendable, Codable {
     }
 }
 
-/// Companion posture and mood while a session runs. The 3D stage reads this; it never invents work.
+/// What the companion does while a session runs, for cards that other apps of Heron read. People read `FocusPhase.words`.
 public struct FocusCue: Equatable, Sendable {
     public var posture: String
     public var mood: String
@@ -57,7 +67,7 @@ public struct FocusSession: Equatable, Sendable, Codable {
     public var cue: FocusCue {
         switch phase {
         case .idle: FocusCue(posture: "stand", mood: "ready")
-        case .focusing: FocusCue(posture: "desk", mood: "focused")
+        case .focusing: FocusCue(posture: "book", mood: "focused")
         case .paused: FocusCue(posture: "stand", mood: "waiting")
         case .breakTime: FocusCue(posture: "lounge", mood: "resting")
         case .finished: FocusCue(posture: "wave", mood: "done")
@@ -177,11 +187,56 @@ public struct FocusWire: Equatable, Sendable, Codable {
     }
 }
 
+/// The one timer that the computer, the Mac app and the phone share, as they send it to each other. The newest change wins.
+public struct SharedFocus: Codable, Equatable, Sendable {
+    public var phase: FocusPhase
+    /// When this phase is over, in seconds since 1970. nil while it is paused or nothing runs.
+    public var until: Int?
+    public var left: Int
+    public var minutes: Int
+    /// The break, in seconds.
+    public var rest: Int
+    /// What a pause left.
+    public var from: FocusPhase?
+    /// When the owner last changed it.
+    public var at: Double
+
+    public init(phase: FocusPhase, until: Int? = nil, left: Int = 0, minutes: Int = 0, rest: Int = 0, from: FocusPhase? = nil, at: Double = 0) {
+        (self.phase, self.until, self.left, self.minutes, self.rest, self.from, self.at) = (phase, until, left, minutes, rest, from, at)
+    }
+
+    public init(_ session: FocusSession, at time: Date) {
+        self.init(phase: session.phase, until: session.deadline.map { Int($0.timeIntervalSince1970.rounded()) }, left: session.remaining,
+                  minutes: session.duration.workSeconds / 60, rest: session.duration.breakSeconds, from: session.pausedFrom, at: time.timeIntervalSince1970)
+    }
+
+    /// Nothing is left to say when the device shows this already. The devices round the end differently, by a second at most.
+    func says(_ session: FocusSession) -> Bool {
+        switch phase {
+        case .idle, .finished: session.phase == .idle || session.phase == .finished
+        case .paused: session.phase == .paused && from == session.pausedFrom && abs(session.remaining - left) < 2
+        case .focusing, .breakTime:
+            session.phase == phase && abs((session.deadline?.timeIntervalSince1970 ?? 0) - Double(until ?? 0)) < 2
+        }
+    }
+
+    func wire(at time: Date) -> FocusWire {
+        let end = until.map { Date(timeIntervalSince1970: Double($0)) }
+        return FocusWire(phase: phase, remaining: end.map { max(0, Int($0.timeIntervalSince(time).rounded(.up))) } ?? left,
+                         workSeconds: minutes * 60, breakSeconds: rest, pausedFrom: from, deadline: end)
+    }
+}
+
 @MainActor
 @Observable
 public final class FocusClock {
     public private(set) var session = FocusSession()
     @ObservationIgnored public var onChange: ((FocusSession, Date) -> Void)?
+    /// What the owner did with the timer here that the computer hasn't heard yet.
+    @ObservationIgnored public private(set) var unsent: SharedFocus?
+    /// The owner did something with the timer on this device.
+    @ObservationIgnored public var onAct: ((SharedFocus) -> Void)?
+    @ObservationIgnored private var changedAt = 0.0
     @ObservationIgnored private var ticking: Task<Void, Never>?
     private let now: () -> Date
     private let automatic: Bool
@@ -194,22 +249,61 @@ public final class FocusClock {
     deinit { ticking?.cancel() }
 
     public func start(duration: FocusDuration) {
-        update { session, time in
+        act { session, time in
             session.duration = duration
             session.start(at: time)
         }
     }
 
-    public func pause() { update { $0.pause(at: $1) } }
-    public func resume() { update { $0.resume(at: $1) } }
-    public func takeBreak() { update { $0.takeBreak(at: $1) } }
-    public func reset() { update { session, _ in session.reset() } }
+    public func pause() { act { $0.pause(at: $1) } }
+    public func resume() { act { $0.resume(at: $1) } }
+    public func takeBreak() { act { $0.takeBreak(at: $1) } }
+    public func reset() { act { session, _ in session.reset() } }
+    /// Back to nothing on this device alone, such as when another computer is chosen.
+    public func forget() {
+        (unsent, changedAt) = (nil, 0)
+        update { session, _ in session.reset() }
+    }
     public func refresh() { update { $0.advance(to: $1) } }
     public func step() { update { session, _ in session.tick() } }
 
     public func hear(_ wire: FocusWire?) {
         guard let wire else { return }
         update { $0.apply(wire, at: $1) }
+    }
+
+    /// What another device did, as the computer says it. Something done here that it hasn't heard yet is newer.
+    public func hear(_ shared: SharedFocus) {
+        guard unsent == nil, shared.at >= changedAt else { return }
+        changedAt = shared.at
+        update { session, time in
+            guard !shared.says(session) else { return }
+            if shared.phase == .idle || shared.phase == .finished { session.reset() } else { session.apply(shared.wire(at: time), at: time) }
+        }
+    }
+
+    /// The computer took `sent`, and says what the timer is now.
+    public func sent(_ sent: SharedFocus, _ now: SharedFocus?) {
+        guard unsent == sent else { return }
+        unsent = nil
+        guard let now else { return }
+        changedAt = now.at
+        hear(now)
+    }
+
+    /// What an earlier run of the app could not send.
+    public func restore(unsent: SharedFocus?) {
+        self.unsent = unsent
+        changedAt = unsent?.at ?? 0
+    }
+
+    private func act(_ change: (inout FocusSession, Date) -> Void) {
+        let before = session
+        update(change)
+        guard session != before else { return }
+        let mine = SharedFocus(session, at: now())
+        (unsent, changedAt) = (mine, mine.at)
+        onAct?(mine)
     }
 
     private func update(_ change: (inout FocusSession, Date) -> Void) {

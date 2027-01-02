@@ -191,7 +191,7 @@ fn covers_in(folder: &Path, call: &Call, ctx: &ToolCtx) -> bool {
     match call.effect {
         Effect::OutsideRead => (call.tool == "shell" || READ_TOOLS.contains(&call.tool)) && reads_there,
         Effect::ProcessExec | Effect::Privileged => {
-            call.tool == "shell" && (call.read_target.is_none() || reads_there) && crate::tools::shell::ordinary(call.summary, ctx) && crate::tools::shell::starts_in(call.summary, ctx).is_some_and(|start| start.starts_with(folder))
+            call.tool == "shell" && (call.read_target.is_none() || reads_there) && crate::tools::shell::ordinary(call.summary, ctx) && !crate::tools::shell::moves_on(call.summary) && crate::tools::shell::starts_in(call.summary, ctx).is_some_and(|start| start.starts_with(folder))
         }
         _ => false,
     }
@@ -918,7 +918,7 @@ mod tests {
         let p = policy(&[&rule]);
         assert_eq!(p.allow_rules(), vec![rule.clone()]);
         let long = format!("cd {at} && python3 - <<'EOF'\n{}EOF", "print(1)\n".repeat(20));
-        for command in [format!("cd {at} && git add -A && git commit -m \"x\""), format!("cd '{at}/docs'; for f in *; do wc -l \"$f\"; done"), format!("cd {at} && ls"), format!("cd {at} && git checkout -b clean-up && git commit -m 'clean up'"), long] {
+        for command in [format!("cd {at} && git add -A && git commit -m \"x\""), format!("cd '{at}/docs'; for f in *; do wc -l \"$f\"; done"), format!("cd {at} && ls"), format!("cd {at} && git checkout -b clean-up && git commit -m 'clean up'"), format!("cd {at} && cd docs && ls && cargo test"), format!("cd {at} && (cd docs/a && make)"), long] {
             assert!(ask(&p, &command).1, "{command}");
         }
         for command in [
@@ -928,6 +928,7 @@ mod tests {
             format!("cd {at} && git \\\npush"), format!("cd {at} && git -c x='a;b' push"), format!("cd {at} && a=pu; git ${{a}}sh"), format!("cd {at} && $x y"), format!("cd {at} && git pus?"), format!("cd {at} && git -c a=b p[u]sh"), format!("cd {at} && git restore ."), format!("cd {at} && git checkout -- ."), format!("cd {at} && git stash drop"), format!("cd {at} && npm unpublish"),
             format!("cd {at} && brew install x"), format!("cd {at} && twine upload d"), format!("cd {at} && uv publish"), format!("cd {at} && gh release create v1"), format!("cd {at} && yarn"), format!("cd {at} && make\u{a0}x"),
             format!("echo; cd {at} && make"), format!("cd \"$HOME\" && cd {at} && make"),
+            format!("cd {at} && make; cd .. && make"), format!("cd {at} && cd / && make"), format!("cd {at} && (cd docs/../.. && make)"), format!("cd {at} && c'd' .. && make"), format!("cd {at} && cd && make"), format!("cd {at} && cd \"$X\" && make"), format!("cd {at} && cd - && make"), format!("cd {at} && pushd /tmp && make"), format!("cd {at}; cd ~ ; make"),
         ] {
             assert!(!ask(&p, &command).1, "{command}");
         }

@@ -210,7 +210,7 @@ fn note_down(st: &ServerState, sid: &str, note: &str, tell: bool) -> Result<()> 
     Ok(())
 }
 
-fn inform(st: &ServerState, sid: &str, note: &str) {
+pub(super) fn inform(st: &ServerState, sid: &str, note: &str) {
     let title = format!("Pull request: {}", crate::util::preview(&st.app.store.session_title(sid), 80));
     let _ = st.app.store.add_inbox(&title, note);
     st.app.notify(&st.app.cfg(), &title, note, crate::brief::NoticeKind::Other, crate::alerts::priority_of(&title));

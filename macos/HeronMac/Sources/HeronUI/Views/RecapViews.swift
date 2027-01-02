@@ -331,9 +331,8 @@ private struct RecapStage: View {
         .onAppear { withAnimation(.easeOut(duration: Self.flight)) { landed = true } }
         .task(id: place.hour + place.colors.joined()) {
             guard !snapshotMode else { return }
-            // The painted lake gets onto the screen first.
-            await Task.yield()
-            drawn = RecapLake.behindRecap(place)
+            // The painted lake is on the screen until then, and the recap opens without waiting.
+            drawn = await RecapLake.behindRecapSoon(place)
         }
         // The list beside it says all of this.
         .accessibilityHidden(true)
@@ -388,8 +387,18 @@ enum RecapLake {
         PlacePicture.backdrop(of: place, width: 1400, height: 1200, horizon: 0.53, feet: 0.88, tall: 0.42, keptOnly: keptOnly)
     }
 
+    /// The same without holding up the recap while it opens.
+    static func behindRecapSoon(_ place: AvatarScenery) async -> CGImage? {
+        await PlacePicture.backdropSoon(of: place, width: 1400, height: 1200, horizon: 0.53, feet: 0.88, tall: 0.42)
+    }
+
     /// The size the year's picture is shared at.
     static var behindYear: CGImage? { year(keptOnly: false) }
+
+    /// The same without holding up the page while it opens.
+    static func behindYearSoon() async -> CGImage? {
+        await PlacePicture.backdropSoon(of: night, width: 1080, height: 1350, horizon: 0.74, feet: 0.95, tall: 0.22)
+    }
 
     /// `behindYear` if it is already drawn.
     static var keptYear: CGImage? { year(keptOnly: true) }

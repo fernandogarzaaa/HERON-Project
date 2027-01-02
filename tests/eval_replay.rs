@@ -356,6 +356,7 @@ fn harness(ws: &Path, home: &Path, mode: Mode, tools: ToolRegistry, steps: Vec<S
         handed_to: vec![],
         handed: None,
         settings: None,
+        beside: None,
     };
     Harness {
         agent,

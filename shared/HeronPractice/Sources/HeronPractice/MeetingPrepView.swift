@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -13,7 +14,7 @@ struct MeetingPrepButton: View {
             }
             .buttonStyle(.bordered)
             Text("Choose titles and dates from your Mac’s calendar and open tasks. Review what to share before you start.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
         }
         .sheet(isPresented: $picking) {
             MeetingPrepView(store: store)
@@ -124,7 +125,7 @@ private struct MeetingPrepView: View {
                                 .foregroundStyle(Color.accentColor).accessibilityHidden(true)
                             VStack(alignment: .leading) {
                                 Text(item.title)
-                                if let due = item.due { Text("Due \(due)").font(.footnote).foregroundStyle(.secondary) }
+                                if let due = item.due { Text("Due \(due)").font(HeronText.footnote).foregroundStyle(.secondary) }
                             }
                         }
                         .multilineTextAlignment(.leading)

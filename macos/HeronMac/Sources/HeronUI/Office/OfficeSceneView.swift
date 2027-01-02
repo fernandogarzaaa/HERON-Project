@@ -1,8 +1,12 @@
 import SwiftUI
+import HeronText
 import SceneKit
 import HeronAvatar
 import HeronCore
 import HeronPlaces
+import HeronVisit
+
+private func v3(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> { SIMD3<Float>(x, y, z) }
 
 /// The office on the page. Drag to look round, scroll or pinch to come closer, click an agent to choose it.
 struct OfficeSceneView: NSViewRepresentable {
@@ -15,25 +19,33 @@ struct OfficeSceneView: NSViewRepresentable {
     /// Set while the owner changes the room: then a click chooses a piece of furniture, and a drag moves it.
     var hands: OfficeHands?
     var weather: String? = nil
+    var feedTick = 0
+    var treat: AvatarTreat?
     let onPick: (String?) -> Void
     var onProp: (OfficePropAction) -> Void = { _ in }
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
+    @Environment(\.scenesRest) private var rests
 
     func makeNSView(context: Context) -> OfficeCanvas {
         let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, plan: plan, drawsAtOnce: snapshotMode)
+        view.fedTick = feedTick
         apply(to: view)
         return view
     }
 
-    func updateNSView(_ view: OfficeCanvas, context: Context) { apply(to: view) }
+    func updateNSView(_ view: OfficeCanvas, context: Context) {
+        apply(to: view)
+        view.serve(treat, tick: feedTick)
+    }
 
     static func dismantleNSView(_ view: OfficeCanvas, coordinator: ()) { view.stop() }
 
     private func apply(to view: OfficeCanvas) {
         view.onPick = onPick
         view.onProp = onProp
+        view.rests = rests
         view.weather = weather
         view.arrange(plan, hands: hands)
         view.show(now, picked: picked, cardWidth: cardWidth, theme: theme, still: reduceMotion)
@@ -52,14 +64,18 @@ struct OfficeHands {
     var onKey: (Key) -> Void
 }
 
-/// Draws the stage and the names over it. It draws only while its window can be seen: as often as the screen allows while
-/// someone walks, about 30 times a second otherwise, and with Reduce Motion only when something changed.
+/// Draws the stage and the names over it. It draws only while its window can be seen: smoothly while someone walks or the
+/// view turns, calmly otherwise (`ScenePace`), and with Reduce Motion only when something changed.
 @MainActor
 final class OfficeCanvas: NSView {
     let stage: OfficeStage
     var onPick: (String?) -> Void = { _ in }
     var onProp: (OfficePropAction) -> Void = { _ in }
     var weather: String?
+    /// The last treat that was given before or since this office was shown.
+    var fedTick = 0
+    /// Covered by something else: it holds still until it can be seen again.
+    var rests = false
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
     private let bubble = OfficeBubbleView()
@@ -120,6 +136,13 @@ final class OfficeCanvas: NSView {
         }
     }
 
+    /// A treat is for Heron, who takes care of the visits.
+    func serve(_ treat: AvatarTreat?, tick: Int) {
+        guard tick > fedTick, let treat else { return }
+        fedTick = tick
+        stage.feed("heron", treat)
+    }
+
     func arrange(_ plan: OfficePlan?, hands: OfficeHands?) {
         let moved = plan.map { $0 != stage.plan } ?? false
         if moved, let plan {
@@ -176,13 +199,14 @@ final class OfficeCanvas: NSView {
 
     /// The first tick after a start has nothing to measure from, so it always draws. Without that, an office where nobody moves
     /// would never get past it.
-    static func draws(first: Bool, still: Bool, stale: Bool, moving: Bool, passed: CFTimeInterval) -> Bool {
-        still ? stale : first || moving || passed >= 0.03
+    static func draws(first: Bool, still: Bool, stale: Bool, moving: Bool, passed: CFTimeInterval, refresh: CFTimeInterval = 1.0 / 60, sparing: Bool = false) -> Bool {
+        still ? stale : first || (moving ? ScenePace.smooth : .calm).isDue(passed: passed, refresh: refresh, sparing: sparing)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         let passed = last == 0 ? 1.0 / 60 : link.timestamp - last
-        guard Self.draws(first: last == 0, still: stage.still, stale: stage.stale, moving: stage.isBusy || dragged, passed: passed) else { return }
+        guard Self.draws(first: last == 0, still: stage.still || rests, stale: stage.stale, moving: stage.isBusy || dragged, passed: passed,
+                         refresh: link.refresh, sparing: ScenePace.isSparing) else { return }
         last = link.timestamp
         draw(after: Float(min(0.1, passed)))
     }
@@ -386,7 +410,7 @@ final class OfficeCanvas: NSView {
 @MainActor
 final class OfficeBubbleView: NSView {
     private static let tail: CGFloat = 7
-    private var text = "", words = NSAttributedString(), fits = NSSize.zero, tip: CGFloat = 0
+    private var text = "", words = NSAttributedString(), fits = NSSize.zero, tip: CGFloat = 0, scale: CGFloat = 0
     private var theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
 
     override var isFlipped: Bool { true }
@@ -394,14 +418,15 @@ final class OfficeBubbleView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func show(_ text: String, theme: HeronTheme) {
-        guard text != self.text || theme != self.theme || fits == .zero else { return }
+        guard text != self.text || theme != self.theme || scale != HeronText.scale || fits == .zero else { return }
         self.text = text
         self.theme = theme
+        scale = HeronText.scale
         setAccessibilityElement(false)
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(theme.surface), .paragraphStyle: style])
-        let box = words.boundingRect(with: NSSize(width: 170, height: 400), options: [.usesLineFragmentOrigin])
+        words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: HeronText.scaled(14)), .foregroundColor: NSColor(theme.surface), .paragraphStyle: style])
+        let box = words.boundingRect(with: NSSize(width: HeronText.room(184), height: 400), options: [.usesLineFragmentOrigin])
         fits = NSSize(width: box.width.rounded(.up) + 26, height: box.height.rounded(.up) + 16 + Self.tail)
         needsDisplay = true
     }
@@ -433,7 +458,7 @@ final class OfficeTagView: NSView {
     private var tag_: OfficeStage.Tag?
     private var theme = HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false)
     private var says = NSAttributedString(), name = NSAttributedString()
-    private var fits = NSSize.zero
+    private var fits = NSSize.zero, saysTall: CGFloat = 0, scale: CGFloat = 0
 
     init(action: @escaping () -> Void) {
         self.action = action
@@ -458,15 +483,17 @@ final class OfficeTagView: NSView {
         guard !same(tag, theme) else { return }
         tag_ = tag
         self.theme = theme
+        scale = HeronText.scale
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineBreakMode = .byTruncatingTail
         let ink = tag.state == .waiting ? theme.waiting : theme.ink
         let quiet = tag.state == .waiting ? theme.waiting : tag.state == .error ? theme.danger : theme.ink2
-        says = NSAttributedString(string: tag.says, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor(quiet), .paragraphStyle: style])
-        name = NSAttributedString(string: tag.name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor(ink), .paragraphStyle: style])
-        let wide = min(180, max(says.size().width, name.size().width).rounded(.up) + 2)
-        fits = NSSize(width: wide + 18, height: tag.says.isEmpty ? 23 : 38)
+        says = NSAttributedString(string: tag.says, attributes: [.font: NSFont.systemFont(ofSize: HeronText.scaled(12.5)), .foregroundColor: NSColor(quiet), .paragraphStyle: style])
+        name = NSAttributedString(string: tag.name, attributes: [.font: NSFont.systemFont(ofSize: HeronText.scaled(13), weight: .semibold), .foregroundColor: NSColor(ink), .paragraphStyle: style])
+        let wide = min(HeronText.room(196), max(says.size().width, name.size().width).rounded(.up) + 2)
+        saysTall = tag.says.isEmpty ? 0 : says.size().height.rounded(.up)
+        fits = NSSize(width: wide + 18, height: saysTall + name.size().height.rounded(.up) + 8)
         // A free agent's line is its title, which alone would not say that it is free.
         let doing = tag.state == .idle ? (tag.says.isEmpty ? "Free" : "Free. " + tag.says) : tag.says.isEmpty ? "With the team" : tag.says
         setAccessibilityLabel("\(tag.name): \(doing)\(tag.outside ? ". Has read outside content" : "")")
@@ -476,7 +503,7 @@ final class OfficeTagView: NSView {
     private func same(_ tag: OfficeStage.Tag, _ theme: HeronTheme) -> Bool {
         guard let old = tag_ else { return false }
         return old.name == tag.name && old.says == tag.says && old.state == tag.state && old.outside == tag.outside
-            && old.chosen == tag.chosen && self.theme == theme
+            && old.chosen == tag.chosen && self.theme == theme && scale == HeronText.scale
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -487,12 +514,12 @@ final class OfficeTagView: NSView {
         box.fill()
         NSColor(waiting ? theme.waitingMark : tag.state == .error ? theme.danger : tag.chosen ? theme.accent : theme.hairline).setStroke()
         box.stroke()
-        let inside = bounds.insetBy(dx: 9, dy: 3)
+        let inside = bounds.insetBy(dx: 9, dy: 4)
         if tag.says.isEmpty {
             name.draw(with: inside, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         } else {
-            says.draw(with: CGRect(x: inside.minX, y: 4, width: inside.width, height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            name.draw(with: CGRect(x: inside.minX, y: 19, width: inside.width, height: 16), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            says.draw(with: CGRect(x: inside.minX, y: inside.minY, width: inside.width, height: saysTall), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            name.draw(with: CGRect(x: inside.minX, y: inside.minY + saysTall, width: inside.width, height: inside.height - saysTall), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
     }
 

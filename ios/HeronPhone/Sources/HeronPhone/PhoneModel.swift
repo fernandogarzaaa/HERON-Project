@@ -28,7 +28,7 @@ public final class PhoneModel {
     /// A job that has just really finished.
     public struct Catch: Equatable, Sendable {
         public var job: Finished.Job
-        /// The hat its agent earned with it.
+        /// The hat its agent would like for this milestone.
         public var hat: Hat?
     }
 
@@ -57,7 +57,22 @@ public final class PhoneModel {
         }
     }
     @ObservationIgnored var focus: PhoneFocus? {
-        didSet { focus?.publish(briefing: "", waiting: focusWaiting) }
+        didSet {
+            focus?.publish(briefing: "", waiting: focusWaiting)
+            focus?.onAct = { [weak self] in Task { await self?.shareFocus() } }
+        }
+    }
+
+    /// One timer for the computer and this phone.
+    private func shareFocus() async {
+        guard let focus, let link else { return }
+        await focus.send(over: link) { [weak self] in self?.isCurrent(link) == true }
+    }
+
+    /// Something was done with the timer on the computer.
+    private func hearFocus() async {
+        guard let focus, let link, let now = try? await link.today().timer, isCurrent(link) else { return }
+        focus.hear(now)
     }
     @ObservationIgnored private var knowsNeeds = false
     var focusWaiting: Int { knowsNeeds && status == .awake ? needs.count : 0 }
@@ -78,6 +93,10 @@ public final class PhoneModel {
 
     public private(set) var today = Today()
     public private(set) var workers: [Worker] = []
+    /// What the Mac's office shows besides who works: the board, small talk and titles.
+    public private(set) var office: OfficeNow?
+    /// How the owner arranged the office. Nil until this computer has said it once.
+    var officePlan: OfficePlan?
     public private(set) var conversations: [Conversation] = []
     public private(set) var needs: [Need] = [] {
         didSet {
@@ -263,6 +282,38 @@ public final class PhoneModel {
             Task { await enrol() }
         }
     }
+    /// Whether iOS lets Heron notify. Nil until the owner was asked.
+    public var mayNotify: Bool? {
+        didSet {
+            guard oldValue != mayNotify else { return }
+            if mayNotify == true { enrolled = [] }
+            hushed = []
+            Task { await enrol() }
+        }
+    }
+    /// Apple would not take this phone for notifications, for now.
+    public var appleRefused = false
+    /// The last try to give the computer this phone's address failed.
+    private(set) var enrolFailed = false
+    /// The computers that were told to send nothing here, since iOS would not show it.
+    @ObservationIgnored private var hushed: Set<String> = []
+
+    /// How notifications from the computer on screen stand.
+    enum Notices: Equatable {
+        /// iOS doesn't allow them.
+        case off
+        /// Something failed on the way. It is tried again.
+        case failed
+        /// The computer sends none.
+        case unused
+        case waiting, on
+    }
+    var notices: Notices {
+        if mayNotify == false { return .off }
+        if status == .awake, pushRelay == nil { return .unused }
+        if appleRefused || enrolFailed { return .failed }
+        return address == nil ? .waiting : .on
+    }
     @ObservationIgnored private let pushKeys: any PushKeys
     @ObservationIgnored private let register: @Sendable (URL, String) async throws -> String
     @ObservationIgnored private let registerCard: @Sendable (URL, String, String) async throws -> String
@@ -366,6 +417,7 @@ public final class PhoneModel {
         link = id == Self.demoID ? DemoLink(visit: visitRecord, look: outfit) : computers.first { $0.id == id }.map(connect)
         (status, today, workers, conversations, needs, answering) = (.connecting, Today(), [], [], [], [])
         lakeWeather = nil
+        (office, officePlan) = (nil, TeamRoom.load(computer: id, settings: settings))
         pendingSend = nil
         (openID, transcript, sending, live, lastSeq, pushRelay) = (nil, nil, nil, [:], nil, nil)
         (finished, knowsFinished, looks, steps, catches, reply, given) = (Finished(), false, [:], [:], [], nil, [:])
@@ -378,7 +430,7 @@ public final class PhoneModel {
         (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
         clearEvolutionStudio()
         ring(nil)
-        (heardAt, askedFor, address) = (nil, nil, nil)
+        (heardAt, askedFor, address, enrolFailed) = (nil, nil, nil, false)
         // Kept here too, so the place is right before the computer answers.
         place = settings.data(forKey: Self.placeKey(id)).flatMap { try? JSONDecoder().decode(HeronPlace.self, from: $0) } ?? HeronPlace()
         (ai, asksAI, allowedAI, kept) = (nil, false, Self.allowed(id, settings), [])
@@ -411,6 +463,7 @@ public final class PhoneModel {
         }
         PracticeShortcut(settings: settings, owner: id).forget()
         VisitStore.forget(computer: id, settings: settings)
+        TeamRoom.forget(computer: id, settings: settings)
         settings.removeObject(forKey: VisitRetry.key(id))
         guard chosen == id else { return }
         if let next = left.first { choose(next.id); resume() } else {
@@ -421,6 +474,7 @@ public final class PhoneModel {
             (visitSession, visitRecord, looks) = (VisitSession(), VisitRecord(), [:])
             (visitRetry, visitsLocalOnly) = (VisitRetry(), false)
             (workers, computerSettings, computerSettingsProblem, startersProblem) = ([], nil, nil, nil)
+            (office, officePlan) = (nil, nil)
             clearEvolutionStudio()
             (unrestricted, unrestrictedUntil, noticeUnavailable) = (false, nil, false)
             (approving, digits, needs) = (.off, nil, [])
@@ -603,6 +657,14 @@ public final class PhoneModel {
         guard !enrolling else { return }
         enrolling = true
         defer { enrolling = false }
+        if mayNotify == false {
+            // Otherwise the computer goes on believing that its questions are seen here.
+            guard reads.connected, let id = chosen, let link, !hushed.contains(id) else { return }
+            hushed.insert(id)
+            address = nil
+            do { try await link.notify(at: nil) } catch { hushed.remove(id) }
+            return
+        }
         while reads.connected, let id = chosen, let link, let relay = pushRelay,
               let token = pushToken, !enrolled.contains(id) {
             let session = notificationSession, selection = linkSelection, connection = reads.session
@@ -616,9 +678,10 @@ public final class PhoneModel {
                 try await link.notify(at: PushAddress(address: address, key: key))
                 guard current() else { continue }
                 self.address = address
+                enrolFailed = false
                 enrolled.insert(id)
             } catch {
-                if current(), connection == reads.session { return }
+                if current(), connection == reads.session { return enrolFailed = true }
             }
         }
     }
@@ -675,7 +738,7 @@ public final class PhoneModel {
         let session = reads.session, needsRequest = UUID()
         reads.needs = needsRequest
         async let today = try? link.today()
-        async let workers = try? link.workers()
+        async let workers = try? link.office()
         providerCheck = UUID()
         async let conversations = try? link.conversations()
         async let needs = try? link.needs()
@@ -687,7 +750,12 @@ public final class PhoneModel {
         let got = await (today, workers, conversations, needs, place, chosenVoices)
         await looks
         guard session == reads.session, selection === visitSession, !Task.isCancelled else { return nil }
-        if let v = got.0 { self.today = v }
+        if let v = got.0 {
+            self.today = v
+            if let now = v.timer { focus?.hear(now) }
+        }
+        await shareFocus()
+        guard session == reads.session, selection === visitSession, !Task.isCancelled else { return nil }
         if request == officeRequest, let v = got.1 { meet(v, nameAtStart: nameAtStart) }
         if let v = got.2 { self.conversations = v }
         if needsRequest == reads.needs {
@@ -819,9 +887,16 @@ public final class PhoneModel {
     private func loadWorkers() async {
         officeRequest += 1
         let request = officeRequest, nameAtStart = mainName
-        guard let link, let now = try? await link.workers(), isCurrent(link), request == officeRequest, !Task.isCancelled else { return }
+        guard let link, let now = try? await link.office(), isCurrent(link), request == officeRequest, !Task.isCancelled else { return }
         meet(now, nameAtStart: nameAtStart)
         heardAt = .now
+    }
+
+    /// Small talk and the board change without an event of their own, and the owner may move furniture on the Mac.
+    func refreshOffice() async {
+        guard status == .awake else { return }
+        await loadWorkers()
+        await loadOfficePlan()
     }
 
     /// The main bot before the computer has said its name. "Heron" is the name it starts with.
@@ -831,7 +906,9 @@ public final class PhoneModel {
     private static let onlyHeron = defaultCallable()
     private static func namesKey(_ computer: String) -> String { "names-\(computer)" }
 
-    private func meet(_ now: [Worker], nameAtStart: String) {
+    private func meet(_ answer: Office, nameAtStart: String) {
+        office = answer.now
+        let now = answer.agents
         workers = now
         guard !now.isEmpty else { return }
         let teammates = now.filter { $0.saved && $0.id != "heron" }
@@ -973,6 +1050,8 @@ public final class PhoneModel {
             invalidateEvolutionStudio()
         case "office_changed":
             await loadWorkers()
+        case "focus_changed":
+            await hearFocus()
         case "visit_changed":
             await refreshVisit()
             await loadTeams()
@@ -1451,13 +1530,8 @@ public final class PhoneModel {
     // MARK: Looks and calls
     public func look(of agent: String) -> AgentLook { looks[agent] ?? AgentLook() }
 
-    func wearEarnedHat(_ draft: VisitDraft<AgentLook>, agent: String) async -> Bool {
+    func wearHat(_ draft: VisitDraft<AgentLook>, agent: String) async -> Bool {
         guard draft.selection == visitSelection else { return false }
-        let jobs = finished.byAgent[agent] ?? 0
-        guard Hats.of(agent).contains(where: { $0.id == draft.choice.hat && $0.jobs <= jobs }) else {
-            visitProblem(.wear(agent), "This hat isn't unlocked for this character.")
-            return false
-        }
         var next = draft.original
         next.hat = draft.choice.hat
         let changed = "The character changed on your computer. Review the new look before putting on the hat."

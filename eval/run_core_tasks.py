@@ -210,7 +210,7 @@ def config_toml(workdir, provider, axiom="on"):
 
 
 def core_env(home, topology):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERON_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERON_") or k.startswith("HERON_EFFORT")}
     env["HERON_HOME"] = home
     env["HERON_ALLOW_LOCAL_FETCH"] = "1"
     return env

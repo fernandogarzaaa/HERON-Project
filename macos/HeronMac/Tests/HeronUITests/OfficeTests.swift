@@ -4,7 +4,7 @@ import SceneKit
 import simd
 import HeronAvatar
 import HeronCore
-import HeronVisit
+@testable import HeronVisit
 @testable import HeronUI
 
 /// The Office page: what it reads from the core, where it puts each agent, and saving a look.
@@ -601,6 +601,27 @@ final class OfficeTests: XCTestCase {
         XCTAssertFalse(everyNode(plain.node).contains { $0.name?.hasPrefix("model.") == true }, "switched off, the room is as it was")
     }
 
+    func test_heronEatsATreatInTheTeamsOffice() async throws {
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        for still in [false, true] {
+            let stage = OfficeStage(night: false, still: still, drawsAtOnce: true)
+            stage.resize(CGSize(width: 1200, height: 760))
+            stage.update(model.office.now)
+            settle(stage, seconds: 8)
+            stage.feed("nobody", .berryTart)
+            XCTAssertNil(stage.scene.rootNode.childNode(withName: "treat:berry-tart", recursively: true))
+            stage.feed("heron", .berryTart)
+            XCTAssertNotNil(stage.scene.rootNode.childNode(withName: "treat:berry-tart", recursively: true))
+            settle(stage, seconds: 1)
+            XCTAssertTrue(stage.isBusy)
+            XCTAssertEqual(stage.stale, still, "with Reduce Motion it is drawn only when something changed")
+            settle(stage, seconds: 10)
+            XCTAssertNil(stage.scene.rootNode.childNode(withName: "treat:berry-tart", recursively: true))
+            XCTAssertFalse(stage.stale)
+        }
+    }
+
     // MARK: Pictures for a reviewer, when `HERON_PROOF_DIR` names a folder
 
     private func proofDir() throws -> URL {
@@ -629,6 +650,25 @@ final class OfficeTests: XCTestCase {
                 try png.write(to: dir.appendingPathComponent("room-\(dark ? "night" : "day")-\(picked ?? "all").png"))
                 canvas.stop()
             }
+        }
+    }
+
+    func test_renderHeronEatingInTheOffice() async throws {
+        let dir = try proofDir()
+        let (_, model) = try await makeModel()
+        await model.office.load()
+        let canvas = OfficeCanvas(night: false, still: false, drawsAtOnce: true)
+        canvas.frame = CGRect(x: 0, y: 0, width: 1200, height: 760)
+        let window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        canvas.show(model.office.now, picked: nil, cardWidth: 0, theme: HeronTheme.resolve(theme: .dusk, accent: .system, isDark: false), still: false)
+        _ = canvas.photograph(settled: 8)
+        canvas.stop()
+        canvas.serve(.warmCroissant, tick: 1)
+        for frame in 0..<60 {
+            let rep = try XCTUnwrap(canvas.photograph(settled: 0.1).tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent(String(format: "eat-office-%02d.png", frame)))
         }
     }
 
@@ -782,6 +822,19 @@ final class OfficeTests: XCTestCase {
         XCTAssertTrue(OfficeCanvas.draws(first: false, still: false, stale: false, moving: true, passed: 1.0 / 60))
         XCTAssertFalse(OfficeCanvas.draws(first: true, still: true, stale: false, moving: true, passed: 1), "a still office draws only what changed")
         XCTAssertTrue(OfficeCanvas.draws(first: false, still: true, stale: true, moving: false, passed: 0))
+    }
+
+    func test_theRoomOpensBeforeItsViewHasBeenPhotographed() async throws {
+        let planner = OfficePlanner.shared
+        let built = try XCTUnwrap(planner.build(planner.first, rows: 2, night: false))
+        guard OfficeOutside.picture("lake", night: false) != nil else { throw XCTSkip("no graphics chip to draw with") }
+        OfficeOutside.forget()
+        let room = OfficeRoom(built, night: false, now: false)
+        XCTAssertNil(OfficeOutside.known("lake", night: false), "the room did not wait for the picture")
+        let came = expectation(description: "the view has come")
+        room.onView = { came.fulfill() }
+        await fulfillment(of: [came], timeout: 60)
+        XCTAssertNotNil(OfficeOutside.known("lake", night: false), "and it is kept for the next room")
     }
 }
 

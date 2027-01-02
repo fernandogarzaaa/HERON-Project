@@ -400,7 +400,7 @@ fn draw_job(st: &super::ServerState, id: i64) -> std::result::Result<Drawn, supe
     super::phone_jobs::may_run(st, &job)?;
     let allowed: Vec<&str> = job.allow.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
     let mut args = json!({"name": job.name, "instructions": job.prompt});
-    if !job.workflow.is_empty() {
+    if !job.workflow.is_empty() && job.workflow != crate::job_opts::REMINDER {
         args["steps"] = json!(job.workflow);
     }
     if !allowed.is_empty() {

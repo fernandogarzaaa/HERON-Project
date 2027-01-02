@@ -70,6 +70,7 @@ public actor DemoLink: HeronLink {
         let ten = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)
         var today = Today(events: [.init(title: "Design review", start: ten?.timeIntervalSince1970)], dueTasks: [.init(id: 1, title: "Write the invoice", overdue: false, outside: false)], newMail: 3)
         today.lakeWeather = "clear"
+        today.lakeWhy = "Clear sky. A light day."
         return today
     }
 

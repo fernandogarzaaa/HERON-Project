@@ -26,7 +26,7 @@ public final class WatchStore {
         } catch {
             guard request == revision else { return }
             settings = nil
-            self.error = describe(error)
+            if !calledOff(error) { self.error = describe(error) }
         }
     }
 

@@ -10,6 +10,7 @@ pub mod engine;
 pub mod persist;
 pub mod fence;
 pub mod health;
+pub mod own_change;
 pub mod research;
 pub mod routes;
 pub mod signals;

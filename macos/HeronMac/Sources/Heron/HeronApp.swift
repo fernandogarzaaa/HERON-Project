@@ -81,6 +81,11 @@ struct HeronApp: App {
         let model = AppModel(client: runtime.client, preferences: DisplayPreferences(defaults: HeronHome.defaults()), notifier: poster,
                              showProbe: SystemShowProbe(), quickSource: SystemQuickSource(), callDesk: SystemCallDesk(), urlOpener: URLOpener { NSWorkspace.shared.open($0) }, keepWorkingSystem: MacKeepWorking())
         poster?.onOffer = { id, answer in Task { await model.answerNotification(suggestion: id, answer) } }
+        model.ownerSeesHeron = {
+            let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+            guard NSApp.isActive, session?["CGSSessionScreenIsLocked"] as? Bool != true else { return false }
+            return NSApp.windows.contains { $0.isVisible && $0.canBecomeMain && !($0 is NSPanel) }
+        }
         model.confirmResumeSharing = {
             let alert = NSAlert()
             alert.messageText = "Resume background work and share activity with your AI model?"
@@ -99,6 +104,11 @@ struct HeronApp: App {
         showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
         ShortcutBridge.panel = quickPanel
+        poster?.onQuestion = { [quickPanel] id in
+            NSApp.activate(ignoringOtherApps: true)
+            quickPanel.openWindow?()
+            Task { await model.openQuestion(id) }
+        }
     }
 
     /// Without the menu bar item, closing the window quits the app. So it stays while Heron keeps working, whatever the

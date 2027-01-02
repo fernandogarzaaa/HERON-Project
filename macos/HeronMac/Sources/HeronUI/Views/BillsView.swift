@@ -32,6 +32,7 @@ struct BillsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                if let statements = store.list.statements { StatementsSection(store: store, list: statements) }
                 SectionLabel("Mail")
                 mail
             }

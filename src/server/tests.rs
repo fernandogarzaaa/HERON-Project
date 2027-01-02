@@ -8,6 +8,8 @@
     #[cfg(unix)]
     mod look_after;
     #[cfg(unix)]
+    mod own_code;
+    #[cfg(unix)]
     mod share;
     #[cfg(unix)]
     mod show;
@@ -16,6 +18,7 @@
     mod move_backup;
     mod debug;
     mod guardrails;
+    mod stand_in;
     mod model_privacy;
     mod paid_text_routes;
     use super::*;
@@ -1722,10 +1725,54 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(office().await, ("listening".into(), "waiting".into()), "the one who does it is seen doing it");
         h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
         answer.all().await;
-        assert!(crate::agents::at_work(&chat).is_none() && office().await.1 == "idle");
+        assert!(crate::agents::at_work(&chat).is_empty() && office().await.1 == "idle");
         let texts = chat_texts(&h, &chat);
         assert!(texts.iter().any(|t| t == "@Mango write a.txt") && texts.last().unwrap() == "Mango wrote a.txt.", "{texts:?}");
         assert!(texts.iter().any(|t| t == "I wrote it."), "the main agent got Mango's answer: {texts:?}");
+    }
+
+    #[tokio::test]
+    async fn agents_at_work_at_the_same_time_are_each_seen_and_ask_in_turn() {
+        let hand = |id: &str, name: &str| {
+            let mut call = ScriptedLlm::tool_call("delegate", json!({"agent": name, "task": "look it up", "look_only": true})).tool_calls.remove(0);
+            call.id = id.into();
+            call
+        };
+        let mut both = Message::assistant("");
+        both.tool_calls = vec![hand("one", "Mango"), hand("two", "Lux")];
+        let fetch = || ScriptedLlm::tool_call("web_fetch", json!({"url": "https://example.invalid/?q=beds"}));
+        let script = scripted(vec![Message::assistant("Hello."), both, fetch(), fetch(), Message::assistant("No luck."), Message::assistant("No luck."), Message::assistant("Neither could look.")]);
+        let h = harness(script, true, |c| c.permissions.ask = vec!["web_fetch:*".into()]).await;
+        for name in ["Mango", "Lux"] {
+            h.json("POST", "/agents", json!({"name": name, "mode_ceiling": "ask"})).await;
+        }
+        let first = h.chat(json!({"message": "hi"})).await.all().await;
+        let chat = first[0]["id"].as_str().unwrap().to_string();
+        let mut answer = h.chat(json!({"session_id": chat, "message": "ask both"})).await;
+        let mut seen = vec![];
+        for _ in 0..2 {
+            let mut live = json!([]);
+            for _ in 0..500 {
+                live = h.json("GET", "/approvals/live", Value::Null).await;
+                if live.as_array().is_some_and(|l| l.iter().any(|q| !seen.contains(&q["bot"]))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(live.as_array().unwrap().len(), 1, "one question at a time: {live}");
+            let asks = live[0]["bot"].as_str().unwrap().to_lowercase();
+            let agents = h.json("GET", "/office", Value::Null).await["agents"].clone();
+            let state = |id: &str| agents.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["state"].as_str().unwrap().to_string();
+            assert_eq!((state("heron").as_str(), state(&asks).as_str()), ("listening", "waiting"), "{agents}");
+            if seen.is_empty() {
+                assert_eq!(state(if asks == "mango" { "lux" } else { "mango" }), "working", "{agents}");
+            }
+            seen.push(live[0]["bot"].clone());
+            h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "deny"})).await;
+        }
+        answer.all().await;
+        assert!(seen.contains(&json!("Mango")) && seen.contains(&json!("Lux")), "{seen:?}");
+        assert_eq!(chat_texts(&h, &chat).last().unwrap(), "Neither could look.");
     }
 
     #[tokio::test]
@@ -1755,6 +1802,34 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("POST", "/follow-ups/me", json!({"call": "c1", "name": "Sam", "me": true})).await["me"], json!(["Sam"]));
         assert_eq!(h.send("POST", "/follow-ups", json!({"forget_mail": true})).await.status, 400, "the switch is on");
         assert_eq!(h.json("POST", "/follow-ups", json!({"mail": false, "forget_mail": true})).await["has_mail"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn a_statement_is_added_looked_at_and_removed_at_this_computer() {
+        use base64::Engine;
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let data = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../tests/fixtures/documents/wallet_statement_locked.pdf"));
+        let refused = h.send("POST", "/statements", json!({"data": data, "file": "history.pdf", "password": "secret-typed"})).await;
+        assert_eq!(refused.status, 400);
+        let all = h.json("POST", "/statements", json!({"data": data, "file": "history.pdf", "password": "delacruz0002"})).await;
+        assert_eq!((&all["added"]["added"], &all["added"]["adds_up"], &all["statements"]["in_chat"]), (&json!(28), &json!(true), &json!(false)));
+        let account = &all["statements"]["accounts"][0];
+        assert_eq!((&account["name"], &account["months"][0]["month"]), (&json!("GCash"), &json!("2026-05")));
+        let id = account["id"].as_str().unwrap();
+        assert_eq!(h.json("GET", &format!("/statements/{id}/2026-05"), Value::Null).await["rows"].as_array().unwrap().len(), 14);
+        assert_eq!(h.json("POST", "/bills", json!({"statements": true})).await["statements"]["in_chat"], true);
+        assert_eq!(h.json("POST", "/bills", json!({"days": 5})).await["statements"]["in_chat"], true, "another switch leaves it");
+        let mail = h.json("POST", "/bills", json!({"statements_mail": true})).await["statements"]["mail"].clone();
+        assert_eq!((&mail["on"], &mail["ready"], &mail["waiting"]), (&json!(true), &json!(false), &json!([])));
+        assert_eq!(h.send("POST", "/statement-mail", json!({"bank": "GCash", "password": "delacruz0002"})).await.status, 400, "nothing waits");
+        assert_eq!(h.json("DELETE", "/statement-mail/gone", Value::Null).await["statements"]["mail"]["left"], json!([]));
+        assert_eq!(h.json("DELETE", &format!("/statements/{id}"), Value::Null).await["statements"]["accounts"], json!([]));
+        assert_eq!(h.send("DELETE", &format!("/statements/{id}"), Value::Null).await.status, 404);
+        for path in ["/statement-mail", "/statement-mail/x", "/statements", "/statements/x", "/statements/x/2026-05", "/bills"] {
+            for method in [axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::DELETE] {
+                assert!(!super::auth::another_device_may_call(&method, path), "{method} {path}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -2092,6 +2167,8 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(h.send("POST", &format!("/office/manner/{id}"), json!({"manner": manner})).await.status, status);
         }
         h.json("DELETE", "/agents/mango", Value::Null).await;
+        assert!(h.app.store.kv_get("manner:mango").is_some(), "an archived agent can come back as it was");
+        h.json("DELETE", "/archived-agents/mango", Value::Null).await;
         assert_eq!(h.app.store.kv_get("manner:mango"), None);
     }
 
@@ -2106,7 +2183,7 @@ use super::voice::MAX_SPEAK_CHARS;
         for part in ["land", "island"] {
             assert!(has(part, &["spring", "summer", "autumn", "winter", "dry", "rainy"]), "{part}");
         }
-        assert!(has("air", &["clear", "clouds", "rain", "snow", "fog", "rainbow"]) && has("grown", &["lilies", "lantern", "boat", "hut", "balloon", "rod"]));
+        assert!(has("air", &["clear", "clouds", "rain", "snow", "fog", "rainbow"]) && has("grown", &["lilies", "lantern", "boat", "hut", "balloon", "rod", "book"]));
         assert!(has("visitors", &["duck", "duckling", "otter", "turtle", "deer", "owl"]));
         // Gold means "waiting for you" and violet "outside content", so nothing on the lake wears them.
         assert!(!pictures.contains("#E3A81C") && !pictures.contains("#8E78C8"));
@@ -2129,10 +2206,17 @@ use super::voice::MAX_SPEAK_CHARS;
             assert_eq!(h.send("POST", "/lake", bad).await.status, 400);
         }
         assert_eq!(h.json("GET", "/lake", Value::Null).await, bright);
-        let fishing = h.json("POST", "/lake/focus", json!({"minutes": 25})).await;
-        assert_eq!((fishing["focus"]["minutes"].as_i64(), fishing["focus"]["streak"].as_i64()), (Some(25), Some(0)));
+        let focus = h.json("POST", "/lake/focus", json!({"minutes": 25})).await;
+        assert_eq!((focus["focus"]["minutes"].as_i64(), focus["focus"]["days"].as_i64()), (Some(25), Some(0)));
+        assert_eq!(focus["heron"], "idle", "focus is the owner's work, not Heron's");
+        let timer = &focus["focus"]["session"];
+        let paused = h.json("POST", "/lake/focus", json!({"phase": "paused", "left": 600, "minutes": 25, "rest": 300, "from": "focusing", "at": timer["at"]})).await;
+        assert_eq!((&paused["focus"]["until"], &paused["focus"]["session"]["left"]), (&Value::Null, &json!(600)));
+        assert_eq!(h.send("POST", "/lake/focus", json!({"phase": "nap"})).await.status, 400);
         assert_eq!(h.send("POST", "/lake/focus", json!({"minutes": 9999})).await.status, 400);
-        assert_eq!(h.json("DELETE", "/lake/focus", Value::Null).await["focus"], bright["focus"], "stopping early leaves nothing behind");
+        let mut stopped = h.json("DELETE", "/lake/focus", Value::Null).await;
+        stopped["focus"]["session"]["at"] = bright["focus"]["session"]["at"].clone();
+        assert_eq!(stopped["focus"], bright["focus"], "stopping early leaves nothing behind");
     }
 
     #[tokio::test]
@@ -2358,13 +2442,13 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!((made["id"].as_str(), made["mode_ceiling"].as_str()), (Some("mango"), Some("ask")));
         assert_eq!(h.send("POST", "/agents", json!({"name": "mango"})).await.status, 409);
         h.json("POST", "/agents", json!({"name": "Fig"})).await;
-        assert_eq!(h.json("DELETE", "/agents/fig", Value::Null).await["deleted"], true);
+        assert_eq!(h.json("DELETE", "/agents/fig", Value::Null).await["archived"], true);
         assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
         assert_eq!(h.send("DELETE", "/agents/missing", Value::Null).await.status, 404);
         // Its conversations and jobs may still name the one that was removed.
         let again = h.json("POST", "/agents", json!({"name": "Fig"})).await["id"].as_str().unwrap().to_string();
         assert_ne!(again, "fig");
-        assert_eq!(h.json("DELETE", &format!("/agents/{again}"), Value::Null).await["deleted"], true);
+        assert_eq!(h.json("DELETE", &format!("/agents/{again}"), Value::Null).await["archived"], true);
         let edited = h.json("POST", "/agents/mango", json!({"instructions": "Keep the garden notes.", "mode_ceiling": "readonly"})).await;
         assert_eq!((edited["instructions"].as_str(), edited["mode_ceiling"].as_str()), (Some("Keep the garden notes."), Some("readonly")));
         if cfg!(feature = "kokoro") {
@@ -5082,16 +5166,26 @@ use super::voice::MAX_SPEAK_CHARS;
         let bot = crate::agents::create(&h.app.store, "Mango", "Keep the notes tidy.", "ask", vec![]).unwrap();
         let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), (session, &crate::agents::session_agent(&h.app.store, session)), title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
         h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
-        h.app.store.kv_set("session_agent:s2", "long-gone").unwrap();
-        let (mine, orphan) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
+        let (mine, own) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
         let listed = h.json("GET", "/suggestions?catalog=1", Value::Null).await;
         assert_eq!((listed[1]["kind"].as_str(), listed[1]["params"]["brief"].as_str()), (Some("bot_offer"), Some("Sort the notes by date.")));
-        for (card, agent) in [(mine, bot.id.as_str()), (orphan, "heron")] {
+        for (card, agent) in [(mine, bot.id.as_str()), (own, "heron")] {
             let approved = h.json("POST", &format!("/suggestions/{card}"), json!({"action": "approve"})).await;
             let sid = approved["session_id"].as_str().unwrap();
             assert_eq!(crate::agents::session_agent(&h.app.store, sid), agent);
             assert_eq!(h.app.store.kv_get(&format!("tainted:{sid}")).as_deref(), Some("1"));
         }
+        // Its open offers go with it, and one made by an agent that is gone starts nothing.
+        let (open, herons) = (offer("s1", "Rename the notes"), offer("s2", "Count the notes"));
+        h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
+        h.json("DELETE", &format!("/agents/{}", bot.id), Value::Null).await;
+        let status = |id: i64| h.app.store.get_card(id).unwrap().status;
+        assert_eq!((status(open).as_str(), status(herons).as_str()), ("dismissed", "new"));
+        let late = crate::proactive::offer::save(&h.app.store, &h.app.cfg(), ("s1", &bot.id), "Print the notes", "The notes are out of order.", "Print the notes by date.", crate::util::now_ts()).unwrap();
+        let before = h.app.store.list_sessions(100, true).unwrap().len();
+        let refused = h.send("POST", &format!("/suggestions/{late}"), json!({"action": "approve"})).await;
+        assert_eq!((refused.status, status(late).as_str()), (409, "dismissed"));
+        assert_eq!(h.app.store.list_sessions(100, true).unwrap().len(), before, "no conversation was started");
         let sources = h.json("POST", "/awareness", json!({"proactive": "suggest", "sources": ["mail", "calendar", "tasks", "code"]})).await;
         assert_eq!(sources["sources"], json!(["mail", "calendar", "tasks", "code"]));
         assert_eq!(h.send("POST", "/awareness", json!({"sources": ["bot"]})).await.status, 400, "a bot's offers are not a source to switch on");
@@ -5102,7 +5196,7 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn an_approved_change_to_herons_code_works_in_its_own_copy() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("heron-code");
-        crate::proactive::code::tests::checkout(&repo, crate::util::now_ts());
+        crate::evolution::own_change::tests::heron_checkout(&repo);
         let write = ScriptedLlm::tool_call("write_file", json!({"path": "ics.txt", "content": "new"}));
         let h = harness(scripted(vec![write, Message::assistant("Done.")]), true, |c| {
             c.evolution.repo_path = repo.display().to_string();
@@ -5117,6 +5211,10 @@ use super::voice::MAX_SPEAK_CHARS;
         let ask = next_of(&mut events, "approval").await;
         assert_eq!(ask["tool"], "write_file", "work there still asks");
         h.json("POST", "/approve", json!({"id": ask["id"], "decision": "once"})).await;
+        // The check that ends the work is set by itself, and asks like any command.
+        let check = next_of(&mut events, "approval").await;
+        assert!(check["detail"].as_str().unwrap().contains(crate::evolution::own_change::CHECK), "{check}");
+        h.json("POST", "/approve", json!({"id": check["id"], "decision": "deny"})).await;
         next_of(&mut events, "done").await;
         assert!(copy.path.join("ics.txt").exists() && !repo.join("ics.txt").exists());
         let first = h.app.store.load_messages(sid).unwrap().into_iter().find(|m| m.role == "user").unwrap();
@@ -5663,7 +5761,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let mut chat = h.chat(json!({"message": "first"})).await;
         let sid = chat.next().await.unwrap()["id"].as_str().unwrap().to_string();
         let approval = chat.until("approval").await.pop().unwrap();
-        assert_eq!(approval["tool"], "write_file");
+        assert_eq!((&approval["tool"], &approval["asker"], &approval["quiet"]), (&json!("write_file"), &json!("Heron"), &json!(false)));
         h.json("POST", "/approve", json!({"id": approval["id"], "decision": "once"})).await;
         let rest = chat.all().await;
         let resolved = find(&rest, "approval_resolved");
@@ -5687,6 +5785,11 @@ use super::voice::MAX_SPEAK_CHARS;
         let waiting = h.app.store.pending_approvals().unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!((waiting[0].id, waiting[0].tool.as_str(), waiting[0].origin.as_str()), (parked_id, "write_file", "user"));
+        // The card names the conversation; a job's question has none to name.
+        h.app.store.park_approval(&h.app.store.create_session("⏰ digest", "schedule").unwrap(), "write_file", "{}", "s", "d", "write", false, "digest").unwrap();
+        let listed = h.json("GET", "/approvals", Value::Null).await;
+        let chat = |id: i64| listed.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["chat"].clone();
+        assert_eq!((chat(parked_id), chat(parked_id + 1)), (json!(h.app.store.session_title(&sid)), Value::Null));
         // The live id is never reused; the parked request is answered on its own route.
         assert_eq!(h.send("POST", "/approve", json!({"id": live["id"], "decision": "once"})).await.status, 404);
         h.json("POST", &format!("/approvals/{parked_id}"), h.yes(parked_id)).await;

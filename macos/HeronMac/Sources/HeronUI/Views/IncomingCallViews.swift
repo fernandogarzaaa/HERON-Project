@@ -60,7 +60,7 @@ public struct IncomingCallView: View {
                 // Drawn away from the card, which has to be there at once.
                 AvatarStill(look: look, pixels: 192)
             } else {
-                Image(systemName: "phone.fill").font(.title).foregroundStyle(theme.accent)
+                Image(systemName: "phone.fill").font(HeronFont.plain(.title)).foregroundStyle(theme.accent)
             }
         }
     }
@@ -86,6 +86,7 @@ struct IncomingCallSettings: View {
                             .accessibilityLabel("Time of the morning call")
                     }
                 }
+                if choices.morning, let why = choices.morningNote { note(why).padding(.leading, Spacing.s5) }
                 if choices.morning { Toggle("On weekends too", isOn: on(choices.weekends) { .weekends($0) }).padding(.leading, Spacing.s5) }
                 Toggle("Call me when something has waited 10 minutes for my answer", isOn: on(choices.waiting) { .waiting($0) })
                 Toggle("Call me about urgent email from people I know", isOn: on(choices.mail) { .mail($0) })

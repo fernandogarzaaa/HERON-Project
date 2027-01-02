@@ -1,5 +1,6 @@
 #if os(iOS) || os(macOS)
 import HeronAvatar
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -54,7 +55,7 @@ struct CastGallery: View {
                             .id(selected)
                     }
                     Text("This silent preview won’t change your partner or use your microphone. Any active call continues.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(HeronText.footnote).foregroundStyle(.secondary)
                 }
                 .padding().frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
@@ -80,7 +81,7 @@ struct CastGallery: View {
                             .frame(width: 55, height: 55).clipShape(Circle())
                             .overlay { Circle().strokeBorder(selected == member.id ? Color.accentColor : .clear, lineWidth: 3) }
                     }
-                    Text(member.id.rawValue).font(.subheadline)
+                    Text(member.id.rawValue).font(HeronText.subheadline)
                         .fontWeight(selected == member.id ? .bold : .regular)
                 }
                 .frame(minWidth: 62, minHeight: 44)
@@ -165,9 +166,9 @@ private struct CastScreen: View {
                 return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
             } action: { visible = $0 }
             HStack {
-                Text(member.id.rawValue).font(.headline)
+                Text(member.id.rawValue).font(HeronText.headline)
                 Spacer()
-                Text(previewStatus).font(.caption).foregroundStyle(.secondary)
+                Text(previewStatus).font(HeronText.caption).foregroundStyle(.secondary)
             }
             .accessibilityHidden(true)
             if case .ready = cast.presentation {
@@ -187,7 +188,7 @@ private struct CastScreen: View {
                 }
             } else if case .fallback = cast.presentation {
                 Text("The animated preview couldn’t load. You can still view this partner.")
-                    .font(.footnote)
+                    .font(HeronText.footnote)
             }
         }
         .onChange(of: reduceMotion) { previewMotion = false }

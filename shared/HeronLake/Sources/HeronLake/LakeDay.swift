@@ -32,7 +32,7 @@ public struct LakeDay: Sendable, Equatable, Decodable {
         }
     }
 
-    /// Focus together: Heron fishes while the owner works, and days in a row make the lake grow.
+    /// Focus together: Heron reads while the owner works, and every day with a focus makes the lake grow.
     public struct Focus: Sendable, Equatable, Decodable {
         public struct Grown: Sendable, Equatable, Identifiable, Decodable {
             /// `lilies`, `lantern`, `boat`, `hut` or `balloon`.
@@ -50,17 +50,34 @@ public struct LakeDay: Sendable, Equatable, Decodable {
             public init(name: String, days: Int) { (self.name, self.days) = (name, days) }
         }
 
+        /// The one timer, as the apps share it. HeronPlaces says what its words mean (`SharedFocus`).
+        public struct Session: Sendable, Equatable, Codable {
+            public var phase: String
+            public var until: Int?
+            public var left: Int
+            public var minutes: Int
+            public var rest: Int
+            public var from: String?
+            public var at: Double
+
+            public init(phase: String, until: Int? = nil, left: Int = 0, minutes: Int = 0, rest: Int = 0, from: String? = nil, at: Double = 0) {
+                (self.phase, self.until, self.left, self.minutes, self.rest, self.from, self.at) = (phase, until, left, minutes, rest, from, at)
+            }
+        }
+
         /// When the one going on is over, in seconds since 1970. nil while there is none.
         public var until: Double?
         /// How many were finished today.
         public var today: Int
-        /// Days in a row. A weekend off does not end it.
-        public var streak: Int
+        /// Days with a focus, all together. A day off takes nothing away.
+        public var days: Int
         public var grown: [Grown]
         public var next: Next?
+        /// nil from an older core.
+        public var session: Session?
 
-        public init(until: Double? = nil, today: Int = 0, streak: Int = 0, grown: [Grown] = [], next: Next? = nil) {
-            (self.until, self.today, self.streak, self.grown, self.next) = (until, today, streak, grown, next)
+        public init(until: Double? = nil, today: Int = 0, days: Int = 0, grown: [Grown] = [], next: Next? = nil, session: Session? = nil) {
+            (self.until, self.today, self.days, self.grown, self.next, self.session) = (until, today, days, grown, next, session)
         }
     }
 
@@ -79,13 +96,15 @@ public struct LakeDay: Sendable, Equatable, Decodable {
     public var place: String
     public var choices: Choices
     public var focus: Focus
+    /// What Heron is doing, in the office's words: `idle`, `working`, `thinking` and so on. nil from an older core.
+    public var heron: String?
 
     private enum CodingKeys: String, CodingKey {
-        case season, seasonName = "season_name", weather, weatherName = "weather_name", why, visitors, wind, place, choices, focus
+        case season, seasonName = "season_name", weather, weatherName = "weather_name", why, visitors, wind, place, choices, focus, heron
     }
 
     public init(season: String, weather: String, seasonName: String = "", weatherName: String = "", why: String = "", visitors: [Visitor] = [],
-                wind: Double = 0, place: String = "north", choices: Choices = Choices(), focus: Focus = Focus()) {
+                wind: Double = 0, place: String = "north", choices: Choices = Choices(), focus: Focus = Focus(), heron: String? = nil) {
         self.season = season
         self.seasonName = seasonName
         self.weather = weather
@@ -96,5 +115,6 @@ public struct LakeDay: Sendable, Equatable, Decodable {
         self.place = place
         self.choices = choices
         self.focus = focus
+        self.heron = heron
     }
 }

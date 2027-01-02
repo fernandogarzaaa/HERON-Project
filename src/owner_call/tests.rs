@@ -112,6 +112,29 @@ async fn quiet_hours_a_meeting_not_now_pause_and_a_busy_mac_hold_it_back() {
 }
 
 #[tokio::test]
+async fn a_morning_call_inside_long_quiet_hours_comes_when_they_end() {
+    let (_dir, app) = heron(vec![], |a| {
+        a.call_morning = true;
+        a.quiet_hours = "22:00-10:00".into();
+    })
+    .await;
+    assert_eq!(look(&app, &clock(599)).await, None);
+    assert!(look(&app, &clock(600)).await.is_some(), "two hours after 08:00");
+
+    let set = |at: &str, quiet: &str| AgentConfig { call_morning: true, call_morning_at: at.into(), quiet_hours: quiet.into(), ..Default::default() };
+    assert!(morning_note(&set("08:00", "22:00-10:00")).unwrap().contains("until 10:00. The call comes when they end"));
+    assert!(morning_note(&set("23:00", "22:00-07:00")).unwrap().contains("never comes"));
+    assert!(!morning_due(&Log::default(), &set("23:00", "22:00-07:00"), &clock(430)));
+    for agent in [set("08:00", ""), set("10:00", "22:00-10:00"), AgentConfig { call_morning: false, ..set("08:00", "22:00-10:00") }] {
+        assert_eq!(morning_note(&agent), None);
+    }
+    // Turned on at 09:00, it still comes today at 10:00.
+    let store = Store::in_memory().unwrap();
+    settings_changed(&store, &AgentConfig::default(), &set("08:00", "22:00-10:00"), &clock(540)).unwrap();
+    assert!(morning_due(&Log::read(&store), &set("08:00", "22:00-10:00"), &clock(600)));
+}
+
+#[tokio::test]
 async fn what_changes_while_the_mac_app_is_asked_still_holds_the_call_back() {
     let now = clock(480);
     let edit = |app: &App, change: fn(&mut AgentConfig)| app.update_config(crate::app::ConfigChange::edit(move |c| change(&mut c.agent))).unwrap();

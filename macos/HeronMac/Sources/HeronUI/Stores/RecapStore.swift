@@ -152,7 +152,7 @@ public final class RecapStore {
             year = try JSONDecoder().decode(RecapYear.self, from: try await client.recap(.year(wanted)))
             yearState = .loaded
         } catch {
-            yearState = .failed(describe(error))
+            yearState = .after(error)
         }
     }
 
@@ -162,7 +162,7 @@ public final class RecapStore {
             estimateError = nil
             await loadYear()
         } catch {
-            estimateError = describe(error)
+            if !calledOff(error) { estimateError = describe(error) }
         }
     }
 }

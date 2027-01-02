@@ -1,5 +1,6 @@
 #if os(macOS) || os(iOS)
 import HeronAvatar
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -21,7 +22,7 @@ public struct PracticeRoomView<Stage: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if store.isTestingWords {
-                    Label("Checking your words", systemImage: "mic.fill").font(.headline)
+                    Label("Checking your words", systemImage: "mic.fill").font(HeronText.headline)
                     Text(store.hearing.isEmpty ? "Say a name or phrase." : store.hearing)
                         .privacySensitive()
                     Button("Stop listening") { store.finishCheck() }
@@ -56,7 +57,7 @@ public struct PracticeRoomView<Stage: View>: View {
 
     @ViewBuilder private var draftChooser: some View {
         Button { store.close() } label: { Label("All practices", systemImage: "chevron.left") }
-        Text("Open an unfinished practice").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        Text("Open an unfinished practice").font(HeronText.title2.bold()).accessibilityAddTraits(.isHeader)
         if store.isReadOnly {
             Text("The microphone stays off. You can read saved practices on this phone.").foregroundStyle(.secondary)
         } else {
@@ -111,14 +112,14 @@ private struct PracticeChoices<Stage: View>: View {
         if store.canPrepareMeeting { MeetingPrepButton(store: store) }
         if let kind = store.kind {
             VStack(alignment: .leading, spacing: 6) {
-                Text(kind.ask).font(.headline)
+                Text(kind.ask).font(HeronText.headline)
                 TextField("Describe the situation", text: $store.about, axis: .vertical)
                     .lineLimit(2...8).textFieldStyle(.roundedBorder)
                     .accessibilityLabel(kind.ask)
                 if store.about.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 4_000 {
                     Text("Keep the topic to 4,000 characters or fewer.").foregroundStyle(.red)
                 } else {
-                    Text(kind.example).font(.callout).foregroundStyle(.secondary)
+                    Text(kind.example).font(HeronText.callout).foregroundStyle(.secondary)
                 }
             }
         }
@@ -133,7 +134,7 @@ private struct PracticeChoices<Stage: View>: View {
         Stepper("\(store.minutes) minutes", value: $store.minutes, in: 3...30)
             .fixedSize(horizontal: false, vertical: true)
         Text("Your AI provider receives the topic and the words you practice. The last 100 conversations are saved on your Mac. Audio isn’t saved. The characters can’t use tools.")
-            .font(.callout).foregroundStyle(.secondary)
+            .font(HeronText.callout).foregroundStyle(.secondary)
         if store.acceptsVocabulary { VocabularyView(store: store) }
         PracticeModes(store: store, resuming: false) { mode in await store.start(mode) }
             .disabled(!store.canStart)
@@ -162,8 +163,8 @@ private struct PracticeChoices<Stage: View>: View {
                 .clipShape(Circle())
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(person.name).font(.headline)
-                    Text(person.manner).font(.callout).foregroundStyle(.secondary)
+                    Text(person.name).font(HeronText.headline)
+                    Text(person.manner).font(HeronText.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -201,16 +202,16 @@ struct PracticeModes: View {
         if store.acceptsVocabulary {
             Toggle("Measure my speaking pace", isOn: $store.reportPace)
             Text("Uses timing from on-device speech recognition. Only the latest rehearsal stays in memory. Turn this off to clear it.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(HeronText.footnote).foregroundStyle(.secondary)
             if store.reportPace {
                 Text("You can pause for up to six seconds between phrases. Tap to finish your answer sooner.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(HeronText.footnote).foregroundStyle(.secondary)
             }
         }
         Toggle("Review voice answers before sending", isOn: $store.reviewBeforeSending)
         if store.reviewBeforeSending {
             Text("After each answer, the microphone mutes. Edit the words, send or discard them, then unmute when you’re ready.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
         }
         ViewThatFits(in: .horizontal) {
             HStack { choices }.fixedSize()
@@ -240,7 +241,7 @@ private struct PracticeHistory: View {
 
     var body: some View {
         HStack {
-            Text(unfinishedOnly ? "Unfinished practices" : "Past practices").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(unfinishedOnly ? "Unfinished practices" : "Past practices").font(HeronText.headline).accessibilityAddTraits(.isHeader)
             Spacer()
             Button { Task { await store.load() } } label: {
                 Label("Refresh practices", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
@@ -261,10 +262,10 @@ private struct PracticeHistory: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(store.title(ofKind: item.kind)) with \(store.person(item.person)?.name ?? "a character")")
-                                .font(.headline)
+                                .font(HeronText.headline)
                             Text(item.headline ?? item.about).lineLimit(2)
                             Text("\(Date(timeIntervalSince1970: TimeInterval(item.startedAt)).formatted(date: .abbreviated, time: .shortened)) · \(status(item))")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(HeronText.footnote).foregroundStyle(.secondary)
                         }
                         .multilineTextAlignment(.leading)
                         Spacer()

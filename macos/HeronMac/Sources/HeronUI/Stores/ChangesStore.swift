@@ -63,7 +63,7 @@ public final class ChangesStore {
             loadState = .loaded
         } catch {
             guard mine == turn else { return }
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 
@@ -79,7 +79,7 @@ public final class ChangesStore {
             loadState = .loaded
         } catch {
             guard mine == turn else { return }
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 

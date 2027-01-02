@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 import HeronInspector
 
@@ -71,7 +72,7 @@ struct SpendingSection: View {
     }
 
     private func amount(_ prompt: String, text: Binding<String>) -> some View {
-        TextField(prompt, text: text).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 96)
+        TextField(prompt, text: text).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: HeronText.room(96))
     }
 
     private var prices: some View {

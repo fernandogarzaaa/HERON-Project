@@ -12,12 +12,16 @@ While it is on:
 - **Heron opens again after a restart**, once you sign in to the Mac.
 - **A bot team that a restart or sleep cut off goes on by itself.** After sleep it waits for the network first. The chat says so, and the bots check what is already
   done before they repeat a step. A team you stopped stays stopped.
+- **Research that Heron sent off in the background** starts again after a restart, and goes on when a
+  usage limit is over. See [Agents and teams](agent-teams.md#research-in-the-background).
 
 ## What it needs
 
 - Power, and an open lid on a MacBook. A closed MacBook sleeps, unless it is plugged in and uses an external
   display.
-- Heron open. Quitting it stops everything until you open it again.
+- Heron open. Quitting it stops agents and teams until you open it again. Schedules go on after you quit if
+  **Settings › General › Keep schedules running after I quit** is on: a small helper without a window runs them. It
+  can't show notifications or reach your iPhone, so look in the Inbox for what it did.
 - Someone signed in. After a restart, a Mac waits at the sign-in screen, and Heron cannot start before that.
 - For schedules, and for teams after a restart, on a Claude, ChatGPT or other subscription: "Let schedules use a
   subscription login" in Settings › Model. Without it they wait for you, and Heron notifies you the first time a

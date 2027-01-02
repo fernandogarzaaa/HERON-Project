@@ -11,11 +11,8 @@ final class NotificationTests: XCTestCase {
     private final class RecordingPoster: NotificationPosting {
         struct Post: Equatable { var title: String; var body: String; var identifier: String }
         var posts: [Post] = []
-        var suggestions: [Int?] = []
-        func post(title: String, body: String, identifier: String, suggestion: Int?) {
-            suggestions.append(suggestion)
-            posts.append(Post(title: title, body: body, identifier: identifier))
-        }
+        func post(_ note: OwnerNote) { posts.append(Post(title: note.title, body: note.body, identifier: note.identifier)) }
+        func withdraw(_ identifier: String) {}
     }
 
     private func makeModel(_ poster: RecordingPoster) -> AppModel {

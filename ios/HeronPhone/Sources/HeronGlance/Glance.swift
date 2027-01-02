@@ -31,9 +31,14 @@ public struct Glance: Codable, Equatable, Sendable {
     public struct Heron: Codable, Equatable, Sendable {
         public var waving: String
         public var fishing: String
+        /// While the computer can't be reached.
         public var sleeping: String
+        /// With nothing to do. nil in what an older app left.
+        public var resting: String?
 
-        public init(waving: String, fishing: String, sleeping: String) { (self.waving, self.fishing, self.sleeping) = (waving, fishing, sleeping) }
+        public init(waving: String, fishing: String, sleeping: String, resting: String? = nil) { (self.waving, self.fishing, self.sleeping, self.resting) = (waving, fishing, sleeping, resting) }
+
+        var all: [String] { [waving, fishing, sleeping, resting].compactMap { $0 } }
     }
 
     /// What there is to say at a moment.
@@ -89,19 +94,20 @@ public struct Glance: Codable, Equatable, Sendable {
         switch news(at: now) {
         case .needs: agents.first { $0.state == .waiting }?.figure ?? heron?.waving
         case .working: heron?.fishing
-        case .quiet, .old: heron?.sleeping
+        case .quiet: heron?.resting ?? heron?.sleeping
+        case .old: heron?.sleeping
         }
     }
 
     public var pictures: Set<String> {
-        var all = Set(agents.flatMap { [$0.face, $0.figure] }.compactMap { $0 } + (heron.map { [$0.waving, $0.fishing, $0.sleeping] } ?? []))
+        var all = Set(agents.flatMap { [$0.face, $0.figure] }.compactMap { $0 } + (heron?.all ?? []))
         for figure in scenicFigures { for sky in LakeSky.allCases { all.insert(Self.scenic(figure, sky)) } }
         return all
     }
 
     /// Who is also drawn standing by the lake: Heron, and whoever `figure(at:)` shows while someone waits.
     public var scenicFigures: [String] {
-        [agents.first { $0.state == .waiting }?.figure, heron?.waving, heron?.fishing, heron?.sleeping].compactMap { $0 }
+        [agents.first { $0.state == .waiting }?.figure].compactMap { $0 } + (heron?.all ?? [])
     }
 
     /// The name of that picture at one hour. It follows from the figure's own, so nothing more is written down or sent.

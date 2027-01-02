@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
+import HeronAvatar
 import HeronCore
+import HeronText
 
 /// The smallest sizes the app's windows allow: the `minWidth` and `minHeight` it sets. The overflow snapshots
 /// (heron-v1.md item 41b) render at these, so the layouts are checked where space is tightest.
@@ -98,7 +100,7 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: WindowMinimum.sidebarWidth, ideal: 240, max: 300)
+                .navigationSplitViewColumnWidth(min: WindowMinimum.sidebarWidth, ideal: HeronText.room(240), max: HeronText.room(300))
         } detail: {
             VStack(spacing: 0) {
                 if model.call.isOn && model.call.isMinimized { CallBar(model: model) }
@@ -116,6 +118,8 @@ struct MainView: View {
         .onDisappear { model.inherit.focusLibraryResult(nil) }
         .disabled(model.practice.isActive)
         .accessibilityHidden(model.practice.isActive)
+        // The page and the sidebar stay under what covers the window, but their scenes stop: one scene is drawn at a time.
+        .environment(\.scenesRest, isCovered)
         .overlay {
             if model.practice.isActive {
                 PracticeView(model: model)
@@ -157,6 +161,9 @@ struct MainView: View {
     }
 
     private var showsCall: Bool { model.call.isConnecting || (model.call.isOn && !model.call.isMinimized) }
+
+    /// A call, a rehearsal or the recap lies over the whole window.
+    private var isCovered: Bool { model.practice.isActive || showsCall || model.recap.isOpen }
 
     private var title: String {
         model.selection == .chat ? model.chat.title : model.selection.title
@@ -336,7 +343,7 @@ struct CoreStoppedCard: View {
             Text("It stopped again within a minute of restarting, so Heron isn't trying again on its own. Your conversations and settings are safe.")
                 .foregroundStyle(theme.ink)
             if let command = recovery?.restoreCommand {
-                Text(command).font(.system(.body, design: .monospaced)).foregroundStyle(theme.ink).textSelection(.enabled)
+                Text(command).font(HeronFont.body.monospaced()).foregroundStyle(theme.ink).textSelection(.enabled)
             } else if recovery != nil {
                 Text("Open the backups folder and restore a heron-before-upgrade copy with heron restore and that file's path.")
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
@@ -549,7 +556,7 @@ struct SidebarView: View {
         } label: {
             HStack(spacing: Spacing.s1) {
                 SectionLabel(title)
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(theme.ink3)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.ink3)
                     .rotationEffect(.degrees(isFolded ? 0 : 90)).accessibilityHidden(true)
                 Spacer()
                 if waiting > 0 { plain(waiting) }
@@ -576,8 +583,9 @@ struct SidebarView: View {
     /// One page: its icon, name and count.
     private func destinationRow(_ d: Destination) -> some View {
         HStack(spacing: Spacing.s2) {
-            Image(systemName: d.symbol).foregroundStyle(theme.accent).frame(width: 20)
-            Text(d.title).foregroundStyle(theme.ink)
+            // A sidebar's list sets a size on its rows, so the words themselves name theirs.
+            Image(systemName: d.symbol).font(HeronFont.body).foregroundStyle(theme.accent).frame(width: HeronText.room(20))
+            Text(d.title).font(HeronFont.body).foregroundStyle(theme.ink)
             Spacer()
             count(for: d)
         }
@@ -601,7 +609,7 @@ struct SidebarView: View {
                 }
                 if s.isScheduledRun { Image(systemName: "clock").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityLabel("Scheduled run") }
                 if s.pinned { Image(systemName: "pin.fill").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityLabel("Pinned") }
-                Text(Self.title(s)).lineLimit(1).foregroundStyle(s.archived ? theme.ink3 : theme.ink2)
+                Text(Self.title(s)).font(HeronFont.body).lineLimit(1).foregroundStyle(s.archived ? theme.ink3 : theme.ink2)
             }
         }
         .buttonStyle(.plain)

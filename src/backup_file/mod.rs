@@ -45,10 +45,10 @@ const FOLDERS: [&str; 2] = ["skills", "plugins"];
 const THIS_COMPUTER: &str = "k GLOB 'grants:*' OR k GLOB 'document_review:*' OR k GLOB 'opened_here:*' OR k GLOB 'mcp_pin:*' OR k GLOB 'mcp_off:*' OR k GLOB 'telegram_*' OR k GLOB 'channel_*' OR k GLOB 'bot:*' OR k GLOB 'sources_problem:*' \
      OR k GLOB 'hook:*' OR k GLOB 'computer:*' OR k GLOB 'link:*' OR k GLOB 'copy:*' OR k GLOB 'copy_of:*' OR k GLOB 'pull:*' OR k GLOB 'piece:*' OR k GLOB 'runfiles:*' \
      OR k GLOB 'toolchain:*' OR k GLOB 'cli_version_ok:*' OR k GLOB 'inherit:*' OR k GLOB 'backup:*' OR k GLOB 'phones:*' OR k GLOB 'phone-sent:*' OR k GLOB 'job_proc:*' OR k GLOB 'check:*' OR k GLOB 'check_agent:*' \
-     OR k GLOB 'answer_ticket:*' OR k GLOB 'trace:*' OR k GLOB 'traces:*' OR k GLOB 'evalrun:*' OR k GLOB 'evalruns:*' \
+     OR k GLOB 'stand_in:*' OR k GLOB 'answer_ticket:*' OR k GLOB 'trace:*' OR k GLOB 'traces:*' OR k GLOB 'evalrun:*' OR k GLOB 'evalruns:*' OR k GLOB 'local_window:*' \
      OR k IN ('phones', 'observe_settings', 'followups:settings', 'money:settings', 'allow_rules', 'allow_rules_since', 'calls:server', 'risk_notice_version', 'voice_owner_recorded', 'voice_clones', 'mail_local', 'calendar_local', 'wake_listening', 'browser_handoff_paused', 'ring:log', 'server_port')";
 /// Entries that go by a number only this database knows, so a restore keeps neither side's.
-const OF_ITS_OWN: &str = "k GLOB 'task-slack:*' OR k GLOB 'source-sync:*' OR k GLOB 'change:*' OR k GLOB 'phone_paused:*'";
+const OF_ITS_OWN: &str = "k GLOB 'task-slack:*' OR k GLOB 'source-sync:*' OR k GLOB 'change:*' OR k GLOB 'phone_paused:*' OR k GLOB 'job_failing:*'";
 const PENDING: &str = ".restore-pending";
 const WORK_PREFIX: &str = ".moving-";
 const REPORT: &str = "restore-report.json";
@@ -70,7 +70,7 @@ static ONE: Mutex<()> = Mutex::new(());
 pub const LEFT_OUT: [&str; 6] = [
     "Sign-ins, passwords and API keys that your computer keeps for Heron, and so the apps on the Plugins page and the logins on the Passwords page, and the keys of MCP servers. Sign in, connect, import and enter them again on the other computer.",
     "Your \"always allow\" answers, allowed folders and safety settings. Heron asks again there, and schedules and MCP servers wait until you turn them on.",
-    "Whether Heron may see your apps, screen and typing, or read the mail you sent and your bills. It is off there until you turn it on.",
+    "Whether Heron may see your apps, screen and typing, guess your answers, or read the mail you sent and your bills. It is off there until you turn it on.",
     "Your paired phone and chat apps, webhooks, the other computers you added, your face and voice, and voices copied from people.",
     "What Heron noticed on your screen, the full text of very long tool results, and downloaded voices, models and virtual machines.",
     "Your own files and project folders, and the undo history of files. Copy those yourself.",

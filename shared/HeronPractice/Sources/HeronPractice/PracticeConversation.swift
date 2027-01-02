@@ -1,4 +1,5 @@
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 @MainActor
@@ -16,9 +17,9 @@ struct PracticeConversation<Stage: View>: View {
         } else if let practice = store.practice {
             VStack(alignment: .leading, spacing: 8) {
                 Text("\(store.person?.name ?? "Character") · \(store.title(ofKind: practice.kind))")
-                    .font(.headline)
+                    .font(HeronText.headline)
                 if let last = practice.lines.last, !last.you {
-                    Text(last.text).font(.title3).textSelection(.enabled)
+                    Text(last.text).font(HeronText.title3).textSelection(.enabled)
                 }
                 if !store.pending.isEmpty {
                     Text(store.pending).textSelection(.enabled)
@@ -62,7 +63,7 @@ struct PracticeControls: View {
                 if !store.isVoice || store.isReviewingVoice, store.isOn, !store.isSending, store.pending.isEmpty {
                     if store.isReviewingVoice {
                         HStack {
-                            Label("Review before sending", systemImage: "mic.slash").font(.callout.bold())
+                            Label("Review before sending", systemImage: "mic.slash").font(HeronText.callout.bold())
                             Spacer()
                             Button("Discard", role: .destructive) {
                                 typing = false
@@ -92,7 +93,7 @@ struct PracticeControls: View {
                             }
                             .buttonStyle(.bordered)
                             .disabled(store.isMuted && !store.canUnmute)
-                            Text(voiceState).font(.callout).foregroundStyle(.secondary)
+                            Text(voiceState).font(HeronText.callout).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 6)
                         Text(timerInterval: Date(timeIntervalSince1970: TimeInterval(practice.startedAt))...practice.timeIsUpAt)

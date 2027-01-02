@@ -38,7 +38,8 @@ See [Living 3D world](living-world.md).
 - **Catches.** When a job finishes, the one who did it brings it out of the water and it goes into the catch book.
   Only jobs that ran to their end count, and jobs from before are in the book without a show.
 - **Looks.** Open anyone and choose Change look: pick a body, colours, clothes and glasses, roll the dice, or
-  describe a look in your own words. You see it before you keep it. Hats are earned at counts of finished jobs.
+  describe a look in your own words. You see it before you keep it. Every hat is free to wear. After 5, 10,
+  25 and 50 finished jobs an agent brings one it would like.
   A look is the same at the Mac.
 - Allowing or refusing something earns nothing, and a day without jobs loses nothing.
 - Vibration can be switched off in Settings, and with Reduce Motion the lake is calm.
@@ -88,6 +89,9 @@ characters are lit by the place they stand in, so their edges take its sky and g
 there are built as real things: planks lashed over logs, canvas tents, crates, woven rugs, lily pads and paper
 boats of folded paper.
 
+A 3D place takes a moment to build. The last one stays until it is there, and everything keeps moving and answers to
+taps meanwhile.
+
 A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
 
 ## Take it somewhere
@@ -95,14 +99,26 @@ A place whose floor is not water stands on a dry floor. Heron is no longer kept 
 The airplane button takes Heron to one of seven Mobile Office rooms, the same styles as the Mac office
 (Lakeside, Cabin, City loft, Garden room, Beach house, Space station, Snow day), or to a dry outdoor floor:
 stone terrace, oak deck, ceramic plaza, lawn, sand court or snow field. The lake stays one choice away.
-The room is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI and one warm key / cool fill / golden rim rig, with warm bloom and ACES tone mapping. The HDRI lights the materials; the backdrop stays the hour's sky. The window looks out on one of the 3D places, sunlight lies on the floor below it by day, and the room's feature piece is the same model as in the Mac office. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
+A Mobile Office room is your team's own office in that style, the same one as on the Mac, with the furniture you
+arranged there. Every agent has a desk of its own and keeps it. It types there when it works, comes to the gold mat when it waits for
+you, walks to the lounge, the pond or the coffee when it is free, and slumps at the desk when its job failed. When the computer can't be
+reached, everyone is at their desk and Heron naps, because nobody knows what they do. Move the room with one finger, pinch to come closer
+and turn it with two. An agent out of sight has its name and an arrow at the edge: tap it, and the camera goes there. The office holds
+twelve, whoever waits or works first. With more, **Everyone** at the end of the row of cards lists them all. Furniture that does something
+on the Mac does it here too. The room is arranged on the Mac; the phone only reads it (`GET /office/room`).
+
+In a call with Heron, in **Dress-Up** and while it eats, the camera is close to Heron alone. That view is drawn with RealityKit from bundled sculpted USDZ models and PBR maps, lit by a sunlit daylight HDRI and one warm key / cool fill / golden rim rig, with warm bloom and ACES tone mapping. The HDRI lights the materials; the backdrop stays the hour's sky. The window looks out on one of the 3D places, sunlight lies on the floor below it by day, and the room's feature piece is the same model as in the Mac office. The USDZ files are meter-scaled and 64-byte aligned so RealityKit can draw them, and a native heron stands in if a file cannot load. Heron keeps separate cream, slate, teal, and gold materials, and the camera pulls back so the desk, mug, and paper airplane stay in frame. Heron breathes, blinks, and looks toward taps.
 Stay here keeps the room or floor and closes the panel. Closing Travel keeps the place that was showing.
+On an outdoor floor, up to four of your other agents come along and stand around your main one: those who work or wait first, otherwise the ones who were on the lake. Tap one, or its name, for what you can do with it. With more agents, **Everyone** lists them all. On a call only the one you talk to is there.
+
 When the phone is paired, Travel, the Dress-Up finish, and feeding are kept at the computer as well as on the phone. The Mac office shows the same companion, and a change on either app appears on the other. Offline, in the demo, or with an older computer, the phone keeps its own copy.
 
 ## Feed treat
 
 The fork button opens a compact treat picker: Golden Fish, Espresso Bean, Berry Tart, or Warm Croissant.
-A treat appears in front of Heron. Heron pecks, hops, and sparkles, unless Reduce Motion is on. The phone keeps when Heron was last fed, the favourite treat, and how many treats.
+The treat comes to Heron's mouth, on the lake as well as in the rooms and outdoors. Heron looks at it, leans in and eats it in three bites:
+each bite leaves a mark and a few crumbs, Heron chews, and after the last one it hops. Then it goes on with what it was doing. All eleven characters eat this way.
+With Reduce Motion, Heron stays still and the treat beside its mouth gets smaller with each bite. The phone keeps when Heron was last fed, the last treat, and how many treats.
 
 ## Dress it up
 
@@ -160,7 +176,7 @@ The list doesn't have a job's instructions or permissions. Only the card you sig
 
 Settings, then Quiet hours, shows your day as a bar with the night at both ends. Drag an end to change when it
 begins. It is the same setting as `quiet_hours` under `[agent]`, in the computer's time. In quiet hours news arrives
-without a sound and nobody calls you. Questions that wait for you and urgent news still make a sound.
+without a sound and nobody calls you. A question that stops a reply and urgent news still make a sound. A step that was put aside for you does not.
 
 ## Ask me first
 
@@ -244,7 +260,8 @@ be allowed from a card; tapping one that needs you opens the question.
 
 ## Widgets and Apple Watch
 
-- **The lake** (small): who needs you, how many work, or Heron asleep when all is quiet.
+- **The lake** (small): who needs you, how many work, Heron at rest when all is quiet, or asleep when
+  your computer can't be reached.
 - **Your team** (medium): up to three agents, and whether each needs you, works or rests.
 - **What needs you**: numbers only, for the Lock Screen and the watch face.
 - **The Watch app**: the lake, your team, what kind of question waits, and a talk with any agent.
@@ -386,7 +403,9 @@ be awake with Heron open for both:
 If Apple changes the phone’s notification token, Heron registers the new one for
 the connected computer. If the connection drops, the app can retry when it returns.
 
-Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound; questions and urgent news still sound.
+Each notification also carries how many agents work and how many questions wait, sealed with the rest, for the widgets. The phone is told when Heron waits for your answer, when a job you gave from the phone is done, and what Heron would also notify you about at the Mac. A question answered at the Mac within 15 seconds is not sent. During quiet hours (`quiet_hours`) ordinary news arrives without a sound, and so does a step that was put aside for you. A question that stops a reply, and urgent news, still sound. Tap a question to open it. See [When Heron needs you](needs-you.md).
+
+Settings on the phone has a Notifications row. It says when iOS doesn't allow them, with a button to change that, or when they could not be set up. Settings › Phone on the Mac names a phone that gets none.
 
 Apple takes notifications only from the holder of the app's push key, so they go through a relay. Heron seals each one with a key that only your phone has: the relay and Apple see that something was sent, when, and how long it was, and not what it says. Heron's own relay is `heron-relay.heronpro.workers.dev`. Name another with `push_relay` under `[server]`, or set it to `""` to send nothing. Nothing goes there until you allow notifications on a paired phone.
 

@@ -50,7 +50,7 @@ public final class CoreClient: CoreClientProtocol, Sendable {
     public func teams(_ request: TeamRequest) async throws -> Data {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
-        return try await send(wire.method, wire.path, body: body)
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
     /// The Keychain may ask the owner first, so an answer can take a while.
@@ -88,6 +88,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
         let wire = request.wire
         let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
         return try await send(wire.method, wire.path, query: wire.query, body: body, conflict: .artifactChanged)
+    }
+
+    public func standIn(_ request: StandInRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body, timeout: 180)
     }
 
     public func followUps(_ request: FollowUpRequest) async throws -> Data {
@@ -711,6 +717,12 @@ public final class CoreClient: CoreClientProtocol, Sendable {
 
     public func archiveAgent(id: String) async throws {
         try await send("DELETE", "/agents/\(segment(id))")
+    }
+
+    public func agentDesk(_ request: AgentDeskRequest) async throws -> Data {
+        let wire = request.wire
+        let body = try wire.body.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? nil
+        return try await send(wire.method, wire.path, body: body, timeout: request.timeout)
     }
 
     private func identifier(_ data: Data) throws -> Int {

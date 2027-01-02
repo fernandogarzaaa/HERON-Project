@@ -3,6 +3,10 @@
 //! starts them, and to `work_message` what sets one to work again, so nothing here can keep itself
 //! going. `server/pieces.rs` starts them and reports back. How it looks to the owner:
 //! docs/features/project-copies.md.
+//!
+//! A look-up ([`look_up`]) is a piece that only reads and researches: `delegate` sends it off so that the
+//! conversation stays free. It has no copy of a project and needs no yes, since it changes nothing. That
+//! also makes it safe to start over after a restart or a usage limit, when the owner has Heron keep working.
 
 use crate::egress::gate::share_secret_mark;
 use crate::permissions::Effect;
@@ -21,6 +25,10 @@ const MOST: usize = 6;
 pub(crate) const AT_ONCE: usize = 3;
 /// How often one piece may be set to work.
 const MOST_ROUNDS: u32 = 10;
+/// How often a look-up may be started, so that one that brings Heron down does not start for ever.
+const MOST_TRIES: u32 = 3;
+/// How many look-ups one model account works on at a time, so that the owner's own chats keep room on it.
+pub(crate) const LOOKS_ON_AN_ACCOUNT: usize = 2;
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_BRIEF_CHARS: usize = 8_000;
 /// The most of a piece's last answer that is reported.
@@ -61,12 +69,49 @@ pub struct Piece {
     /// The conversation that split the work was told how it ended.
     #[serde(default)]
     pub reported: bool,
+    /// It only looks things up, see [`look_up`].
+    #[serde(default)]
+    pub look: bool,
+    /// Which run of Heron works on it. Another one than this means that Heron was restarted.
+    #[serde(default)]
+    pub run_of: String,
+    /// It starts no sooner than this (unix seconds), because of a usage limit.
+    #[serde(default)]
+    pub not_before: i64,
+    /// Heron set it to work again by itself, and nobody asked for that just now.
+    #[serde(default)]
+    pub resumed: bool,
 }
 
 impl Piece {
     pub fn ended(&self) -> bool {
         matches!(self.stage, Stage::Done | Stage::Stopped)
     }
+
+    /// It waits for a usage limit to end, which can take hours. The others are reported without it.
+    pub(crate) fn put_off(&self) -> bool {
+        self.stage == Stage::Waiting && self.not_before > crate::util::now_ts()
+    }
+
+    /// Set a look-up to work again from `at`. False when it was already started too often.
+    pub(crate) fn again(&mut self, at: i64, note: &str) -> bool {
+        if !self.look || self.rounds >= MOST_TRIES {
+            return false;
+        }
+        (self.stage, self.not_before, self.resumed, self.note) = (Stage::Waiting, at, true, note.into());
+        true
+    }
+}
+
+/// This run of Heron.
+pub(crate) fn this_run() -> &'static str {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(crate::events::new_run_id)
+}
+
+/// The conversation whose limits hold for this one as well, when this is a look-up that it sent off.
+pub(crate) fn sent_by(store: &Store, session_id: &str) -> Result<Option<String>> {
+    Ok(of(store, session_id)?.filter(|p| p.look).map(|p| p.parent))
 }
 
 pub fn of(store: &Store, session_id: &str) -> Result<Option<Piece>> {
@@ -136,6 +181,7 @@ pub(crate) fn report(store: &Store, pieces: &[Piece]) -> Result<(String, bool)> 
         // What the piece itself wrote: the names of its files, and its answer.
         let mut its_own = vec![];
         match pc::of(store, &p.session_id)? {
+            _ if p.look => {}
             Some(c) if c.state == pc::State::Open => {
                 lines.push(format!("Branch: {}", c.branch));
                 if let Some(pull) = crate::pull_request::of(store, &p.session_id)? {
@@ -238,7 +284,7 @@ fn split(ctx: &ToolCtx, wanted: Vec<Asked>) -> Result<Vec<Piece>> {
                     let _ = store.bind_session_project(&id, Some(project));
                 }
                 let next = format!("{}\n\n[system notice] This is one piece of a larger job, split up by another conversation. Do only this piece. Your last message is what that conversation gets to read: say what you did, what you checked, and what is left.", a.brief);
-                Ok(Piece { session_id: id.clone(), parent: parent.into(), n, title: a.title.clone(), stage: Stage::Waiting, next, note: String::new(), rounds: 0, reported: false })
+                Ok(Piece { session_id: id.clone(), parent: parent.into(), n, title: a.title.clone(), stage: Stage::Waiting, next, note: String::new(), rounds: 0, reported: false, look: false, run_of: String::new(), not_before: 0, resumed: false })
             });
             if done.is_err() {
                 take_back(store, &id);
@@ -267,6 +313,53 @@ fn take_back(store: &Store, id: &str) {
         let _ = pc::discard(store, id, true);
     }
     let _ = store.delete_session(id);
+}
+
+/// Send off work that only looks something up, in a conversation of its own, with `who` or else as this
+/// conversation's own agent. It starts within seconds, and this conversation hears how it ended.
+/// The caller checked that the owner asked for it at this computer.
+pub(crate) fn look_up(ctx: &ToolCtx, task: &str, who: Option<&crate::agents::NamedAgent>) -> Result<Piece> {
+    let (store, parent) = (&ctx.store, ctx.session_id.as_str());
+    if task.chars().count() > MAX_BRIEF_CHARS {
+        bail!("the task must have at most {MAX_BRIEF_CHARS} characters");
+    }
+    let before = split_by(store, parent)?;
+    if before.iter().filter(|p| !p.ended()).count() >= MOST {
+        bail!("at most {MOST} pieces of work can be unfinished at once; wait for one to end");
+    }
+    let about = crate::util::preview(task, MAX_TITLE_CHARS - 24);
+    let title = who.map_or(about.clone(), |a| crate::util::preview(&format!("{}: {about}", a.name), MAX_TITLE_CHARS));
+    let id = store.create_session(&title, "proactive")?;
+    let made = (|| {
+        if ctx.tainted.load(Ordering::SeqCst) {
+            store.kv_set(&format!("tainted:{id}"), "1")?;
+        }
+        share_secret_mark(store, &[parent.to_string(), id.clone()])?;
+        crate::show::carry(store, parent, &id)?;
+        match who {
+            // A named agent works on its own account.
+            Some(agent) => store.kv_set(&format!("session_agent:{id}"), &agent.id)?,
+            None => {
+                for of_parent in ["session_agent", "session_account"] {
+                    if let Some(v) = store.kv_read(&format!("{of_parent}:{parent}"))? {
+                        store.kv_set(&format!("{of_parent}:{id}"), &v)?;
+                    }
+                }
+            }
+        }
+        if let Some(project) = store.session_project(parent)? {
+            let _ = store.bind_session_project(&id, Some(project));
+        }
+        let next = format!("{task}\n\n[system notice] Another conversation of the user's sent you to look this up. Your last message is what that conversation gets to read: say what you found, where, and what you could not find out.");
+        let n = before.iter().map(|p| p.n).max().unwrap_or(0) + 1;
+        let piece = Piece { session_id: id.clone(), parent: parent.into(), n, title, stage: Stage::Waiting, next, note: String::new(), rounds: 0, reported: false, look: true, run_of: String::new(), not_before: 0, resumed: false };
+        save(store, std::slice::from_ref(&piece))?;
+        Ok(piece)
+    })();
+    if made.is_err() {
+        take_back(store, &id);
+    }
+    made
 }
 
 async fn work_split(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -315,7 +408,9 @@ async fn work_message(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if piece.rounds >= MOST_ROUNDS {
         bail!("piece {} was already set to work {MOST_ROUNDS} times; tell the user where it stands", piece.n);
     }
-    pc::folder(&ctx.store, &piece.session_id)?.ok_or_else(|| anyhow!("piece {} has no copy of the project any more", piece.n))?;
+    if !piece.look {
+        pc::folder(&ctx.store, &piece.session_id)?.ok_or_else(|| anyhow!("piece {} has no copy of the project any more", piece.n))?;
+    }
     if ctx.tainted.load(Ordering::SeqCst) {
         ctx.store.kv_set(&format!("tainted:{}", piece.session_id), "1")?;
     }
@@ -323,6 +418,7 @@ async fn work_message(args: &Value, ctx: &ToolCtx) -> Result<String> {
     crate::show::carry(&ctx.store, &ctx.session_id, &piece.session_id)?;
     change(&ctx.store, &piece.session_id, |p| {
         p.stage = Stage::Waiting;
+        (p.not_before, p.resumed) = (0, false);
         p.next = message.into();
         p.note.clear();
         p.reported = false;

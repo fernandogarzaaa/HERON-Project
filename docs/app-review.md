@@ -95,7 +95,7 @@ messages and mail from their own computer, and answers from the AI they chose.
 | Sexual content or nudity | Infrequent | The same |
 | Graphic sexual content, graphic violence, cartoon violence | None | Not offered |
 | Dating and relationships | No | The agents are for work, not a romantic companion |
-| Gambling, simulated gambling, loot boxes, contests | None | Hats are earned with finished jobs, and nothing is sold |
+| Gambling, simulated gambling, loot boxes, contests | None | Every hat is free, and nothing is sold |
 
 By Apple's table these answers give 13+. Set it to 16+ by hand: the owner chooses the AI, so its answers can't be
 filtered by the app. The privacy page says Heron is not for children under 13.

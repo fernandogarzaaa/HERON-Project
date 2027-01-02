@@ -585,7 +585,7 @@ pub async fn menu(cfg: &Config, ask: &Menu) -> Result<Vec<String>> {
 
 /// Without the models that make pictures, sound or numbers and can't answer in a chat. A provider's list has
 /// only names to go by, so when nothing would be left, all of it stays.
-fn for_chat(models: Vec<String>) -> Vec<String> {
+pub(crate) fn for_chat(models: Vec<String>) -> Vec<String> {
     const OTHER: &[&str] = &["embed", "embedding", "embeddings", "whisper", "tts", "dall", "moderation", "transcribe", "realtime", "sora", "image", "imagen", "veo", "audio", "rerank", "babbage", "davinci"];
     let chat: Vec<String> = models.iter().filter(|m| !m.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|part| OTHER.contains(&part))).cloned().collect();
     if chat.is_empty() { models } else { chat }
@@ -677,7 +677,7 @@ pub async fn connect(cfg: &Config, store: &Store, preset: &Preset, key: &str, mo
     Ok(Connected { account: Some(account), models })
 }
 
-async fn answers(cfg: &Config, store: &Store, account: &Account) -> Result<()> {
+pub(crate) async fn answers(cfg: &Config, store: &Store, account: &Account) -> Result<()> {
     let mut cfg = config_for(cfg, account, None);
     cfg.llm.max_retries = 0;
     let request = crate::llm::ChatRequest { messages: vec![crate::llm::Message::user("Reply with the word ready.")], ..Default::default() };

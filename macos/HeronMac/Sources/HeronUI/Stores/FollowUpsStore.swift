@@ -42,7 +42,7 @@ public final class FollowUpsStore {
             loadError = nil
         } catch {
             guard request == generation else { return false }
-            loadError = describe(error)
+            if !calledOff(error) { loadError = describe(error) }
         }
         hasLoaded = true
         return loadError == nil

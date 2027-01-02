@@ -85,7 +85,7 @@ public final class GlanceKeeper: NSObject, WCSessionDelegate {
         }
         let heron = model.look(of: "heron")
         glance.heron = .init(waving: name(Sketch(look: heron, mood: .waiting, framing: .full)), fishing: name(Sketch(look: heron, mood: .fishing, framing: .full)),
-                             sleeping: name(Sketch(look: heron, mood: .sleeping, framing: .full)))
+                             sleeping: name(Sketch(look: heron, mood: .sleeping, framing: .full)), resting: name(Sketch(look: heron, mood: .idle, framing: .full)))
         // Who the lake widget and the Watch show is also drawn standing by the water, once for each hour, because they
         // change their sky while the app sleeps.
         for figure in glance.scenicFigures {

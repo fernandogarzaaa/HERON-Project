@@ -32,7 +32,8 @@ It does not ring:
   so that a stranger can't keep Heron quiet by sending some. If a calendar doesn't say what you answered, it counts,
 - while another app on the Mac uses the microphone or the camera, or a call app is playing sound.
 
-What was held back rings afterwards, if it still matters. If the Mac is playing something, the call shows
+What was held back rings afterwards, if it still matters. A morning call set inside your quiet hours comes when
+they end. If the Mac is playing something, the call shows
 without a sound, and on a locked Mac only the iPhone rings. On a Mac that can't tell whether you are on a call, Heron
 doesn't call by itself, and Settings says so.
 

@@ -17,7 +17,7 @@ public final class VisitActing {
     private var build = SIMD3<Float>(repeating: 1)
     private var headY: Float = 0
     private var mouth: RealityBodies.PracticeMouth?
-    private var eat: Float = 0
+    private var meal: VisitMeal?
     private var curious: Float = 0
     private static let eyes = ["eyeL", "eyeR", "eyeWhiteL", "eyeWhiteR", "irisL", "irisR", "pupilL", "pupilR", "catchlightL", "catchlightR"]
     /// The shape of each part of the eyes when they are open.
@@ -46,6 +46,19 @@ public final class VisitActing {
         figure.position = visit.kind == .office ? SIMD3(0.02, OfficeInterior.rugTop, 1.28) : SIMD3(0, 0, 0.35)
         figure.orientation = simd_quatf(angle: visit.kind == .office ? 0.03 : -0.055, axis: SIMD3(0, 1, 0))
         bind(figure)
+    }
+
+    /// Loads the sculpture ahead, off the main thread where the system can, so that the next `makeFigure` only copies it.
+    public static func prepare(_ wardrobe: StageWardrobe) async {
+        await VisitCompanion.prepare(StageWardrobe.clean(wardrobe))
+    }
+
+    /// Stands another agent in its spot. `from` sets its breath and blinks apart from the others'.
+    public func place(_ figure: Entity, at spot: VisitCrowd.Spot, from start: Float) {
+        figure.position = spot.at
+        figure.orientation = simd_quatf(angle: spot.turn, axis: SIMD3(0, 1, 0))
+        bind(figure)
+        time = start
     }
 
     public func bind(_ figure: Entity) {
@@ -83,12 +96,26 @@ public final class VisitActing {
         hopVel = 1.8
     }
 
-    /// Joyful peck and hop after a treat. Reduce Motion leaves the figure still.
-    public func eatTreat() {
-        guard !still else { return }
-        eat = 1
-        hopVel = 2.1
-        curious = 0
+    /// Gives the figure a treat, which it eats in three bites. With Reduce Motion the figure stays as it is, and the treat
+    /// beside its mouth gets smaller.
+    public func eat(_ treat: VisitTreat, in root: Entity) {
+        meal = VisitMeal(treat, after: meal, in: root)
+        showMeal()
+    }
+
+    private func showMeal() {
+        guard let meal, let figure else { return }
+        let room = figure.parent
+        var mouth: simd_float4x4
+        if let companion, companion.root === figure {
+            mouth = companion.bite(relativeTo: room)
+        } else if let head = figure.findEntity(named: "head") {
+            // The classic figure has no measured lips: a little below the middle of its face, at the front.
+            let face = head.visualBounds(relativeTo: figure)
+            mouth = figure.transformMatrix(relativeTo: room)
+            mouth *= Transform(scale: SIMD3(repeating: 1.25), translation: [face.center.x, face.center.y - face.extents.y * 0.14, face.max.z]).matrix
+        } else { return }
+        meal.show(at: mouth, still: still)
     }
 
     public func lookCurious() {
@@ -143,7 +170,6 @@ public final class VisitActing {
         companion?.reset()
         hop = 0
         hopVel = 0
-        eat = 0
         curious = 0
         look = .zero
         shadow?.position.y = 0.004 / build.y
@@ -155,32 +181,47 @@ public final class VisitActing {
         look = SIMD2(min(1, max(-1, point.x)), min(1, max(-1, point.y)))
     }
 
-    public func tick(dt: Float, voice: Float? = nil) {
-        guard let figure, !still else { return }
+    /// True at the moment the last of a treat goes down.
+    @discardableResult
+    public func tick(dt: Float, voice: Float? = nil) -> Bool {
         let dt = min(max(dt, 0), 0.05)
+        var enjoyed = false
+        if let meal {
+            enjoyed = meal.step(dt) && !still
+            if !meal.isServed {
+                meal.clear()
+                self.meal = nil
+            }
+        }
+        if enjoyed { hopVel = 2.1 }
+        move(dt, voice: voice)
+        showMeal()
+        return enjoyed
+    }
+
+    private func move(_ dt: Float, voice: Float?) {
+        guard let figure, !still else { return }
         time += dt
-        eat = max(0, eat - dt * 0.85)
         curious = max(0, curious - dt * 0.35)
         blink = blink > 0 ? max(0, blink - dt * 8) : (sin(time * 0.7) > 0.985 ? 1 : 0)
         hopVel += (-hop * 28 - hopVel * 8) * dt
         hop += hopVel * dt
-        let bounce: Float = eat > 0 ? sin((1 - eat) * 18) * 0.04 * eat : 0
-        let breath: Float = 1 + sin(time * 2.1) * 0.018 + bounce
+        let breath: Float = 1 + sin(time * 2.1) * 0.018
         figure.scale = build * SIMD3(1 / breath, breath, 1 / breath)
-        figure.position.y = standY + max(0, hop) * 0.12 + max(0, bounce) * 0.4
+        figure.position.y = standY + max(0, hop) * 0.12
         shadow?.position.y = (standY + 0.004 - figure.position.y) / figure.scale.y
 
         if let companion, companion.root === figure {
             companion.animate(time: time, dt: dt, gazeTarget: look, typing: typing,
-                              speech: voice ?? VisitVoice.amplitude, eat: eat, curious: curious, hop: hop)
+                              speech: voice ?? VisitVoice.amplitude, meal: meal?.act, curious: curious, hop: hop)
             return
         }
         if let voice { VisitVoice.setVoiceAmplitude(voice) }
         let headYaw: Float = look.x * 0.35 + (typing ? 0.08 : 0)
         let lean: Float = typing ? 0.12 : 0
         let tilt: Float = curious * 0.22
-        let peck: Float = eat > 0.35 ? 0.28 : eat * 0.4
-        trail.step(headYaw: headYaw, hop: hop + eat, dt: dt)
+        let peck: Float = (meal?.act.lean ?? 0) * 0.28
+        trail.step(headYaw: headYaw, hop: hop, dt: dt)
 
         let level: Float
         if let practiceVoice {
@@ -208,8 +249,8 @@ public final class VisitActing {
         figure.findEntity(named: "scarfTail")?.orientation = simd_quatf(angle: trail.scarf.value, axis: SIMD3(1, 0, 0))
         figure.findEntity(named: "wingL")?.orientation = simd_quatf(angle: trail.wing.value, axis: SIMD3(0, 0, 1))
         figure.findEntity(named: "wingR")?.orientation = simd_quatf(angle: -trail.wing.value, axis: SIMD3(0, 0, 1))
-        if eat > 0.2 {
-            figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: 0.12 + eat * 0.16, axis: SIMD3(1, 0, 0))
+        if let bite = meal?.act.open, bite > 0 {
+            figure.findEntity(named: "beakLower")?.orientation = simd_quatf(angle: 0.28 * bite, axis: SIMD3(1, 0, 0))
         }
     }
 

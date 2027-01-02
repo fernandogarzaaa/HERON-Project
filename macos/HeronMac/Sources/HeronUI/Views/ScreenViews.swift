@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -79,7 +80,7 @@ struct TodayView: View {
                          day: model.lake.day, look: model.looks.shown.heron)
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text(today.greeting(now: now)).font(HeronFont.large).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
-                    Text(today.subtitle(now: now)).foregroundStyle(theme.ink2)
+                    Text(today.subtitle(now: now, waiting: model.approvals.waitingCount)).foregroundStyle(theme.ink2)
                 }
                 if let progress = today.summary?.mailProgress, !progress.isEmpty {
                     VStack(alignment: .leading, spacing: Spacing.s2) {
@@ -121,13 +122,13 @@ struct TodayView: View {
             }
         }
         .task { await model.lake.watch() }
-        // Heron was fishing all along, and now it has one.
+        // The time is over, and Heron brings a fish to celebrate.
         .onChange(of: model.lake.finished) { if !reduceMotion { lake.catchFish() } }
     }
 
     private var inheritCard: some View {
         HStack(spacing: Spacing.s4) {
-            Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(theme.accent).frame(width: 44)
+            Image(systemName: "rectangle.stack").font(HeronFont.plain(.title2)).foregroundStyle(theme.accent).frame(width: 44)
             VStack(alignment: .leading, spacing: Spacing.s1) {
                 Text("Import past AI sessions").font(HeronFont.title3).foregroundStyle(theme.ink)
                 Text("Find work you started in Claude Code, Codex, Cursor and other tools on this Mac, then continue it here.")
@@ -166,7 +167,7 @@ struct TodayView: View {
                     ForEach(Array(events.enumerated()), id: \.element.id) { i, e in
                         if i > 0 { RowDivider() }
                         HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
-                            Text(Fmt.time(of: e)).font(HeronFont.body).monospacedDigit().foregroundStyle(theme.ink2).frame(width: 48, alignment: .leading)
+                            Text(Fmt.time(of: e)).font(HeronFont.body).monospacedDigit().foregroundStyle(theme.ink2).frame(width: HeronText.room(54), alignment: .leading)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(e.title).foregroundStyle(theme.ink)
                                 if let place = e.place { Text(place).font(HeronFont.callout).foregroundStyle(theme.ink2) }
@@ -424,7 +425,7 @@ struct InboxView: View {
             case .live(let r):
                 row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
             case .parked(let p):
-                row(title: p.summary, summary: "From “\(p.origin)”", time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
+                row(title: p.summary, summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
                 row(title: s.title, summary: s.isWaiting ? "A step needs your approval" : s.why, time: Fmt.relative(s.timestamp),
                     dot: s.isWaiting ? theme.waitingMark : s.status == "new" ? theme.accent : nil)
@@ -574,7 +575,7 @@ struct ParkedApprovalCard: View {
                 Text(ApprovalCopy.title(request)).font(HeronFont.title2).foregroundStyle(theme.ink)
                 if item.tainted { OutsideContentChip() }
             }
-            Text(verbatim: "This step needed your approval at \(Fmt.time(item.timestamp)) during “\(item.origin)”. Nobody was here to answer, so the run skipped this step and carried on.")
+            Text(verbatim: ParkedCopy.why(item))
                 .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Text(item.detail.isEmpty ? item.summary : item.detail).font(HeronFont.mono).foregroundStyle(theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(Spacing.s3)
@@ -615,10 +616,9 @@ struct ParkedApprovalCard: View {
                         if model.recap.isOpen { await model.recap.close() }
                         await model.openConversation(item.sessionID)
                     }
-                } label: { Text(verbatim: "Open “\(item.origin)”") }.buttonStyle(HButtonStyle(.link))
+                } label: { Text(verbatim: ParkedCopy.openTitle(item)) }.buttonStyle(HButtonStyle(.link))
             }
-            Text(item.alwaysText == nil ? "Approving runs this one step now, with the job's permissions. It doesn't change what the job may do next time."
-                 : "Approving runs this one step now. “Always allow” also stops Heron from asking next time.")
+            Text(ParkedCopy.footer(item))
                 .font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
         .task(id: confirmingID) {
@@ -661,6 +661,10 @@ struct MemoryView: View {
     private var memory: MemoryStore { model.memory }
 
     var body: some View {
+        if model.standIn.isOpen { StandInView(model: model) } else { memories }
+    }
+
+    private var memories: some View {
         VStack(spacing: 0) {
             ScreenScaffold(loading: memory.loadState.isLoading, failure: memory.loadState.failureText,
                            isEmpty: memory.isFirstUse || memory.noResults,
@@ -670,6 +674,9 @@ struct MemoryView: View {
                         Text("What \(model.agentName) knows about you").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                         Text("Facts are saved on this Mac. Your AI provider may receive confirmed facts with your question. Use Review to renew expired facts or check new ones.")
                             .foregroundStyle(theme.ink2)
+                        Button("How well I know you") { model.standIn.isOpen = true }
+                            .buttonStyle(HButtonStyle(.link))
+                            .help("See how often \(model.agentName) guesses what you answer.")
                     }
                     controls
                     if !memory.toCheck.isEmpty { section("To check", memory.toCheck, checking: true) }
@@ -729,28 +736,41 @@ struct MemoryView: View {
                     reviewing = true
                 }
                 .buttonStyle(HButtonStyle(.secondary))
+                Button("How well I know you") { model.standIn.isOpen = true }.buttonStyle(HButtonStyle(.link))
             }
         }
     }
 
+    /// One row, or two where the window is too narrow for one.
     private var controls: some View {
-        HStack {
-            Picker("Filter", selection: Bindable(memory).filter) {
-                ForEach(MemoryStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            HStack(spacing: Spacing.s1) {
-                Image(systemName: "magnifyingglass").foregroundStyle(theme.ink3)
-                TextField("Search", text: Bindable(memory).query).textFieldStyle(.plain).focused($searchFocused)
-                    .onSubmit { Task { await memory.load() } }
-                    .accessibilityLabel("Search memories")
+        ViewThatFits(in: .horizontal) {
+            HStack { filterPicker; searchAndReview }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                filterPicker
+                HStack { searchAndReview }
             }
-            .padding(6).frame(width: 180)
-            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
-            Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0)
-            Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
-                .buttonStyle(HButtonStyle(.secondary))
-                .help("Review each memory \(model.agentName) keeps. Confirm, reword or forget it.")
         }
+    }
+
+    private var filterPicker: some View {
+        Picker("Filter", selection: Bindable(memory).filter) {
+            ForEach(MemoryStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+
+    @ViewBuilder private var searchAndReview: some View {
+        HStack(spacing: Spacing.s1) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.ink3)
+            TextField("Search", text: Bindable(memory).query).textFieldStyle(.plain).focused($searchFocused)
+                .onSubmit { Task { await memory.load() } }
+                .accessibilityLabel("Search memories")
+        }
+        .padding(6).frame(width: 180)
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+        Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0)
+        Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
+            .buttonStyle(HButtonStyle(.secondary))
+            .help("Review each memory \(model.agentName) keeps. Confirm, reword or forget it.")
     }
 
     private func section(_ title: String, _ items: [Memory], checking: Bool) -> some View {
@@ -1147,22 +1167,39 @@ struct ActivityView: View {
 
     private var activity: ActivityStore { model.activity }
 
+    private var filterPicker: some View {
+        Picker("Filter", selection: Bindable(activity).filter) {
+            ForEach(ActivityStore.Filter.allCases, id: \.self) { filter in
+                Text(filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue).tag(filter)
+            }
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+
+    /// Words that are never broken: with larger text they take a row of their own.
+    private var rules: some View {
+        HStack {
+            Button("Executions…") { showsExecutions = true }
+            Button("Always ask…") { showsAskRules = true }
+                .buttonStyle(HButtonStyle(.secondary))
+                .help("Rules that make one action ask every time, in every mode.")
+            if activity.logIntact == true { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
+            else if activity.logIntact == false { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
+        }
+        .fixedSize()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Picker("Filter", selection: Bindable(activity).filter) {
-                    ForEach(ActivityStore.Filter.allCases, id: \.self) { filter in
-                        Text(filter == .runs ? "\(model.agentName)'s runs" : filter.rawValue).tag(filter)
-                    }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 440)
-                Spacer()
-                Button("Executions…") { showsExecutions = true }
-                    .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
-                Button("Always ask…") { showsAskRules = true }
-                    .buttonStyle(HButtonStyle(.secondary))
-                    .help("Rules that make one action ask every time, in every mode.")
-                if activity.logIntact == true { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
-                else if activity.logIntact == false { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    filterPicker.frame(minWidth: HeronText.room(380), maxWidth: HeronText.room(440))
+                    Spacer()
+                    rules
+                }
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    filterPicker.frame(maxWidth: HeronText.room(440))
+                    HStack { rules; Spacer(minLength: 0) }
+                }
             }
             .padding(.horizontal, Spacing.s4).padding(.vertical, Spacing.s2)
             Rectangle().fill(theme.hairline).frame(height: 1)
@@ -1174,6 +1211,7 @@ struct ActivityView: View {
             }
         }
         .task(id: activity.generation) { await activity.load() }
+        .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
         .sheet(isPresented: $showsAskRules) {
             AskRulesSheet(store: model.askRules, onDone: { showsAskRules = false })
         }

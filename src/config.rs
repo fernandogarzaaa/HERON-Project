@@ -137,8 +137,12 @@ pub struct EvolutionConfig {
     pub signing: String,
     /// How long an Accept nonce stays valid, in seconds.
     pub approval_ttl_secs: u64,
-    /// When a checkout is configured, a clean capability gap drafts a candidate on its own.
+    /// When a checkout is configured, a clean capability gap writes a note about it into a copy of the
+    /// checkout on its own. Off: a gap is remembered, and a real change is offered when the user asks.
     pub auto_draft: bool,
+    /// When Heron finished a change to its own code and its checks passed, open the draft pull request
+    /// without waiting for the owner to look first. Only the owner switches it, at the computer.
+    pub open_pull_request: bool,
 }
 
 impl Default for EvolutionConfig {
@@ -151,7 +155,8 @@ impl Default for EvolutionConfig {
             research: "offline".into(),
             signing: "unsigned".into(),
             approval_ttl_secs: 1800,
-            auto_draft: true,
+            auto_draft: false,
+            open_pull_request: false,
         }
     }
 }
@@ -434,6 +439,10 @@ pub struct AgentConfig {
     /// "auto": send short, simple requests to `fast_model` when one is set, and move to the main model
     /// if the request turns out to need real work. "off": always use the main model.
     pub routing: String,
+    /// "off" (the default): every request goes out at the model's own thinking effort. "auto": a hard
+    /// request the owner typed is sent at high effort ([`crate::llm::effort`]). Measured on Sonnet 5.6
+    /// it cost more and showed no gain, so it is opt-in.
+    pub thinking_effort: String,
     /// How many times in a row one block of 1 to 3 calls may repeat with the same results before the
     /// turn stops. 0 turns the stop off and keeps the nudge. 1 is refused.
     pub max_repeats: u32,
@@ -852,6 +861,7 @@ impl Default for AgentConfig {
             daily_token_limit: 0,
             monthly_token_limit: 0,
             routing: "auto".into(),
+            thinking_effort: "off".into(),
             max_repeats: 4,
             egress: "allowlist".into(),
             egress_allow: crate::egress::DEFAULT_ALLOW.iter().map(|h| h.to_string()).collect(),
@@ -1112,6 +1122,11 @@ fn in_a_copy(workspace: &Path, cfg: &Config) -> bool {
 }
 
 impl Config {
+    /// Whether it is quiet hours now, by this computer's clock.
+    pub fn quiet_now(&self) -> bool {
+        crate::alerts::parse_quiet(&self.agent.quiet_hours).is_some_and(|window| crate::alerts::in_quiet(crate::alerts::local_minutes(), window))
+    }
+
     /// The folders besides `workspace` where Heron may work ([`AgentConfig::work_folders`]), as they
     /// really are now. Left out: one that is missing, too broad, or in a place Heron never opens, and
     /// one inside `workspace` or another of them, since what can change its parent could put a link
@@ -2309,6 +2324,7 @@ shell_backend = "host"               # "host" runs commands here; "vm" runs them
 daily_token_limit = 0                # your own cap per day; 0 = none. Heron economises as it runs down
 monthly_token_limit = 0              # the same, per calendar month
 routing = "auto"                     # send short, simple requests to fast_model when one is set; hard typed turns to deep_model; "off" = never
+thinking_effort = "off"              # "auto": hard requests you typed go to Claude at high effort (costs more; no gain measured on Sonnet 5.6)
 browser = ""                         # empty = find Chrome/Edge/Chromium/Brave; a path; or "off"
 browser_visible = false              # true = show the browser window while Heron uses it
 copies_dir = ""                      # where copies of a project are kept; empty = ~/HeronCopies

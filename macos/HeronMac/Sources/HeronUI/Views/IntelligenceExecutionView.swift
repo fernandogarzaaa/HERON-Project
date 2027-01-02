@@ -28,7 +28,7 @@ struct IntelligenceExecutionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack { Text("Plans and evidence").font(.title2); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("Plans and evidence").font(HeronFont.plain(.title2)); Spacer(); Button("Done") { dismiss() } }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let taskID {
@@ -83,38 +83,38 @@ struct IntelligenceExecutionView: View {
 
     private var draftFields: some View {
         VStack(alignment: .leading) {
-            Text("Record a value as a step, then define how its output is checked. Use Advanced for tool calls, branches and loops.").font(.caption)
+            Text("Record a value as a step, then define how its output is checked. Use Advanced for tool calls, branches and loops.").font(HeronFont.caption)
             TextField("Step ID", text: $plan.stepID)
             TextField("Value to record", text: $plan.output, axis: .vertical).lineLimit(2...4)
             Toggle("Require my confirmation", isOn: $plan.ownerCheck)
             TextField(plan.ownerCheck ? "What will you confirm?" : "Output must contain (optional)", text: $plan.criterion)
-            if let problem = plan.problem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if let problem = plan.problem { Text(problem).font(HeronFont.caption).foregroundStyle(.red) }
         }
     }
 
     @ViewBuilder private func executionDetail(_ detail: IntelligenceExecutionDetail) -> some View {
         let execution = detail.execution
         Divider()
-        HStack { Text(execution.phase.title).font(.headline); Spacer(); Text(execution.id.prefix(8)).font(.caption).foregroundStyle(.secondary) }
-        Text("Completed means the steps finished. Verified means every acceptance check passed. A successful tool call alone is not verification.").font(.caption).foregroundStyle(.secondary)
-        Text("Plan").font(.headline)
+        HStack { Text(execution.phase.title).font(HeronFont.headline); Spacer(); Text(execution.id.prefix(8)).font(HeronFont.caption).foregroundStyle(.secondary) }
+        Text("Completed means the steps finished. Verified means every acceptance check passed. A successful tool call alone is not verification.").font(HeronFont.caption).foregroundStyle(.secondary)
+        Text("Plan").font(HeronFont.headline)
         ForEach(Array(execution.workflow["steps"].values.enumerated()), id: \.offset) { index, step in
             VStack(alignment: .leading) {
                 Text("\(index + 1). \(step["id"].text ?? "Step") · \(step["do"].text ?? "Unknown action")")
-                Text(step["tool"].text ?? step["value"].text ?? step.formatted).font(.caption).textSelection(.enabled)
+                Text(step["tool"].text ?? step["value"].text ?? step.formatted).font(HeronFont.caption).textSelection(.enabled)
             }
         }
-        Text("Acceptance checks").font(.headline)
+        Text("Acceptance checks").font(HeronFont.headline)
         if execution.criteria.isEmpty { Text("No acceptance checks. This run can complete, but cannot be called verified.").foregroundStyle(.secondary) }
         ForEach(execution.criteria) { check in
             VStack(alignment: .leading) {
                 Text(check.description)
-                Text(check.check["kind"].text?.replacingOccurrences(of: "_", with: " ") ?? "Unknown check").font(.caption)
+                Text(check.check["kind"].text?.replacingOccurrences(of: "_", with: " ") ?? "Unknown check").font(HeronFont.caption)
                 if let result = detail.checks.first(where: { $0.criterion_id == check.id }) {
-                    Text(result.outcome.title).font(.headline)
+                    Text(result.outcome.title).font(HeronFont.headline)
                     Text(result.observed).textSelection(.enabled)
-                    Text(result.evidence_ref ?? "Evidence reference unavailable").font(.caption).foregroundStyle(.secondary)
-                } else { Text("Not checked yet · Evidence unavailable").font(.caption).foregroundStyle(.secondary) }
+                    Text(result.evidence_ref ?? "Evidence reference unavailable").font(HeronFont.caption).foregroundStyle(.secondary)
+                } else { Text("Not checked yet · Evidence unavailable").font(HeronFont.caption).foregroundStyle(.secondary) }
                 if check.requiresOwnerConfirmation && execution.phase != .draft {
                     Button("Confirm this check myself") { Task { await store.executionAction(.confirm(execution.id, check.id)) } }
                 }
@@ -125,7 +125,7 @@ struct IntelligenceExecutionView: View {
                 draftFields
                 Button("Replace draft with these fields") { Task { await store.editDraft(id: execution.id, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
                 DisclosureGroup("Advanced workflow, inputs and checks") {
-                    TextEditor(text: $advanced).font(.system(.caption, design: .monospaced)).frame(minHeight: 130)
+                    TextEditor(text: $advanced).font(HeronFont.caption.monospaced()).frame(minHeight: 130)
                     Button("Load draft JSON") { advanced = IntelligenceJSON.object(["workflow": execution.workflow, "inputs": execution.inputs, "criteria": (try? JSONDecoder().decode(IntelligenceJSON.self, from: JSONEncoder().encode(execution.criteria))) ?? .array([])]).formatted }
                     Button("Save advanced draft") { Task { await store.editDraftJSON(id: execution.id, text: advanced) } }.disabled(advanced.isEmpty)
                 }
@@ -138,13 +138,13 @@ struct IntelligenceExecutionView: View {
         if ![ExecutionPhase.verified, .completed, .cancelled, .failed].contains(execution.phase) {
             Button("Cancel execution", role: .destructive) { Task { await store.executionAction(.cancel(execution.id)) } }
         }
-        Text("Actual progress").font(.headline)
+        Text("Actual progress").font(HeronFont.headline)
         if detail.steps.isEmpty { Text("No step has run.").foregroundStyle(.secondary) }
         ForEach(detail.steps) { step in
             VStack(alignment: .leading) {
-                Text("\(step.step_id) · \(step.phase.rawValue.capitalized)").font(.headline)
+                Text("\(step.step_id) · \(step.phase.rawValue.capitalized)").font(HeronFont.headline)
                 Text(step.output.isEmpty ? "No recorded output" : step.output).textSelection(.enabled)
-                Text(step.evidence_ref ?? "Evidence reference unavailable").font(.caption).foregroundStyle(.secondary)
+                Text(step.evidence_ref ?? "Evidence reference unavailable").font(HeronFont.caption).foregroundStyle(.secondary)
                 if step.phase == .uncertain || step.phase == .failed {
                     Text(step.phase == .uncertain ? "Effect unknown. Resume is blocked." : "This step failed. Resume is blocked until you retry it.").foregroundStyle(.orange)
                     Button("Review retry…") { retryAddress = step.address; showsRetry = true }
@@ -158,9 +158,9 @@ struct IntelligenceExecutionView: View {
             TextField("When should someone use it?", text: $recipeWhen)
             Button("Export recipe document") { Task { await store.saveRecipe(id: execution.id, name: recipeName, description: recipeDescription, when: recipeWhen) } }.disabled(recipeName.isEmpty)
             if let recipe = store.exportedRecipe {
-                Text(recipe).font(.system(.caption, design: .monospaced)).textSelection(.enabled).lineLimit(12)
+                Text(recipe).font(HeronFont.caption.monospaced()).textSelection(.enabled).lineLimit(12)
             }
-            Text("Paste the document into Recipes to review inputs, permissions and acceptance checks before import. Exporting grants no permission and enables no schedule.").font(.caption)
+            Text("Paste the document into Recipes to review inputs, permissions and acceptance checks before import. Exporting grants no permission and enables no schedule.").font(HeronFont.caption)
         }
     }
 }

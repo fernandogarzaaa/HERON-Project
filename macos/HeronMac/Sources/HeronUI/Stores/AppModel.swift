@@ -143,6 +143,8 @@ public final class AppModel {
     public let teams: TeamsStore
     /// Several AIs on one question.
     public let opinions: OpinionStore
+    /// The Agents page: the box that starts work, profiles and the agents put away.
+    public let desk: AgentDeskStore
     /// The logins Heron signs in to websites with.
     public let passwords: PasswordsStore
     /// Agents in video calls.
@@ -151,6 +153,7 @@ public final class AppModel {
     public let artifacts: ArtifactsStore
     /// Who owes what, from calls and mail.
     public let followUps: FollowUpsStore
+    public let standIn: StandInStore
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
     public let office: OfficeStore
@@ -172,6 +175,12 @@ public final class AppModel {
     /// Settings › General › Crash reports.
     public let crashReports: CrashReportsStore
     public let phones: PhonesStore
+    /// Settings › Phone: Heron's bot in Telegram.
+    public let telegram: TelegramStore
+    /// Settings › Model and the first-run guide: models that run on this Mac.
+    public let localModels: LocalModelsStore
+    /// Settings › General: what Heron says without being asked.
+    public let headsUps: HeadsUpsStore
     /// Calls from Heron to the owner.
     public let incoming: IncomingCallStore
     /// "Always ask" rules, opened from the Activity screen.
@@ -185,6 +194,8 @@ public final class AppModel {
     public let runs: RunsStore
     /// Self-evolution: sensed limitations, owner-accepted upgrades, and the Memory & Evolution studio.
     public let evolution: EvolutionStore
+    /// Heron's own code, and the changes it is making to itself.
+    public let ownCode: OwnCodeStore
     /// Agent-run traces, OTel export, and stored evals. These routes stay on this Mac.
     public let debugger: DebuggerStore
     /// Persistent-run continuity: context pressure, handoffs, and the feedback loop.
@@ -263,8 +274,17 @@ public final class AppModel {
     @ObservationIgnored public var restartCore: (() -> Void)?
 
     @ObservationIgnored private var eventTask: Task<Void, Never>?
+    /// True while events come from the core. A test that sends them itself sees each at once.
+    @ObservationIgnored private var gathersWords = false
+    /// Words that wait for the next time the reply is drawn, and the newest event they came with.
+    @ObservationIgnored private var words: (event: CoreEvent, text: String)?
+    @ObservationIgnored private var wordsShown: ContinuousClock.Instant?
+    @ObservationIgnored private var wordsTask: Task<Void, Never>?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let notifier: (any NotificationPosting)?
+    @ObservationIgnored private(set) var questions: QuestionNotices?
+    /// Whether Heron's window is in front of the owner. The app says so; without it nothing is told that may be on screen.
+    @ObservationIgnored public var ownerSeesHeron: @MainActor () -> Bool = { true }
     /// The highest `seq` already shown as a notification, so one event never posts twice. Each core
     /// process numbers events from 1, so a `resync` (which a restart causes) starts the count over.
     @ObservationIgnored private var lastNotifiedSeq = 0
@@ -295,7 +315,7 @@ public final class AppModel {
     public init(client: any CoreClientProtocol, preferences: DisplayPreferences? = nil,
                 userFirstName: String? = nil, notifier: (any NotificationPosting)? = nil, showProbe: (any ShowProbe)? = nil, quickSource: (any QuickSource)? = nil,
                 audio: AudioOut? = nil, capture: (any TalkCapture)? = nil, link: AgentLinkStore? = nil,
-                callDesk: (any CallDesk)? = nil, urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
+                callDesk: (any CallDesk)? = nil, questionGrace: Duration = .seconds(3), urlOpener: URLOpener = URLOpener(), keepWorkingSystem: (any KeepWorkingSystem)? = nil,
                 voiceWatcher: (any SessionWatching)? = nil, now: @escaping () -> Date = Date.init) {
         self.client = client
         self.notifier = notifier
@@ -319,8 +339,10 @@ public final class AppModel {
         agents = AgentsStore(client: client)
         teams = TeamsStore(client: client)
         opinions = OpinionStore(client: client)
+        desk = AgentDeskStore(client: client, agents: agents, teams: teams)
         calls = CallsStore(client: client)
         followUps = FollowUpsStore(client: client)
+        standIn = StandInStore(client: client)
         bills = BillsStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
@@ -335,6 +357,9 @@ public final class AppModel {
         moveBackup = MoveBackupStore(client: client)
         crashReports = CrashReportsStore(client: client)
         phones = PhonesStore(client: client)
+        telegram = TelegramStore(client: client)
+        localModels = LocalModelsStore(client: client)
+        headsUps = HeadsUpsStore(client: client)
         incoming = IncomingCallStore(client: client, desk: callDesk ?? OpenDesk())
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)
@@ -342,6 +367,7 @@ public final class AppModel {
         plugins = PluginsStore(client: client, open: { urlOpener.openWithoutRecording($0) })
         runs = RunsStore(client: client)
         evolution = EvolutionStore(client: client, poster: notifier)
+        ownCode = OwnCodeStore { try await client.evolution($0) }
         debugger = DebuggerStore { try await client.debugger($0) }
         organism = OrganismStore()
         quick = QuickStore(client: client, preferences: self.preferences, source: quickSource)
@@ -373,6 +399,7 @@ public final class AppModel {
         firstRun = FirstRunStore(client: client)
         firstJob = FirstJobStore(client: client, chat: chat)
         focus = FocusSessionStore(defaults: preferences.defaults)
+        focus.join(lake)
         persona.onNameChange = { [weak self] name in
             self?.agents.updateMainName(name)
             self?.applyMainName(name)
@@ -403,6 +430,11 @@ public final class AppModel {
             }
             return settings.exclude
         }
+        questions = QuestionNotices(notifier: notifier, grace: questionGrace) { [weak self] request in
+            guard let self else { return true }
+            return self.ownerSeesHeron() || (self.quick.isShown && self.quick.chat.liveApproval?.id == request.id)
+        }
+        approvals.onParkedEnded = { [weak self] in self?.questions?.parkedEnded($0) }
         quick.onSent = { [weak self] in await self?.chat.loadSessions() }
         chat.onOtherApproval = { [weak self] event in self?.addToFeed(event) }
         chat.onApprovalLeft = { [weak self] request in self?.approvals.add(request) }
@@ -780,6 +812,7 @@ public final class AppModel {
         // A wait that began before this window connected has no event on the way.
         Task { [weak self] in await self?.browserHandoff.refresh() }
         let stream = client.events(since: nil)
+        gathersWords = true
         eventTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }
@@ -789,10 +822,51 @@ public final class AppModel {
     }
 
     public func stopEvents() {
+        showWords()
+        gathersWords = false
         eventTask?.cancel()
         eventTask = nil
         unrestrictedAlarm?.cancel()
         unrestrictedAlarm = nil
+    }
+
+    // MARK: Words of a reply
+
+    /// How often a growing reply is drawn anew. Each time the whole reply is laid out again, which takes longer the longer it
+    /// is, and a model can send a hundred pieces a second: drawn one by one they leave no time for anything that moves.
+    nonisolated static let wordsPace: Duration = .milliseconds(50)
+
+    /// Keeps words back for a moment when some were shown just now. The first ones show at once, and everything else that
+    /// happens in a reply shows the kept ones first, so the order never changes.
+    private func gathered(_ chunk: String, of event: CoreEvent) -> Bool {
+        // A team's transcript and a conversation that is being read count events one by one.
+        guard gathersWords, !chat.hasTeamTranscript, !chat.isHoldingEvents else { return false }
+        if let kept = words {
+            guard kept.event.sessionID == event.sessionID, kept.event.runID == event.runID else { return false }
+            words = (event, kept.text + chunk)
+            return true
+        }
+        let now = ContinuousClock.now
+        guard let shown = wordsShown, now - shown < Self.wordsPace else {
+            wordsShown = now
+            return false
+        }
+        words = (event, chunk)
+        wordsTask = Task { [weak self] in
+            try? await Task.sleep(until: shown + Self.wordsPace, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            self?.showWords()
+        }
+        return true
+    }
+
+    private func showWords() {
+        wordsTask?.cancel()
+        wordsTask = nil
+        guard let kept = words else { return }
+        words = nil
+        wordsShown = .now
+        chat.handle(CoreEvent(seq: kept.event.seq, sessionID: kept.event.sessionID, runID: kept.event.runID, kind: .text(kept.text)))
     }
 
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
@@ -803,6 +877,7 @@ public final class AppModel {
         }
         activity.observe(event)
         office.handle(event)
+        lake.handle(event)
         if case .unrestrictedChanged = event.kind {
             Task { _ = await readState(checkingMode: true) }
             return
@@ -811,8 +886,8 @@ public final class AppModel {
             Task { await refreshOffice() }
             return
         }
-        if case .notification(let title, let body, let kind, _, let suggestion) = event.kind {
-            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion)
+        if case .notification(let title, let body, let kind, _, let suggestion, let quiet, let parked) = event.kind {
+            postNotification(seq: event.seq, title: title, body: body, suggestion: suggestion, quiet: quiet, parked: parked)
             if kind == "suggestion" { Task { await inbox.loadSuggestions(); await refreshState() } }
             if kind == "connector_month", selection == .plugins { Task { await plugins.refreshVisible() } }
             return
@@ -869,6 +944,14 @@ public final class AppModel {
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _, _): replyFinished(event, text: text)
+        default: break
+        }
+        if case .text(let chunk) = event.kind, gathered(chunk, of: event) { return }
+        showWords()
+        switch event.kind {
+        case .approval(let request): questions?.asked(request)
+        case .approvalResolved(let id, _): questions?.ended(id)
+        case .approvalParked(let id, let parked): questions?.parked(id, as: parked)
         default: break
         }
         switch event.kind {
@@ -1115,12 +1198,15 @@ public final class AppModel {
     }
 
     /// A notification is not part of any conversation, so it skips the avatar and the stores.
-    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?) {
+    private func postNotification(seq: Int, title: String, body: String, suggestion: Int?, quiet: Bool = false, parked: Int? = nil) {
         if seq > 0 {
             guard seq > lastNotifiedSeq else { return }
             lastNotifiedSeq = seq
         }
-        notifier?.post(title: title, body: body, identifier: "heron.notification.\(notificationGeneration).\(seq)", suggestion: suggestion)
+        // A waiting step keeps one notification, however often its job asks, and loses it when it is answered.
+        let question = parked.map(QuestionNotices.parkedQuestion)
+        let identifier = question.map(QuestionNotices.identifier) ?? "heron.notification.\(notificationGeneration).\(seq)"
+        notifier?.post(OwnerNote(title: title, body: body, identifier: identifier, suggestion: suggestion, question: question, quiet: quiet))
     }
 
     private func addToFeed(_ event: CoreEvent) {
@@ -1160,7 +1246,9 @@ public final class AppModel {
     /// Shows what the open conversation waits on as its sheet, and the rest in the feed.
     @discardableResult
     private func sortLiveApprovals() async -> Int? {
+        let known = questions?.live ?? []
         guard let live = try? await client.liveApprovals() else { return nil }
+        questions?.catchUp(live, known: known)
         var others: [ApprovalRequest] = []
         for request in live where request.id != chat.liveApproval?.id {
             if selection == .chat, request.sessionID == chat.currentSessionID { chat.restore(liveApproval: request) } else { others.append(request) }
@@ -1224,7 +1312,9 @@ public final class AppModel {
         case .shown: await show.load()
         case .jobs: await jobs.load()
         case .runs: await runs.load()
-        case .evolution: await evolution.load()
+        case .evolution:
+            await ownCode.load()
+            await evolution.load()
         case .debugger: await debugger.load()
         case .practice:
             if !practice.isActive { await practice.load() }
@@ -1271,6 +1361,8 @@ public final class AppModel {
             go(.schedules)
         case .morningBriefing:
             Task { await speakMorningBriefing() }
+        case .lamp:
+            break
         }
     }
 
@@ -1595,6 +1687,21 @@ public final class AppModel {
     public func review(live request: ApprovalRequest) {
         selection = .inbox
         inbox.selection = .live(request.id)
+    }
+
+    /// The notification of a question was clicked.
+    public func openQuestion(_ id: String) async {
+        // The app is in front now, and both of these show the question themselves.
+        guard !practice.isActive, !showsSetup else { return }
+        if chat.liveApproval?.id == id { return go(.chat) }
+        switch questions?.place(of: id) ?? .gone {
+        case .live(let request): review(live: request)
+        case .parked(let item): review(parked: item)
+        case .gone:
+            // Answered somewhere else: the Inbox shows what is left.
+            go(.inbox)
+            await approvals.load()
+        }
     }
 
     public func openSettings(_ tab: SettingsTab) { settingsTab = tab }

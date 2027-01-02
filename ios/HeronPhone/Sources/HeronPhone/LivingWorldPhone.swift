@@ -18,11 +18,14 @@ extension PhoneFocus {
     func clear() {
         briefing = ""
         waiting = 0
-        reset()
+        timer.forget()
+        keepUnsent()
+        write(at: now())
     }
 }
 
-/// Local focus session on the phone, with a snapshot the widgets read. Demo and offline stay on this phone.
+/// The focus timer, shared with the computer, with a snapshot the widgets read. It runs on while the computer can't be
+/// reached, and the demo's stays on this phone.
 @MainActor
 @Observable
 final class PhoneFocus {
@@ -34,9 +37,9 @@ final class PhoneFocus {
         #if canImport(WidgetKit) && os(iOS)
         WidgetCenter.shared.reloadTimelines(ofKind: "heron.living")
         #endif
-    })
-    private let timer: FocusClock
-    private let now: () -> Date
+    }, kept: .standard)
+    fileprivate let timer: FocusClock
+    fileprivate let now: () -> Date
     private let sink: (LivingWorldSnapshot) -> Void
     private let reloadWidget: () -> Void
     private let widgetStore: (() -> LivingWorldStore?)?
@@ -55,21 +58,27 @@ final class PhoneFocus {
         }
     }
     private(set) var lastSnapshot = LivingWorldSnapshot.quiet
-    @ObservationIgnored private var briefing = ""
-    @ObservationIgnored private var waiting = 0
+    @ObservationIgnored fileprivate var briefing = ""
+    @ObservationIgnored fileprivate var waiting = 0
+    /// Sends what was done here to the computer.
+    @ObservationIgnored var onAct: () -> Void = {}
+    @ObservationIgnored private var sending = false
+    @ObservationIgnored private let kept: UserDefaults?
+    private static let unsentKey = "focusUnsent"
     @ObservationIgnored var onChange: () -> Void = {}
     @ObservationIgnored var store: LivingWorldStore?
 
     init(now: @escaping () -> Date = { .now }, store: LivingWorldStore? = nil, automatic: Bool = false,
          widgetStore: (() -> LivingWorldStore?)? = nil,
          activity: (@MainActor (LivingWorldSnapshot) async throws -> Void)? = nil,
-         reloadWidget: @escaping () -> Void = {}, sink: @escaping (LivingWorldSnapshot) -> Void = { _ in }) {
+         reloadWidget: @escaping () -> Void = {}, kept: UserDefaults? = nil, sink: @escaping (LivingWorldSnapshot) -> Void = { _ in }) {
         self.now = now
         self.widgetStore = widgetStore
         self.activity = activity
         self.store = store ?? widgetStore?()
         self.reloadWidget = reloadWidget
         self.sink = sink
+        self.kept = kept
         timer = FocusClock(now: now, automatic: automatic)
         if let kept = self.store?.read() {
             let phase = FocusPhase(rawValue: kept.phase) ?? .idle
@@ -84,7 +93,36 @@ final class PhoneFocus {
             write(at: now())
         }
         timer.onChange = { [weak self] _, time in self?.write(at: time) }
+        timer.restore(unsent: kept?.data(forKey: Self.unsentKey).flatMap { try? JSONDecoder().decode(SharedFocus.self, from: $0) })
+        timer.onAct = { [weak self] _ in
+            self?.keepUnsent()
+            self?.onAct()
+        }
     }
+
+    fileprivate func keepUnsent() {
+        kept?.set(timer.unsent.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.unsentKey)
+    }
+
+    /// Tells the computer what was done here. What it can't hear now is told when it can be reached again.
+    func send(over link: any HeronLink, isCurrent: @escaping @MainActor () -> Bool) async {
+        guard !sending else { return }
+        sending = true
+        defer { sending = false }
+        while let mine = timer.unsent, isCurrent() {
+            do {
+                let now = try await link.share(mine)
+                guard isCurrent() else { return }
+                timer.sent(mine, now)
+            } catch let error as LinkError where error == .tooOld {
+                guard isCurrent() else { return }
+                timer.sent(mine, nil)
+            } catch { return }
+            keepUnsent()
+        }
+    }
+
+    func hear(_ shared: SharedFocus) { timer.hear(shared) }
 
     var session: FocusSession { timer.session }
     var wire: FocusWire { session.wire }

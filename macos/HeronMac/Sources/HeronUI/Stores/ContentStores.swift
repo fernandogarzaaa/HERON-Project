@@ -27,7 +27,7 @@ public final class TodayStore {
 
     public func load() async {
         loadState = .loading
-        do { summary = try await client.today(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        do { summary = try await client.today(); loadState = .loaded } catch { loadState = .after(error) }
     }
 
     /// The prompt "Prep my day" sends (heron-mac-visual.md, D6).
@@ -43,9 +43,10 @@ public final class TodayStore {
     }
 
     /// "Tuesday 18 November. Three events, two tasks due, and one thing waiting for you."
-    public func subtitle(now: Date) -> String {
+    /// `waiting` is what the page itself lists: the summary may be older than that list, and doesn't count what is asked right now.
+    public func subtitle(now: Date, waiting: Int? = nil) -> String {
         guard let s = summary else { return Self.format("EEEE d MMMM", now) + "." }
-        return Self.format("EEEE d MMMM", now) + ". " + Self.summarySentence(events: s.events.count, dueTasks: s.dueTasks.count, waiting: s.waiting)
+        return Self.format("EEEE d MMMM", now) + ". " + Self.summarySentence(events: s.events.count, dueTasks: s.dueTasks.count, waiting: waiting ?? s.waiting)
     }
 
     static func summarySentence(events: Int, dueTasks: Int, waiting: Int) -> String {
@@ -136,7 +137,7 @@ public final class InboxStore {
             items = try await client.inbox()
             suggestions = try await client.suggestions().filter(Self.isOpen)
             loadState = .loaded
-        } catch { loadState = .failed(describe(error)) }
+        } catch { loadState = .after(error) }
         await suggestionsFromHabits
     }
 
@@ -270,7 +271,7 @@ public final class MemoryStore {
             loadState = .loaded
         } catch {
             guard generation == memoryLoad else { return }
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 
@@ -440,7 +441,7 @@ public final class TasksStore {
 
     public func load() async {
         loadState = .loading
-        do { tasks = try await client.tasks(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        do { tasks = try await client.tasks(); loadState = .loaded } catch { loadState = .after(error) }
     }
 
     /// Titles on their way to the core, so a second Return doesn't add the same task again.
@@ -492,7 +493,7 @@ public final class SchedulesStore {
 
     public func load() async {
         loadState = .loading
-        do { schedules = try await client.schedules(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        do { schedules = try await client.schedules(); loadState = .loaded } catch { loadState = .after(error) }
     }
 
     /// Recent runs per schedule, newest first, for Schedules › History.
@@ -519,7 +520,7 @@ public final class SchedulesStore {
         } catch {
             guard historyReads[scheduleID] == read else { return }
             runs[scheduleID] = []
-            historyErrors[scheduleID] = describe(error)
+            if !calledOff(error) { historyErrors[scheduleID] = describe(error) }
         }
         historyReads[scheduleID] = nil
     }
@@ -616,7 +617,7 @@ public final class RunsStore {
             runs = try await client.runs()
             loadState = .loaded
         } catch {
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 
@@ -632,7 +633,7 @@ public final class RunsStore {
             guard selectedID == id else { return }
             diffs = loaded; diffRunID = id; diffFailure = nil
         } catch {
-            guard selectedID == id else { return }
+            guard selectedID == id, !calledOff(error) else { return }
             diffs = []; diffRunID = id; diffFailure = describe(error)
         }
     }
@@ -702,7 +703,7 @@ public final class ActivityStore {
         let reloads: Bool = switch event.kind {
         case .toolEnd, .approval, .approvalResolved, .approvalParked, .done, .cancelled, .runEnd, .resync:
             true
-        case .session, .text, .toolStart, .usage, .model, .notice, .allowed, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting, .waiting, .messageTaken:
+        case .session, .text, .toolStart, .usage, .model, .notice, .allowed, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .error, .feedbackTick, .contextPressure, .sessionHandoff, .teamTurn, .teamMessage, .teamTasks, .artifactChanged, .officeChanged, .focusChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting, .waiting, .messageTaken:
             false
         }
         if reloads { generation += 1 }
@@ -754,7 +755,7 @@ public final class ActivityStore {
 
     public func load() async {
         loadState = .loading
-        do { log = try await client.audit(); logIntact = log.intact; loadState = .loaded } catch { logIntact = nil; loadState = .failed(describe(error)) }
+        do { log = try await client.audit(); logIntact = log.intact; loadState = .loaded } catch { logIntact = nil; loadState = .after(error) }
         // The network list is extra: an older core without the route still shows the timeline.
         do {
             egress = try await client.egress()
@@ -762,11 +763,11 @@ public final class ActivityStore {
         } catch CoreError.notFound {
             egress = []
             egressError = nil
-        } catch { egressError = describe(error) }
+        } catch { if !calledOff(error) { egressError = describe(error) } }
         do {
             runs = try await client.sessions(includeScheduled: true).filter(\.isHeronsOwnRun).sorted { $0.updatedAt > $1.updatedAt }
             runsError = nil
-        } catch { runsError = describe(error) }
+        } catch { if !calledOff(error) { runsError = describe(error) } }
     }
 
     /// "api.github.com · 17.8 KB" or "paste.example.net · blocked".

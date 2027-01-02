@@ -344,11 +344,21 @@ async fn web_search(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(results.iter().take(limit).enumerate().map(|(i, r)| format!("{}. {}\n   {}\n   {}", i + 1, r.title, r.url, r.snippet)).collect::<Vec<_>>().join("\n"))
 }
 
+/// What the model is told the reader can open. It must match the setting: told that local addresses
+/// are refused while they are allowed, a model reaches for `curl` in the shell and never tries.
+fn fetch_description(local_allowed: bool) -> &'static str {
+    if local_allowed {
+        "Fetch a web page or text resource and return it as readable text. Addresses on this computer and the local network can be opened too."
+    } else {
+        "Fetch a public web page or text resource and return it as readable text. Cannot access local/internal addresses."
+    }
+}
+
 pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
             name: "web_fetch",
-            description: "Fetch a public web page or text resource and return it as readable text. Cannot access local/internal addresses.",
+            description: fetch_description(local_web_fetch_allowed()),
             parameters: schema(json!({"url": {"type": "string"}, "max_chars": {"type": "integer", "description": "Default 20000"}}), &["url"]),
             summary: |a| a.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string(),
             // An address the user gave is read. Any other was composed by the model, and whatever it
@@ -484,5 +494,12 @@ mod tests {
         // One level less than too deep is laid out as before.
         let page = format!("{}<ul><li>one</li><li>two</li></ul>{}", "<div>".repeat(150), "</div>".repeat(150));
         assert_eq!(html_to_text(page.as_bytes()), html2text::from_read(page.as_bytes(), 100).unwrap());
+    }
+
+    #[test]
+    fn the_reader_says_it_opens_local_addresses_only_when_it_may() {
+        assert!(fetch_description(false).contains("Cannot access local"));
+        assert!(!fetch_description(true).contains("Cannot"), "{}", fetch_description(true));
+        assert!(fetch_description(true).contains("this computer"));
     }
 }

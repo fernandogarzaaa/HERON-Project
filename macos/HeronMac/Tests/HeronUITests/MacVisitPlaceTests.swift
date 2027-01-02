@@ -74,6 +74,50 @@ final class MacVisitPlaceTests: XCTestCase {
         }
     }
 
+    /// Someone of each kind eating in a room, when `HERON_PROOF_DIR` names a folder.
+    @MainActor
+    func test_renderEatingOnAVisit() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"], !path.isEmpty else { throw XCTSkip("HERON_PROOF_DIR is not set") }
+        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
+        _ = NSApplication.shared
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let size = NSRect(x: 0, y: 0, width: 960, height: 640)
+        for (body, treat) in [("heron", VisitTreat.goldenFish), ("bear", .warmCroissant), ("robot", .espressoBean), ("person", .berryTart)] {
+            var wardrobe = StageWardrobe()
+            wardrobe.look.body = body
+            let panel = NSPanel(contentRect: size, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            let canvas = MacVisitCanvas(visit: VisitPlace(kind: .office, id: "lakeside"), wardrobe: wardrobe, still: false)
+            canvas.frame = size
+            panel.contentView = canvas
+            panel.alphaValue = 0.01 // It draws only on a screen, but nobody should see it there.
+            panel.orderBack(nil)
+            canvas.layoutSubtreeIfNeeded()
+            let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)
+            try await Task.sleep(for: .seconds(3))
+            canvas.serve(treat: treat, tick: 1)
+            // The stage runs on its own clock, so these are moments of the real thing.
+            let clock = ContinuousClock(), start = clock.now
+            while clock.now - start < .seconds(5) {
+                let at = clock.now - start
+                let shot: NSImage? = await withCheckedContinuation { done in
+                    view.snapshot(saveToHDR: false) { done.resume(returning: $0) }
+                }
+                let image = try XCTUnwrap(shot?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+                let ms: Int64 = at.components.seconds * 1000 + at.components.attoseconds / 1_000_000_000_000_000
+                let url = dir.appendingPathComponent(String(format: "eat-\(body)-%04lld.png", ms)) as CFURL
+                let file = try XCTUnwrap(CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil))
+                CGImageDestinationAddImage(file, image, nil)
+                XCTAssertTrue(CGImageDestinationFinalize(file))
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            panel.orderOut(nil)
+            panel.contentView = nil
+            panel.close()
+        }
+    }
+
     /// Every outdoor floor on the stage as it was (a flat sky and painted hills) and with its real place, Heron and all,
     /// when `HERON_PROOF_DIR` names a folder.
     @MainActor
@@ -93,6 +137,7 @@ final class MacVisitPlaceTests: XCTestCase {
                 let canvas = MacVisitCanvas(visit: VisitPlace(kind: .outdoor, id: floor.id), wardrobe: StageWardrobe(), still: true)
                 canvas.frame = size
                 panel.contentView = canvas
+                panel.alphaValue = 0.01 // It draws only on a screen, but nobody should see it there.
                 panel.orderBack(nil)
                 canvas.layoutSubtreeIfNeeded()
                 let view = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first)

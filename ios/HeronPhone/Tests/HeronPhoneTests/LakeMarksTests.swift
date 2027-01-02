@@ -73,4 +73,23 @@ final class LakeMarksTests: XCTestCase {
         let drifted = [wants[0], LakeMarks.Want(id: "reed", at: CGPoint(x: 140, y: 290), size: wants[1].size)]
         XCTAssertEqual(LakeMarks.settle(drifted, faces: [:], width: 400, last: first)["reed"], first["reed"])
     }
+
+    /// Zoomed in, six agents were out of sight behind one corner, and their names went under the cards.
+    func testNamesAtTheEdgeStackAboveTheCards() {
+        let wants = (0..<6).map { LakeMarks.Want(id: "\($0)", at: CGPoint(x: 60, y: 676), size: CGSize(width: 90, height: 31), atEdge: true) }
+        let all = Array(boxes(wants, LakeMarks.settle(wants, faces: [:], width: 393, floor: 690)).values)
+        for (i, box) in all.enumerated() {
+            XCTAssertLessThanOrEqual(box.maxY, 690)
+            for other in all[(i + 1)...] { XCTAssertFalse(box.intersects(other)) }
+        }
+    }
+
+    func testAPillTheEdgePushedAsideComesBackToItsCharacter() {
+        let want = LakeMarks.Want(id: "reed", at: CGPoint(x: 385, y: 300), size: CGSize(width: 177, height: 31))
+        let first = LakeMarks.settle([want], faces: [:], width: 393)
+        XCTAssertLessThan(first["reed"]!.width, -70)
+        let slid = LakeMarks.Want(id: "reed", at: CGPoint(x: 220, y: 300), size: want.size)
+        let mango = ["mango": CGRect(x: 145, y: 290, width: 20, height: 20)]
+        XCTAssertLessThanOrEqual(abs(LakeMarks.settle([slid], faces: mango, width: 393, last: first)["reed"]!.width), 40)
+    }
 }

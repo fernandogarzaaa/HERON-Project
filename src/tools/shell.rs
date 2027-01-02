@@ -141,6 +141,24 @@ thread_local! {
     pub(crate) static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether a command goes on to another folder after it started, by any other way than down into one
+/// by its plain name. A yes for a project covers what is done there.
+pub(crate) fn moves_on(command: &str) -> bool {
+    static MOVES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let moves = MOVES.get_or_init(|| regex::Regex::new(r"(?:^|[\s;&|({`])(?:cd|chdir|pushd|popd)(?:[ \t]+([^\s;&|)}`]+))?(?:$|[\s;&|)}`])").unwrap());
+    // As the shell joins a word that was split by quotes or backslashes.
+    let plain: String = command.replace("\\\n", "").chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect();
+    let plain = plain.trim_start();
+    // Where it starts is looked at by itself.
+    let rest = if plain.split_whitespace().next() == Some("cd") { &plain[2..] } else { plain };
+    moves.captures_iter(rest).any(|found| {
+        !found.get(1).is_some_and(|to| {
+            let to = to.as_str();
+            to.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.') && to.chars().all(|c| c.is_ascii_alphanumeric() || "_./@+,=-".contains(c)) && !to.split('/').any(|part| part == "..")
+        })
+    })
+}
+
 /// The folder a command starts in: the working folder, or where a `cd` at its front leads.
 pub(crate) fn starts_in(command: &str, ctx: &ToolCtx) -> Option<std::path::PathBuf> {
     static CD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();

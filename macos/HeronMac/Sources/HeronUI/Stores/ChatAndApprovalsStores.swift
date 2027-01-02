@@ -7,9 +7,16 @@ import HeronCore
 public enum LoadState: Equatable, Sendable {
     case idle, loading, loaded
     case failed(String)
+
+    /// Where a load that didn't finish leaves the page. One the app called off, because the page closed or asked
+    /// again, has nothing to tell the owner: the page just reads again when it next opens.
+    static func after(_ error: Error) -> LoadState { calledOff(error) ? .idle : .failed(describe(error)) }
 }
 
 func describe(_ error: Error) -> String { error.localizedDescription }
+
+/// The app itself stopped the request, so nothing went wrong.
+func calledOff(_ error: Error) -> Bool { error is CancellationError || (error as? URLError)?.code == .cancelled }
 
 // MARK: Chat
 
@@ -399,7 +406,7 @@ public final class ChatStore {
             sessionsError = nil
             // With nothing left in the list, the sidebar needs to know whether there is an archive to offer.
             if conversations.isEmpty, !showsArchived { await loadArchived() }
-        } catch { sessionsError = describe(error) }
+        } catch { if !calledOff(error) { sessionsError = describe(error) } }
     }
 
     // MARK: Sidebar actions
@@ -505,7 +512,7 @@ public final class ChatStore {
     }
 
     public func loadArchived() async {
-        do { archivedSessions = try await client.archivedSessions() } catch { sessionActionError = describe(error) }
+        do { archivedSessions = try await client.archivedSessions() } catch { if !calledOff(error) { sessionActionError = describe(error) } }
     }
 
     /// Returns false, with the reason in `sessionActionError`, when the name was refused.
@@ -1484,7 +1491,7 @@ public final class ChatStore {
             refreshTeam()
         case .allowed(let text, _):
             mutateAssistant { if !$0.notes.contains(text) { $0.notes.append(text) } }
-        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
+        case .usage, .model, .notice, .notification, .presence, .speak, .ringAsk, .ring, .ringEnd, .lookRequest, .agentVoice, .teamSaid, .learned, .verdict, .resync, .feedbackTick, .contextPressure, .sessionHandoff, .artifactChanged, .officeChanged, .focusChanged, .memoryChanged, .visitChanged, .unrestrictedChanged, .browserWaiting:
             break
         }
     }
@@ -1511,7 +1518,14 @@ public final class ApprovalsStore {
     /// Live approvals for conversations other than the open one.
     public private(set) var live: [ApprovalRequest] = []
     /// Parked approvals from schedules and phone turns.
-    public private(set) var parked: [ParkedApproval] = []
+    public private(set) var parked: [ParkedApproval] = [] {
+        didSet {
+            let left = Set(parked.map(\.id))
+            for item in oldValue where !left.contains(item.id) { onParkedEnded?(item.id) }
+        }
+    }
+    /// A parked step was allowed or dismissed, here or elsewhere.
+    @ObservationIgnored var onParkedEnded: ((Int) -> Void)?
     public private(set) var loadState: LoadState = .idle
     /// Why the last answer did not go through, shown at the top of the Inbox until the next one.
     public private(set) var error: String?
@@ -1525,7 +1539,7 @@ public final class ApprovalsStore {
 
     public func load() async {
         loadState = .loading
-        do { parked = try await client.approvals(); loadState = .loaded } catch { loadState = .failed(describe(error)) }
+        do { parked = try await client.approvals(); loadState = .loaded } catch { loadState = .after(error) }
     }
 
     public func add(_ request: ApprovalRequest) {

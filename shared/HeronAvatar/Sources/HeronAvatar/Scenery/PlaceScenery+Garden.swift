@@ -84,7 +84,7 @@ extension PlaceScenery {
     // MARK: Garden meshes
 
     /// One mesh to a surface, so the whole garden costs only a few draws.
-    @MainActor private struct GardenKit {
+    private struct GardenKit {
         var lawn: GardenMesh, soil: GardenMesh, flat: GardenMesh, stone: GardenMesh, brick: GardenMesh, wood: GardenMesh
         var bark: GardenMesh, leaf: GardenMesh, small: GardenMesh, red: GardenMesh, woods: GardenMesh, hills: GardenMesh
         /// Rounded shapes that are copied for stones: eighty faces and twenty.

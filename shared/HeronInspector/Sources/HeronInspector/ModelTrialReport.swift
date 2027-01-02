@@ -78,6 +78,7 @@ public struct ModelTrialReport: Decodable, Sendable, Equatable {
 }
 
 #if os(macOS) || os(iOS)
+import HeronText
 import SwiftUI
 
 public struct ModelTrialResults: View {
@@ -87,13 +88,13 @@ public struct ModelTrialResults: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Estimated usage · \(ModelTrialReport.dollars(report.estimatedTotal))").font(.headline)
+            Text("Estimated usage · \(ModelTrialReport.dollars(report.estimatedTotal))").font(HeronText.headline)
             Text("Each column shows one attempt per task. Missing results stay untested. No default was changed.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(HeronText.callout).foregroundStyle(.secondary)
             HStack(alignment: .top) {
                 Text(verbatim: report.current).frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: report.candidate).frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.headline)
+            }.font(HeronText.headline)
             ForEach(report.rows, id: \.name) { row in
                 Divider()
                 Text("\(row.name) · \(row.change)").bold()
@@ -113,7 +114,7 @@ public struct ModelTrialResults: View {
             Text(ModelTrialReport.dollars(outcome.costUsd))
             Text(outcome.latencyMs.map { "\($0) ms" } ?? "Time unknown")
         }
-        .font(.callout)
+        .font(HeronText.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }

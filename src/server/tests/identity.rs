@@ -250,3 +250,116 @@ async fn description_previews_explain_unsupported_choices_without_saving_them() 
     assert_eq!(phone.json("GET", "/looks", Value::Null).await, before);
     assert_eq!(phone.json("GET", "/place", Value::Null).await["place"]["scene"], "lake");
 }
+
+#[tokio::test]
+async fn an_agent_is_filled_in_from_words_and_saved_only_by_its_owner() {
+    let replies = vec![
+        Message::assistant(r#"{"name":"Penny","title":"Money watcher","personality":"Grumpy but fair.","expertise":["bills"],"look":{"body":"cat"},"mode_ceiling":"yolo"}"#),
+        Message::assistant("no"),
+        Message::assistant("no"),
+        Message::assistant(r#"{"name":"Max","how_it_works":"Only read.","may_do":"readonly"}"#),
+        Message::assistant(r#"{"may_do":"yolo"}"#),
+    ];
+    let h = harness(Arc::new(ScriptedLlm::new(replies)), true, |_| {}).await;
+    let count = |h: &Harness| crate::agents::list(&h.app.store).unwrap().len();
+    let draft = h.json("POST", "/agent-drafts", json!({"words": "a grumpy cat who checks my bills"})).await;
+    assert_eq!((&draft["name"], &draft["starter"], &draft["mode_ceiling"], &draft["look"]["body"]), (&json!("Penny"), &json!("finance"), &json!("ask"), &json!("cat")));
+    assert!(draft["instructions"].as_str().unwrap().ends_with("What the user wants from you: a grumpy cat who checks my bills"));
+    assert_eq!(count(&h), 0, "a draft saves nothing");
+    let made = h.json("POST", "/agents", draft.clone()).await;
+    assert_eq!((&made["name"], &made["mode_ceiling"], &made["identity"]["title"]), (&json!("Penny"), &json!("ask"), &json!("Money watcher")));
+    assert!(!crate::agents::list(&h.app.store).unwrap()[0].rules.is_empty(), "the helper's own rules hold");
+
+    // Without a model a ready-made helper still fits. With neither, Heron says so.
+    let plain = h.json("POST", "/agent-drafts", json!({"words": "someone to fix bugs in my app"})).await;
+    assert_eq!((&plain["name"], &plain["starter"]), (&json!("Bolt"), &json!("builder")));
+    assert!(!plain["note"].as_str().unwrap().is_empty());
+    assert_eq!(h.send("POST", "/agent-drafts", json!({"words": "a pirate"})).await.status, 502);
+    assert_eq!(h.send("POST", "/agent-drafts", json!({"words": " "})).await.status, 400);
+
+    let change = h.json("POST", "/agents/penny/suggest", json!({"words": "call it Max and only let it read"})).await;
+    assert_eq!(change["change"], json!({"name": "Max", "instructions": "Only read.", "mode_ceiling": "readonly"}));
+    assert_eq!(h.json("GET", "/agents", Value::Null).await[1]["name"], "Penny", "a suggestion saves nothing");
+    let saved = h.json("POST", "/agents/penny", change["change"].clone()).await;
+    assert_eq!((&saved["name"], &saved["call_names"], &saved["mode_ceiling"]), (&json!("Max"), &json!(["Max"]), &json!("readonly")));
+    let wider = h.json("POST", "/agents/penny/suggest", json!({"words": "let it do everything"})).await;
+    assert_eq!(wider["change"], json!({}));
+    assert!(!wider["note"].as_str().unwrap().is_empty());
+    assert_eq!(h.send("POST", "/agents/nobody/suggest", json!({"words": "x"})).await.status, 404);
+}
+
+#[tokio::test]
+async fn heron_says_who_would_do_the_work_and_an_archived_agent_comes_back() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    for starter in ["reviewer", "builder"] {
+        h.json("POST", "/agents", json!({"starter": starter})).await;
+    }
+    let pick = h.json("POST", "/agent-picks", json!({"goal": "Build a small site and check it"})).await;
+    assert_eq!((&pick["kind"], &pick["names"]), (&json!("team"), &json!(["Bolt", "Sage"])));
+    assert_eq!((&pick["roles"]["builder"], &pick["roles"]["reviewer"]), (&json!(0), &json!(1)), "each does what it is for");
+    let same = h.json("POST", "/teams/plan", json!({"members": pick["members"]})).await;
+    assert_eq!(same["roles"], pick["roles"]);
+    assert_eq!(h.json("POST", "/agent-picks", json!({"goal": "Fix a bug"})).await["line"], "Bolt does it.");
+    assert_eq!(h.json("POST", "/agent-picks", json!({"goal": "Hello"})).await["kind"], "main");
+
+    assert_eq!(h.send("DELETE", "/agents/heron", Value::Null).await.status, 409);
+    assert_eq!(h.json("DELETE", "/agents/bolt", Value::Null).await, json!({"archived": true}));
+    assert_eq!(h.json("POST", "/agent-picks", json!({"goal": "Fix a bug"})).await["kind"], "main");
+    assert_eq!(h.json("GET", "/archived-agents", Value::Null).await["agents"][0]["name"], "Bolt");
+    assert_eq!(h.json("POST", "/archived-agents/bolt/restore", Value::Null).await["mode_ceiling"], "ask");
+    assert_eq!(h.send("POST", "/archived-agents/bolt/restore", Value::Null).await.status, 404);
+    h.json("DELETE", "/agents/bolt", Value::Null).await;
+    assert_eq!(h.json("DELETE", "/archived-agents/bolt", Value::Null).await, json!({"deleted": true}));
+    assert_eq!(h.json("GET", "/archived-agents", Value::Null).await["agents"], json!([]));
+}
+
+#[tokio::test]
+async fn the_main_agent_answers_with_a_connected_account_and_its_old_key_stays() {
+    let h = harness(scripted(vec![]), true, |c| {
+        c.llm.provider = "http".into();
+        c.llm.base_url = "https://api.openai.com/v1".into();
+        c.llm.model = "gpt-6-luna".into();
+    }).await;
+    h.json("POST", "/settings", json!({"api_key": "sk-old-key"})).await;
+    let groq = h.json("POST", "/accounts", json!({"name": "Groq", "provider": "http", "base_url": "https://api.groq.com/openai/v1", "model": "fast-1", "key": "gsk-new-key"})).await;
+    let claude = h.json("POST", "/accounts", json!({"name": "Claude", "provider": "claude-cli"})).await;
+    let apart = h.json("POST", "/accounts", json!({"name": "Work Claude", "provider": "claude-cli", "separate_login": true})).await;
+    assert_eq!(h.json("GET", "/accounts", Value::Null).await["main"]["account"], Value::Null);
+
+    let now = h.json("POST", "/accounts/main", json!({"account": groq["id"], "model": "big-1"})).await;
+    assert_eq!((&now["account"], &now["model"]), (&groq["id"], &json!("big-1")));
+    assert_eq!(h.app.cfg().api_key().as_deref(), Some("gsk-new-key"));
+    let all = h.json("GET", "/accounts", Value::Null).await;
+    assert!(!all.to_string().contains("-key\""), "no key is shown");
+    let old = all["accounts"].as_array().unwrap().iter().find(|a| a["base_url"] == "https://api.openai.com/v1").expect("the old key became an account").clone();
+
+    assert_eq!(h.json("POST", "/accounts/main", json!({"model": "small-1"})).await["model"], "small-1");
+    assert_eq!(h.send("POST", "/accounts/main", json!({})).await.status, 400);
+    assert_eq!(h.json("POST", "/accounts/main", json!({"account": claude["id"], "model": "opus"})).await["account"], claude["id"]);
+    assert_eq!((h.app.cfg().llm.provider.as_str(), h.app.cfg().llm.cli_model.as_str()), ("claude-cli", "opus"));
+    assert_eq!(h.send("POST", "/accounts/main", json!({"account": apart["id"]})).await.status, 409);
+    assert_eq!(h.send("POST", "/accounts/main", json!({"account": "gone"})).await.status, 404);
+
+    h.json("POST", "/accounts/main", json!({"account": old["id"]})).await;
+    assert_eq!((h.app.cfg().api_key().as_deref(), h.app.cfg().llm.model.as_str()), (Some("sk-old-key"), "gpt-6-luna"));
+    assert_eq!(h.json("GET", "/accounts", Value::Null).await["accounts"].as_array().unwrap().len(), 4, "a key Heron has already is not kept twice");
+}
+
+#[tokio::test]
+async fn an_agents_profile_lists_only_its_own_latest_work() {
+    let h = harness(scripted(vec![]), true, |_| {}).await;
+    let mango = h.json("POST", "/agents", json!({"name": "Mango"})).await["id"].as_str().unwrap().to_string();
+    let chat = |title: &str, agent: Option<&str>| {
+        let id = h.app.store.create_session(title, "user").unwrap();
+        h.app.store.append_message(&id, &Message::user(title)).unwrap();
+        if let Some(a) = agent {
+            h.app.store.kv_set(&format!("session_agent:{id}"), a).unwrap();
+        }
+        id
+    };
+    let (own, heron) = (chat("Sort the bills", Some(&mango)), chat("Hello", None));
+    let of = |list: Value| list["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(of(h.json("GET", &format!("/agents/{mango}/recent"), Value::Null).await), [own]);
+    assert_eq!(of(h.json("GET", "/agents/heron/recent", Value::Null).await), [heron]);
+    assert_eq!(h.send("GET", "/agents/nobody/recent", Value::Null).await.status, 404);
+}

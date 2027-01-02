@@ -24,6 +24,11 @@ public final class OfficeCharacter {
         body.move(pose, seated: seated, time: time, dt: dt, still: still, mouth: mouth)
     }
 
+    /// Gives it something to eat. False when that can't be shown.
+    @discardableResult
+    public func feed(_ treat: AvatarTreat) -> Bool { body.feed(treat) }
+    public var isEating: Bool { body.isEating }
+
     /// The small thing an agent keeps on its desk.
     public static func trinket(_ kind: String, night: Bool) -> SCNNode {
         let s = OfficeShape()

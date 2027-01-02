@@ -67,7 +67,7 @@ public final class VisitCompanionStore {
             try show(answer)
         } catch is CancellationError {
         } catch {
-            if loadID == id { readFailure = describe(error) }
+            if loadID == id, !calledOff(error) { readFailure = describe(error) }
         }
     }
 

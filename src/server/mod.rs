@@ -51,11 +51,13 @@ mod connectors;
 mod channels;
 mod organism;
 mod evolution;
+mod own_code;
 mod self_evolution;
 mod files;
 mod library;
 mod followups;
 mod habits;
+mod stand_in;
 mod inherit;
 mod money;
 mod providers;
@@ -264,6 +266,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(calls::routes())
         .merge(followups::routes())
         .merge(habits::routes())
+        .merge(stand_in::routes())
         .merge(money::routes())
         .merge(looks::routes())
         .merge(visit::routes())
@@ -292,6 +295,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(debug::routes())
         .merge(organism::routes())
         .merge(evolution::routes())
+        .merge(own_code::routes())
         .merge(self_evolution::routes())
         .merge(inherit::routes())
         .route("/self", get(persona_api::get_self))

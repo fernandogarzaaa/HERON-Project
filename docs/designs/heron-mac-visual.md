@@ -109,24 +109,24 @@ Button text on a filled accent is 5.5:1 or higher in every accent and mode. All 
 
 ### Type
 
-The UI uses the system font (SF Pro) through SwiftUI text styles, never fixed point sizes. New York, the system serif (`.fontDesign(.serif)`), appears only in three display places: the Today greeting, first-run headings and empty-state titles. That one serif moment is what gives Heron its personal feel, so it shouldn't spread to lists or controls.
+The UI uses the system font (SF Pro) in the sizes of `shared/HeronText`, never a point size written in a screen and never the system's own text styles. New York, the system serif (`.fontDesign(.serif)`), appears only in three display places: the Today greeting, first-run headings and empty-state titles. That one serif moment is what gives Heron its personal feel, so it shouldn't spread to lists or controls.
 
-| Token | SwiftUI style | Mock size (pt) | Weight | Used for |
+| Token | SwiftUI style | Size at M (pt) | Weight | Used for |
 |---|---|---|---|---|
-| `large` | `.largeTitle`, serif | 26 | Semibold | Today greeting, first-run hero |
-| `title` | `.title`, serif | 22 | Semibold | First-run step titles, Memory heading |
-| `title2` | `.title2` | 17 | Semibold | Sheet titles, empty-state titles (serif) |
-| `title3` | `.title3` | 15 | Semibold | Toolbar title, agent name, section titles |
-| `body` | `.body` | 13 | Regular | Lists, controls, settings |
-| `reading` | `.body` scaled by text size | 14 | Regular | Chat replies and long text |
-| `callout` | `.callout` | 12 | Regular | Descriptions under rows |
-| `sub` | `.subheadline` | 11 | Regular, Semibold for labels | Timestamps, section labels, sidebar counts |
-| `foot` | `.footnote` | 10 | Regular | Fine print |
-| `mono` | `.body.monospaced()` | 12 | Regular | Paths, commands, tool names, approval detail |
+| `large` | `.largeTitle`, serif | 28 | Semibold | Today greeting, first-run hero |
+| `title` | `.title`, serif | 24 | Semibold | First-run step titles, Memory heading |
+| `title2` | `.title2` | 19 | Semibold | Sheet titles, empty-state titles (serif) |
+| `title3` | `.title3` | 17 | Semibold | Toolbar title, agent name, section titles |
+| `body` | `.body` | 14 | Regular | Lists, controls, settings |
+| `reading` | `.body` scaled by text size | 15 | Regular | Chat replies and long text |
+| `callout` | `.callout` | 13 | Regular | Descriptions under rows |
+| `sub` | `.subheadline` | 12 | Regular, Semibold for labels | Timestamps, section labels, sidebar counts |
+| `foot` | `.footnote` | 12 | Regular | Fine print |
+| `mono` | `.body.monospaced()` | 14 | Regular | Paths, commands, tool names, approval detail |
 
 Numbers in counts and times use `.monospacedDigit()`.
 
-**Text size.** The mock sizes are the macOS defaults at the standard size. Settings › Appearance gets a Text size control (S, M, L, XL) that sets `.dynamicTypeSize` on the window, and ⌘+ and ⌘− change it inside a conversation. *U4 to verify:* how far macOS 14 honours `dynamicTypeSize` for each text style, and whether the system's own text size setting reaches the app. The control must work either way, so reading text grows even if the system setting doesn't apply.
+**Text size.** The sizes above are the standard ones, a point or two over the macOS defaults. Settings › Appearance has a Text size control (S, M, L, XL), and ⌘+ and ⌘− change it too. macOS ignores `dynamicTypeSize`, so `HeronText` multiplies every size itself, and nothing to read is under 11 points. A column measured for words uses `HeronText.room`. On iPhone the system's text size rules, one step larger than iOS would draw it.
 
 ### Spacing
 

@@ -49,7 +49,7 @@ public final class CallsStore {
             if answer != list { list = answer }
             loadError = nil
         } catch {
-            loadError = describe(error)
+            if !calledOff(error) { loadError = describe(error) }
         }
         hasLoaded = true
     }

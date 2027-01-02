@@ -120,7 +120,8 @@ final class PhoneInheritStore {
             complete = true
             error = problem
         } catch {
-            guard request == revision, isCurrent else { return }
+            // Called off when the page closed: what was read stays, and there is nothing to tell.
+            guard request == revision, isCurrent, !Task.isCancelled, !(error is CancellationError) else { return }
             complete = false
             snapshot?.sessions = []
             self.error = problem ?? PhoneModel.describe(error)

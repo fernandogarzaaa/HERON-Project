@@ -37,20 +37,33 @@ struct OfficeView: View {
         })
     }
 
+    private var editButton: some View {
+        Button { store.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
+            .buttonStyle(ScenePillStyle())
+            .padding(4)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+            .fixedSize()
+    }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if let place = store.visibleVisit {
-                MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
+                MacVisitStage(visit: place, wardrobe: store.visit.wardrobe, still: reduceMotion, guests: store.guests, onGuest: { store.pickedID = $0 },
+                              feedTick: store.visit.feedTick, treat: store.visit.lastTreat,
                               weather: model.lake.day?.weather,
                               speechLevel: { model.audio.mouth(for: NamedAgent.defaultID, at: CACurrentMediaTime() + 1 / 60)?.open ?? 0 }, // Seen a frame from now.
                               onProp: { model.runOfficeProp($0) })
             } else {
-                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: room.plan, hands: hands,
-                                weather: model.lake.day?.weather, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
+                OfficeSceneView(now: store.shown.hearing(model.agents.voices), picked: store.pickedID, cardWidth: cardWidth, plan: store.plan, hands: hands,
+                                weather: model.lake.day?.weather, feedTick: store.visit.feedTick, treat: store.visit.lastTreat?.model, onPick: { store.pickedID = $0 }, onProp: { model.runOfficeProp($0) })
             }
             if !room.isEditing {
-                MacVisitControls(store: store.visit)
-                    .frame(maxWidth: 720)
+                CornerPair(spacing: Spacing.s2) {
+                    MacVisitControls(store: store.visit)
+                        .frame(maxWidth: 720)
+                    if room.plan != nil, store.pickedID == nil { editButton }
+                }
                     .padding(Spacing.s4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 LivingWorldBar(model: model)
@@ -58,7 +71,7 @@ struct OfficeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
             if room.isEditing {
-                OfficeDecorator(room: room)
+                OfficeDecorator(room: room, done: { store.finishEditing() })
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 12)))
@@ -69,15 +82,8 @@ struct OfficeView: View {
                         .padding(.trailing, cardWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-            } else if room.plan != nil, store.pickedID == nil || store.visibleVisit != nil {
-                Button { room.edit() } label: { Label("Edit team room", systemImage: "square.and.pencil") }
-                    .buttonStyle(ScenePillStyle())
-                    .padding(4)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
-                    .padding(Spacing.s4)
             }
-            if !room.isEditing, store.visibleVisit == nil, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
+            if !room.isEditing, let agent = store.shown.hearing(model.agents.voices).agents.first(where: { $0.id == store.pickedID }) {
                 card(agent)
                     .frame(width: Self.cardWidth)
                     .padding(Spacing.s4)
@@ -126,7 +132,7 @@ struct OfficeView: View {
 
     /// Escape closes one thing at a time: the chosen piece, then the panel, or the agent's card.
     private func stepBack() {
-        if room.picked != nil { room.pick(nil) } else if room.isEditing { room.finish() } else { store.pickedID = nil }
+        if room.picked != nil { room.pick(nil) } else if room.isEditing { store.finishEditing() } else { store.pickedID = nil }
     }
 
     // MARK: The card
@@ -218,5 +224,39 @@ struct OfficeView: View {
         model.newConversation()
         if !model.agents.agents.contains(where: { $0.id == id }) { await model.agents.load() }
         if let agent = model.agents.agents.first(where: { $0.id == id }) { model.chat.select(agent) }
+    }
+}
+
+/// Two things in the top corners. The second one goes below the first when a narrow window or larger text leaves no
+/// room beside it, so neither covers the other.
+struct CornerPair: Layout {
+    var spacing: CGFloat
+
+    static func isBeside(_ first: CGFloat, _ second: CGFloat, spacing: CGFloat, in width: CGFloat) -> Bool {
+        first + spacing + second <= width
+    }
+
+    private func sizes(_ subviews: Subviews, in width: CGFloat) -> (first: CGSize, second: CGSize, beside: Bool) {
+        let second = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified) : .zero
+        let wanted = subviews[0].sizeThatFits(.unspecified).width
+        let beside = subviews.count < 2 || Self.isBeside(wanted, second.width, spacing: spacing, in: width)
+        let room = beside && subviews.count > 1 ? width - spacing - second.width : width
+        return (subviews[0].sizeThatFits(ProposedViewSize(width: room, height: nil)), second, beside)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let width = proposal.width ?? subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width + spacing }
+        let (first, second, beside) = sizes(subviews, in: width)
+        return CGSize(width: width, height: beside ? max(first.height, second.height) : first.height + spacing + second.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let (first, second, beside) = sizes(subviews, in: bounds.width)
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(first))
+        guard subviews.count > 1 else { return }
+        subviews[1].place(at: CGPoint(x: bounds.maxX - second.width, y: beside ? bounds.minY : bounds.minY + first.height + spacing),
+                          proposal: ProposedViewSize(second))
     }
 }

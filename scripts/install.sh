@@ -2,14 +2,14 @@
 # Heron installer for macOS and Linux. Downloads the release for your computer, checks it against
 # the published checksums, and installs it for the current user.
 #
-#   curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.3/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/fernandogarzaaa/HERON-Project/v0.4.4/scripts/install.sh | sh
 #
 # Set HERON_VERSION to install a different release (default below). On a Mac it installs only a Heron signed by
 # its developer and notarized by Apple.
 set -eu
 # Everything is in a function that the last line calls, so a script that arrives cut short does nothing.
 main() {
-VERSION="${HERON_VERSION:-v0.4.3}"
+VERSION="${HERON_VERSION:-v0.4.4}"
 BASE="${HERON_DOWNLOAD_BASE:-https://github.com/fernandogarzaaa/HERON-Project/releases/download/$VERSION}"
 TMP=$(mktemp -d)
 MOUNT="" NEW="" OLD="" APP=""

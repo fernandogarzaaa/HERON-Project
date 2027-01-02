@@ -225,7 +225,7 @@ struct AgentLinkConsentView: View {
         [
             "The camera checks whether someone is at the desk. Only a face count is used. No picture is kept.",
             "The microphone listens only while someone is at the desk, and turns what it hears into text on this Mac. No audio is recorded.",
-            "\(name) answers out loud, and says a few things on its own: your morning brief, a meeting five minutes before it starts, and urgent email.",
+            "\(name) answers out loud, and says a few things on its own: your morning brief, a meeting five minutes before it starts, and urgent email. You can turn each off in Settings › General.",
             "Screen Recording is used only to read browser window titles, so \(name) can notice a Google Meet call and stop listening. It never captures the screen, and no title is kept or sent anywhere. It is optional: without it Agent Link works, and only that rule is off.",
             "What \(name) hears is treated as outside content until it can tell it is you. Anything that changes or sends something still asks you first, and nothing you say can approve it.",
             "Pause, Not now and the off switch are in the menu bar. Everything stops when the screen locks.",

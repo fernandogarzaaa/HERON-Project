@@ -174,7 +174,7 @@ public final class PluginsStore {
             if step == nil { show(nil) }
             clearLists()
             isStale = true
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 
@@ -228,7 +228,7 @@ public final class PluginsStore {
             let answer = try await client.plugins(.directory(words), as: FoundApps.self)
             if turn == mine, words == search.trimmingCharacters(in: .whitespacesAndNewlines) { found = answer.found }
         } catch {
-            if turn == mine { directoryError = describe(error) }
+            if turn == mine, !calledOff(error) { directoryError = describe(error) }
         }
     }
 

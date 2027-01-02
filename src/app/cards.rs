@@ -278,7 +278,7 @@ impl App {
         match self.delivery(&cfg) {
             super::Delivery::Command => super::notify_with_command(&cfg.agent.notify_command, &title, &body),
             super::Delivery::NativeApp => {
-                self.events.publish("", "", serde_json::json!({"type": "notification", "title": title, "body": super::notification_body(&body), "kind": "suggestion", "priority": "normal", "suggestion_id": card}));
+                self.publish_notification(&cfg, serde_json::json!({"type": "notification", "title": title, "body": super::notification_body(&body), "kind": "suggestion", "priority": "normal", "suggestion_id": card}));
             }
             super::Delivery::InboxOnly => {}
         }

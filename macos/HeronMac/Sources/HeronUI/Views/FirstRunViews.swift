@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronText
 
 // MARK: Chrome
 
@@ -38,7 +39,7 @@ struct SandboxStatusCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: Spacing.s3) {
             Image(systemName: on ? "lock.shield" : "exclamationmark.triangle")
-                .font(.title2).foregroundStyle(on ? theme.ok : theme.danger).frame(width: 28)
+                .font(HeronFont.plain(.title2)).foregroundStyle(on ? theme.ok : theme.danger).frame(width: 28)
             if on {
                 (Text("Sandbox is on. ").fontWeight(.semibold) + Text("Commands and CLI models run inside the macOS sandbox. They can read your working folder, and nothing outside it unless you allow it."))
                     .foregroundStyle(theme.ink)
@@ -247,7 +248,7 @@ struct AppearancePickers: View {
                                            image: style == .image ? DisplayPreferences.avatarImage() : nil)
                                 Text(style.title).font(HeronFont.sub).foregroundStyle(theme.ink)
                             }
-                            .padding(Spacing.s3).frame(width: 88)
+                            .padding(Spacing.s3).frame(width: HeronText.room(88))
                             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(selected ? theme.accentSoft : theme.surface))
                             .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                                 .stroke(selected ? theme.accent : theme.cardBorder, lineWidth: selected ? 2 : 1))

@@ -160,15 +160,16 @@ public struct LakeLife {
         }
     }
 
-    /// The rod Heron holds while the owner focuses, at Heron's feet.
+    /// What Heron has with it, at Heron's feet: a rod while it works, a book while the owner focuses.
     public func drawRod(_ ctx: GraphicsContext, at feet: CGPoint, scale: Double = 1) {
-        if day.focus.until != nil { draw(art?.grown["rod"], ctx, feet, scale) }
+        let thing = day.heron == "working" ? "rod" : day.focus.until != nil ? "book" : nil
+        if let thing { draw(art?.grown[thing], ctx, feet, scale) }
     }
 
     // MARK: In the air
 
     /// Whether anything falls or hangs in the air.
-    var hasAir: Bool { (air?.fog ?? 0) > 0.3 || falling != nil }
+    public var hasAir: Bool { (air?.fog ?? 0) > 0.3 || falling != nil }
 
     private var falling: (kind: String, LakePictures.Falls)? {
         let kind = ["rain", "snow"].contains(day.weather) ? day.weather : day.season

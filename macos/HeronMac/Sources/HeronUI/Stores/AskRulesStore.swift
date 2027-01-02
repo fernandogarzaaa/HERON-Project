@@ -27,7 +27,7 @@ public final class AskRulesStore {
             rules = try await client.askRules()
             loadState = .loaded
         } catch {
-            loadState = .failed(describe(error))
+            loadState = .after(error)
         }
     }
 

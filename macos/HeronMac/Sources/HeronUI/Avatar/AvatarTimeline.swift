@@ -4,11 +4,12 @@ import SwiftUI
 struct AvatarTimeline<Content: View>: View {
     let draw: (TimeInterval) -> Content
     @State private var visible = false
+    @Environment(\.scenesRest) private var rests
 
     var body: some View {
         ZStack {
             if visible {
-                TimelineView(.animation) { draw($0.date.timeIntervalSinceReferenceDate) }
+                TimelineView(.animation(paused: rests)) { draw($0.date.timeIntervalSinceReferenceDate) }
             } else {
                 draw(0)
             }

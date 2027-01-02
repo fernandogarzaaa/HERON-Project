@@ -134,6 +134,10 @@ test('a current design saves once and keeps text typed while waiting', async () 
   assert.equal(room.words.value, 'Add a lamp');
 });
 
+const openAdd = get => { get('a-list').querySelector('.add').onclick(); return get('sheet-in'); };
+const starterTiles = sheet => sheet.querySelector('.tiles-a').querySelectorAll('button');
+const who = (get, text) => get('w-who-box').querySelectorAll('button').find(b => b.textContent.startsWith(text)).onclick();
+
 async function openApp(routes = {}, window = {}, setTimer = () => {}, Clock = Date, repeat = () => {}) {
   const controls = new Map();
   for (const [, tag, attrs, id] of html.matchAll(/<(\w+)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
@@ -644,13 +648,11 @@ test('a starter uses a free name, sends its id and cannot raise the desktop ceil
   };
   const { get, show, sent } = await openApp(routes);
   await show('agents');
-  assert.equal(get('a-list').querySelector('h4').textContent, 'Pip');
-  const pick = get('a-starter');
-  assert.ok(pick.options.some(o => o.value === 'planner'));
-  pick.value = 'planner';
-  pick.onchange();
-  assert.equal(get('a-name').value, 'Pip 3');
-  await get('a-add').onsubmit(submit);
+  assert.equal(get('a-list').querySelector('.acard').querySelector('b').textContent, 'Pip');
+  const add = openAdd(get);
+  starterTiles(add)[0].onclick();
+  assert.equal(add.querySelector('.drafted').querySelectorAll('input')[0].value, 'Pip 3');
+  await add.querySelector('.drafted').onsubmit(submit);
   assert.deepEqual(sent('POST /agents'), [{
     name: 'Pip 3', starter: 'planner', mode_ceiling: 'readonly', look: { body: 'owl' },
     identity: { title: 'Planner', personality: 'Calm', expertise: ['planning'] },
@@ -662,19 +664,19 @@ test('a failed template request leaves manual creation available and retry prese
   const routes = { 'GET /agent-starters': { error: 'Template list offline' }, 'POST /agents': { id: 'robin' } };
   const { get, show, sent } = await openApp(routes);
   await show('agents');
-  assert.match(get('a-starter-error').textContent, /Template list offline/);
-  const name = get('a-name');
-  name.value = 'Robin';
-  name.oninput();
+  const add = openAdd(get), name = () => add.querySelector('.drafted').querySelectorAll('input')[0];
+  await settle();
+  assert.match(add.textContent, /Template list offline/);
+  add.button('Start empty').onclick();
+  name().value = 'Robin';
+  name().oninput();
   routes['GET /agent-starters'] = [planner];
-  await get('a-starter-retry').onclick();
-  const pick = get('a-starter');
-  pick.value = 'planner';
-  pick.onchange();
-  assert.equal(name.value, 'Robin');
-  pick.value = '';
-  pick.onchange();
-  await get('a-add').onsubmit(submit);
+  await add.button('Retry templates').onclick();
+  assert.doesNotMatch(add.textContent, /Template list offline/);
+  starterTiles(add)[0].onclick();
+  assert.equal(name().value, 'Robin');
+  add.button('Start empty').onclick();
+  await add.querySelector('.drafted').onsubmit(submit);
   assert.deepEqual(sent('POST /agents'), [{ name: 'Robin' }]);
 });
 
@@ -1707,6 +1709,54 @@ for (const { view, url, toggle, box, prefix, data } of [
     assert.equal(field().value, view === 'bills' ? 'Please cancel.' : 'Which day?');
   });
 }
+test('a statement is added with its password, and a month shows its payments', async () => {
+  const empty = { on: false, can_read_mail: false, days: 3, a_month: [], bills: [], statements: { accounts: [], in_chat: false, problem: null } };
+  const account = { id: 'a1', name: 'GCash', currency: 'PHP', from: '2026-05-01', to: '2026-05-27', unsure: 1, months: [{ month: '2026-05', money_in: 500000, money_out: 9900, rows: 2 }] };
+  const routes = { 'GET /bills': empty, 'POST /statements': { error: 'That password doesn’t open this file.' },
+    'GET /statements/a1/2026-05': { rows: [{ day: '2026-05-27', cents: -9900, balance: 1, what: 'Load <b>', sure: true }] } };
+  class FileReader { readAsDataURL() { this.result = 'data:application/pdf;base64,JVBERg=='; this.onload(); } }
+  const { show, get, sent } = await openApp(routes, { FileReader });
+  await show('bills');
+  await get('st-add').onclick();
+  assert.match(get('st-err').textContent, /Choose a statement/);
+  get('st-file').files = [{ name: 'history.pdf' }];
+  get('st-password').value = 'delacruz0002';
+  await get('st-add').onclick();
+  assert.match(get('st-err').textContent, /doesn’t open/);
+  assert.equal(get('st-password').value, 'delacruz0002');
+  routes['POST /statements'] = { ...empty, statements: { accounts: [account], in_chat: false, problem: null }, added: { account: 'GCash', added: 2, known: 0, skipped: 0, adds_up: true } };
+  await get('st-add').onclick();
+  assert.deepEqual(sent('POST /statements').at(-1), { data: 'JVBERg==', file: 'history.pdf', password: 'delacruz0002', account: '' });
+  assert.equal(get('st-password').value, '');
+  assert.match(get('st-note').textContent, /Added 2 payments to GCash. The balances add up/);
+  const month = get('st-accounts').querySelectorAll('details')[0];
+  month.open = true;
+  await month.ontoggle();
+  assert.match(get('st-accounts').textContent, /5,000.00 in/);
+  assert.match(get('st-accounts').textContent, /out .*99.00, Load <b>/);
+});
+test('locked statements from the mail are opened with a password that is sent once', async () => {
+  const mail = { on: false, ready: true, looked_at: 0, note: '', waiting: [], left: [] };
+  const page = (m, more) => ({ on: false, can_read_mail: true, days: 3, a_month: [], bills: [], statements: { accounts: [], in_chat: false, problem: null, mail: { ...mail, ...m } }, ...more });
+  const waiting = [{ bank: 'GCash', files: 3, at: 1767200000 }], left = [{ id: 'f1', bank: 'BPI', at: 1767100000, why: 'Not a <b>statement.' }];
+  const routes = { 'GET /bills': page({}), 'POST /bills': page({ on: true, waiting, left }), 'POST /statement-mail': { error: 'That password opens none of these files.' }, 'DELETE /statement-mail/f1': page({ on: true, waiting }) };
+  const { show, get, sent } = await openApp(routes);
+  await show('bills');
+  get('st-mail').checked = true;
+  await get('st-mail').onchange({ target: get('st-mail') });
+  assert.deepEqual(sent('POST /bills').at(-1), { statements_mail: true });
+  assert.match(get('st-waiting').textContent, /GCash: 3 statements locked/);
+  assert.match(get('st-left-list').textContent, /BPI, .*: Not a <b>statement\./);
+  const form = () => get('st-waiting').querySelectorAll('form')[0], press = () => form().onsubmit({ preventDefault() {} });
+  form().querySelector('input').value = 'delacruz0002';
+  await press();
+  assert.match(get('st-waiting').textContent, /opens none/);
+  routes['POST /statement-mail'] = page({ on: true }, { opened: { files: 2, payments: 28, left: 0, wrong: 1, more: 0 } });
+  await press();
+  assert.deepEqual(sent('POST /statement-mail').at(-1), { bank: 'GCash', password: 'delacruz0002' });
+  assert.match(get('st-mail-note').textContent, /Opened 2 statements from GCash and added 28 payments\. 1 file needs another password\./);
+  assert.equal(get('st-waiting').textContent, '');
+});
 const permission = setting => ({ name: 'shell', about: 'Run a command', setting, always_safe: false });
 
 test('a rejected permission restores the last saved value and explains why', async () => {
@@ -4003,6 +4053,8 @@ test('a team starts once even when its members or goal change meanwhile', async 
     'GET /accounts': { accounts, clis: [], presets: [] }, 'POST /teams/plan': plan, 'POST /teams': () => new Promise(resolve => { finish = resolve; }),
   });
   await show('agents');
+  who(get, 'Choose the team yourself');
+  await settle();
   get('t-goal').value = 'Add a dark mode';
   const first = get('t-new').onsubmit(submit);
   const box = get('t-picks').querySelectorAll('input').at(-1);
@@ -4343,4 +4395,250 @@ test('two characters with the same look move apart once each is told whose it is
   assert.equal(alike(), 600);
   assert.equal(alike(undefined, ''), 600);
   assert.ok(alike('planner', 'reviewer') < 60);
+});
+
+const bolt = { id: 'bolt', name: 'Bolt', call_names: ['Bolt'], instructions: 'Make small changes.', mode_ceiling: 'ask', account: null, model: null, identity: { title: 'Writes code', personality: 'Direct', expertise: ['code'] }, look: { body: 'dragon' } };
+const sage = { ...bolt, id: 'sage', name: 'Sage', call_names: ['Sage'], identity: { title: 'Checks work', personality: '', expertise: [] } };
+const aiAccounts = (main = { account: 'g', name: 'Gemini', model: 'flash' }) => ({ clis: [], presets: [], main,
+  accounts: [{ id: 'c', name: 'Claude', model: 'opus', provider_name: 'Claude Code' }, { id: 'g', name: 'Gemini', model: 'flash', provider_name: 'Google' }] });
+const team = { kind: 'team', members: [{ agent: 'bolt' }, { agent: 'sage' }], names: ['Bolt', 'Sage'], roles: { lead: 0, builder: 0, reviewer: 1, researcher: 1 }, line: 'Bolt builds it, Sage checks it.' };
+const teamPlan = { benchmarks_read: '2026', roles: { lead: 1, builder: 1, reviewer: 0, researcher: 0 },
+  members: ['Bolt', 'Sage'].map(name => ({ name, strengths: ['planning', 'building', 'reviewing', 'researching'].map(skill => ({ skill, evidence: [] })) })) };
+const agentRoutes = more => ({ 'GET /agents': [{ id: 'heron', name: 'Pip', look: { body: 'heron' } }, bolt, sage].map(a => ({ ...a })), 'GET /accounts': aiAccounts(), 'POST /teams/plan': teamPlan, ...more });
+const profile = (get, at) => { get('a-list').querySelectorAll('.open')[at].onclick(); return get('sheet-in'); };
+const type = (get, words) => { get('t-goal').value = words; get('t-goal').oninput(); };
+
+test('the pick shows after typing pauses, drops a stale answer, and Change ticks the same team and roles', async () => {
+  const timers = [], answers = [];
+  const { get, show, sent } = await openApp(agentRoutes({ 'POST /agent-picks': () => new Promise(resolve => answers.push(resolve)) }), {}, f => { timers.push(f); });
+  await show('agents');
+  const pause = () => timers.splice(0).forEach(f => f());
+  type(get, 'Add a dark'); pause();
+  type(get, 'Add a dark mode');
+  answers.shift()({ ...team, line: 'Old answer.' });
+  await settle();
+  assert.equal(get('w-pick').hidden, true);
+  pause(); answers.shift()(team); await settle();
+  assert.equal(get('w-pick').hidden, false);
+  assert.match(get('w-pick').textContent, /Bolt builds it, Sage checks it\./);
+  assert.deepEqual(sent('POST /agent-picks').map(b => b.goal), ['Add a dark', 'Add a dark mode']);
+  get('w-pick').button('Change').onclick();
+  await settle();
+  assert.equal(get('w-team').hidden, false);
+  const ticked = get('t-picks').querySelectorAll('label').filter(l => l.querySelector('input').checked);
+  assert.deepEqual(ticked.map(l => l.querySelector('div').children[0]), ['Bolt', 'Sage']);
+  assert.deepEqual(get('t-roles').querySelectorAll('select').map(s => s.value), ['0', '0', '1', '1']);
+  assert.match(get('t-copy').textContent, /Work in its own copy of a project/);
+  assert.equal(get('t-copy').querySelector('input').checked, false);
+});
+
+for (const [kind, answer, to, kept] of [
+  ['the main agent', { kind: 'main', members: [], names: [], roles: null, line: 'Pip does it.' }, {}, 'Fix the sign-in'],
+  ['one agent', { kind: 'agent', members: [{ agent: 'bolt' }], names: ['Bolt'], roles: null, line: 'Bolt does it.' }, { agent: 'bolt' }, '@Bolt Fix the sign-in'],
+]) {
+  test('Start gives ' + kind + ' the words once, asks for the pick if it has none, and keeps them on failure', async () => {
+    const { get, show, sent } = await openApp(agentRoutes({ 'POST /agent-picks': answer, 'POST /chat': { error: 'Offline' } }));
+    await show('agents');
+    get('t-goal').value = 'Fix the sign-in';
+    const first = get('t-new').onsubmit(submit);
+    await get('t-new').onsubmit(submit);
+    await first;
+    await settle();
+    assert.equal(sent('POST /agent-picks').length, 1);
+    assert.deepEqual(sent('POST /chat'), [{ session_id: null, message: 'Fix the sign-in', ...to, attachments: [] }]);
+    assert.equal(get('thread').querySelector('.you').textContent, 'Fix the sign-in');
+    assert.equal(get('input').value, kept);
+    assert.match(get('thread').textContent, /Offline/);
+    assert.equal(sent('POST /teams').length, 0);
+  });
+}
+
+test('Start sends a picked team its members and roles once', async () => {
+  const routes = agentRoutes({ 'POST /agent-picks': team, 'POST /teams': { error: 'Not now' } });
+  const { get, show, sent } = await openApp(routes);
+  await show('agents');
+  get('t-goal').value = 'Add a dark mode';
+  await get('t-new').onsubmit(submit);
+  assert.match(get('t-err').textContent, /Not now/);
+  assert.equal(get('t-goal').value, 'Add a dark mode');
+  assert.deepEqual(sent('POST /teams'), [{ goal: 'Add a dark mode', members: team.members, roles: team.roles }]);
+  assert.equal(sent('POST /chat').length, 0);
+});
+
+test('Start keeps the words when no pick can be had, and a named agent needs none', async () => {
+  const { get, show, sent } = await openApp(agentRoutes({ 'POST /chat': { error: 'Offline' } }));
+  await show('agents');
+  get('t-goal').value = 'Check it';
+  await get('t-new').onsubmit(submit);
+  assert.match(get('t-err').textContent, /Nothing was started/);
+  assert.equal(get('t-goal').value, 'Check it');
+  assert.equal(sent('POST /chat').length, 0);
+  who(get, 'Sage');
+  await get('t-new').onsubmit(submit);
+  await settle();
+  assert.deepEqual(sent('POST /chat').map(b => [b.agent, b.message]), [['sage', 'Check it']]);
+  assert.equal(sent('POST /agent-picks').length, 1);
+});
+
+// The pickers save once a choice has stood for a moment.
+async function profileApp(more) {
+  const timers = [], routes = agentRoutes(more);
+  const app = await openApp(routes, {}, f => { timers.push(f); });
+  await app.show('agents');
+  const pause = async () => { timers.splice(0).forEach(f => f()); await settle(); };
+  const choose = async (select, value) => { select.value = value; select.onchange(); await pause(); };
+  const open = at => { const sheet = profile(app.get, at), [provider, model] = sheet.querySelectorAll('select'); return { sheet, provider, model, name: sheet.querySelectorAll('input')[0] }; };
+  return { ...app, routes, pause, choose, open };
+}
+const offers = select => select.options.map(o => o.textContent);
+
+test('a profile saves an agent\'s provider and model, and shows the old one when that fails', async () => {
+  const { get, routes, sent, choose, open } = await profileApp({ 'POST /agents/bolt': { error: 'Disk full' }, 'POST /accounts/c/check': { ready: true, models: ['opus', 'sonnet'] } });
+  const { sheet, provider, model, name } = open(1);
+  assert.deepEqual(offers(provider), ['Same as Pip', 'Claude', 'Gemini', 'Connect another…']);
+  assert.deepEqual(offers(model), ['Same as Pip', 'Another model…']);
+  await choose(provider, 'c');
+  assert.equal(provider.value, '');
+  assert.match(sheet.textContent, /Not saved\. Disk full/);
+  routes['POST /agents/bolt'] = { ...bolt, account: 'c' };
+  await choose(provider, 'c');
+  assert.equal(provider.value, 'c');
+  model.onpointerdown(); await settle();
+  assert.deepEqual(offers(model), ['Its usual model', 'opus', 'sonnet', 'Another model…']);
+  routes['POST /agents/bolt'] = { error: 'Disk full' };
+  await choose(model, 'sonnet');
+  assert.equal(model.value, '');
+  await choose(model, '+');
+  const typed = name.closest('label');
+  assert.equal(typed.hidden, false);
+  routes['POST /agents/bolt'] = { ...bolt, account: 'c', model: 'my-own' };
+  name.value = ' my-own '; name.onkeydown({ key: 'Enter', preventDefault() {} }); name.onblur(); await settle();
+  assert.equal(typed.hidden, true);
+  assert.equal(model.value, 'my-own');
+  assert.deepEqual(offers(model), ['Its usual model', 'my-own', 'opus', 'sonnet', 'Another model…']);
+  assert.deepEqual(sent('POST /agents/bolt'), [{ account: 'c', model: '' }, { account: 'c', model: '' }, { account: 'c', model: 'sonnet' }, { account: 'c', model: 'my-own' }]);
+  await choose(provider, '+');
+  assert.equal(get('acc').open, true);
+  assert.equal(provider.value, 'c');
+});
+
+test('arrowing through a closed picker saves only where it stops, on a pause or on leaving', async () => {
+  const { sent, pause, open } = await profileApp({ 'POST /agents/bolt': { ...bolt, account: 'g' }, 'POST /accounts/models': { models: ['big', 'small'] } });
+  const { provider, model } = open(1);
+  model.onkeydown({ key: 'ArrowDown' }); await settle();
+  for (const value of ['big', 'small']) { model.value = value; model.onchange(); }
+  model.value = ''; model.onchange();
+  await pause();
+  assert.deepEqual(sent('POST /agents/bolt'), [], 'back where it was');
+  for (const value of ['c', 'g']) { provider.value = value; provider.onchange(); }
+  assert.deepEqual(sent('POST /agents/bolt'), []);
+  provider.onblur(); await settle();
+  await pause();
+  assert.deepEqual(sent('POST /agents/bolt'), [{ account: 'g', model: '' }]);
+});
+
+test('the main agent\'s profile saves through its own route and rolls back a refusal', async () => {
+  const { routes, sent, choose, open } = await profileApp({ 'POST /accounts/main': { error: 'That account is not ready.' }, 'POST /accounts/g/check': { ready: true, models: ['flash', 'pro'] } });
+  const { sheet, provider, model } = open(0);
+  assert.equal(provider.value, 'g');
+  assert.equal(model.value, 'flash');
+  await choose(provider, 'c');
+  assert.equal(provider.value, 'g');
+  assert.match(sheet.textContent, /Not saved\. That account is not ready\./);
+  routes['POST /accounts/main'] = { account: 'g', name: 'Gemini', model: 'pro' };
+  model.onpointerdown(); await settle();
+  await choose(model, 'pro');
+  assert.equal(model.value, 'pro');
+  assert.deepEqual(sent('POST /accounts/main'), [{ account: 'c', model: '' }, { account: '', model: 'pro' }]);
+});
+
+test('a described change is shown first and saved only with Use it', async () => {
+  const change = { instructions: 'Write a test for every change.' };
+  const { get, show, sent } = await openApp(agentRoutes({ 'POST /agents/bolt/suggest': { change, note: '' }, 'POST /agents/bolt': { ...bolt, ...change } }));
+  await show('agents');
+  const sheet = profile(get, 1), words = sheet.querySelectorAll('textarea')[0], form = words.closest('form');
+  words.value = 'Be stricter about tests';
+  await form.onsubmit(submit);
+  assert.match(sheet.querySelector('.change').textContent, /Now: Make small changes\.\nNew: Write a test/);
+  sheet.button('No, thanks').onclick();
+  assert.equal(sheet.querySelector('.change'), undefined);
+  await form.onsubmit(submit);
+  assert.deepEqual(sent('POST /agents/bolt'), []);
+  await sheet.button('Use it').onclick();
+  assert.deepEqual(sent('POST /agents/bolt'), [change]);
+});
+
+test('the team shown is the ticked one, and a missing score is said once', async () => {
+  const planFor = members => ({ benchmarks_read: '2026', roles: { lead: 0, builder: 0, reviewer: members.length - 1, researcher: 0 },
+    members: members.map(m => ({ name: m.agent || m.account, strengths: ['planning', 'building', 'reviewing', 'researching'].map(skill => ({ skill, evidence: [] })) })) });
+  let app;
+  app = await openApp(agentRoutes({ 'POST /teams/plan': () => planFor(app.sent('POST /teams/plan').at(-1).members) }));
+  const { get } = app;
+  await app.show('agents'); who(get, 'Choose the team yourself'); await settle();
+  const ticked = get('t-picks').querySelectorAll('label').filter(l => l.querySelector('input').checked);
+  const members = app.sent('POST /teams/plan').at(-1).members;
+  assert.equal(members.length, ticked.length);
+  const names = planFor(members).members.map(m => m.name);
+  for (const select of get('t-roles').querySelectorAll('select')) assert.deepEqual(select.children.map(o => o.textContent), names);
+  assert.equal(get('t-roles').textContent.split('No published score').length - 1, 1);
+  assert.doesNotMatch(get('t-picks').textContent, /default model|Provider in Settings/);
+});
+
+test('a drafted agent is not added before its button', async () => {
+  const draft = { name: 'Bramble', identity: { title: 'Watches bills', personality: 'Precise', expertise: ['bills'] }, look: { body: 'bear' }, instructions: 'Watch the bills.', mode_ceiling: 'ask', starter: 'finance', note: 'Check the title.' };
+  const { get, show, sent } = await openApp(agentRoutes({ 'POST /agent-drafts': draft, 'POST /agents': { id: 'bramble' } }));
+  await show('agents');
+  const add = openAdd(get), words = add.querySelectorAll('textarea')[0];
+  words.value = 'Someone for my bills';
+  await words.closest('form').onsubmit(submit);
+  assert.deepEqual(sent('POST /agent-drafts'), [{ words: 'Someone for my bills' }]);
+  assert.match(add.textContent, /Check the title\./);
+  assert.deepEqual(sent('POST /agents'), []);
+  add.button('Add Bramble');
+  await add.querySelector('.drafted').onsubmit(submit);
+  const { note, ...body } = draft;
+  assert.deepEqual(sent('POST /agents'), [body]);
+});
+
+test('an agent is archived by name, brought back, and deleted for good only on a yes', async () => {
+  const asked = [], window = { confirm: text => { asked.push(text); return !/for good/.test(text) || window.sure; } };
+  const away = { 'GET /archived-agents': { agents: [] } };
+  const routes = agentRoutes({ 'GET /archived-agents': () => away['GET /archived-agents'], 'DELETE /agents/bolt': { archived: true },
+    'POST /archived-agents/bolt/restore': bolt, 'DELETE /archived-agents/bolt': { deleted: true } });
+  const { get, show, sent } = await openApp(routes, window);
+  await show('agents');
+  assert.equal(get('a-old').hidden, true);
+  away['GET /archived-agents'] = { agents: [{ id: 'bolt', name: 'Bolt', title: 'Writes code' }] };
+  get('a-list').querySelectorAll('.pop')[1].button('Archive').onclick();
+  await settle();
+  assert.match(asked[0], /Archive Bolt\? You can bring it back/);
+  assert.equal(sent('DELETE /agents/bolt').length, 1);
+  assert.equal(get('a-old').hidden, false);
+  assert.equal(get('a-old-n').textContent, 'Archived agents (1)');
+  await get('a-old-list').button('Bring back').onclick();
+  assert.equal(sent('POST /archived-agents/bolt/restore').length, 1);
+  await get('a-old-list').button('Delete for good').onclick();
+  assert.match(asked.at(-1), /Delete Bolt for good/);
+  assert.equal(sent('DELETE /archived-agents/bolt').length, 0);
+  window.sure = true;
+  await get('a-old-list').button('Delete for good').onclick();
+  assert.equal(sent('DELETE /archived-agents/bolt').length, 1);
+});
+
+test('cards tell who waits or works, group work is one list, and accounts are one line', async () => {
+  const { get, show } = await openApp(agentRoutes({
+    'GET /office': { agents: [{ id: 'heron', state: 'idle' }, { id: 'bolt', state: 'working', session_id: 's1' }, { id: 'sage', state: 'waiting', session_id: 's2' }] },
+    'GET /sessions?include_scheduled=true': [{ id: 's1', title: 'Sign-in page', updated_at: 5 }],
+    'GET /teams': { teams: [{ session_id: 's1', title: 'Dark mode', status: 'done', members: [{ name: 'Bolt' }] }] },
+    'GET /opinions': { opinions: [{ id: 'o1', at: 9, question: 'Move office?', voices: ['A', 'B'], stage: 'done', differ: 2 }] },
+  }));
+  await show('agents');
+  const cards = get('a-list').querySelectorAll('.acard');
+  // Who needs the owner comes first, then who works, then who is free.
+  assert.match(cards[0].textContent, /Waiting for your yes.*Review/);
+  assert.ok(cards[0].classList.contains('wait'));
+  assert.match(cards[1].textContent, /Working on “Sign-in page”/);
+  assert.match(cards[2].textContent, /PipYour main agentReady/);
+  assert.deepEqual(get('g-list').querySelectorAll('b').map(b => b.textContent), ['Move office?', 'Dark mode']);
+  assert.match(get('acc-line').textContent, /2 AI accounts connected\. No known problems\.Manage/);
 });

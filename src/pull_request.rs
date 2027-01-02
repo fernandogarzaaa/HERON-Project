@@ -177,10 +177,17 @@ pub(crate) fn opened(store: &Store, session_id: &str, url: &str, head: &str) -> 
     store.kv_set(&format!("{KEY}{session_id}"), &serde_json::to_string(&w)?)
 }
 
+fn is_own(store: &Store, session_id: &str) -> bool {
+    crate::project_copy::of(store, session_id).ok().flatten().is_some_and(|c| c.own.is_some())
+}
+
 /// Turn looking after it on or off. Turning it on again also tells Heron the owner has looked.
 pub fn look_after(store: &Store, session_id: &str, on: bool, push: bool, merge: Option<Method>) -> Result<Watch> {
     if let Some(w) = of(store, session_id)?.filter(Watch::ended) {
         return Err(Refused::Other(if w.stage == Stage::Merged { "This pull request was merged." } else { "This pull request was closed." }.into()).into());
+    }
+    if merge.is_some() && on && is_own(store, session_id) {
+        return Err(Refused::Other("Heron does not merge a change to its own code. Merge it on GitHub when you are happy with it.".into()).into());
     }
     change(store, session_id, |w| {
         (w.on, w.push, w.merge) = (on, on && push, merge.filter(|_| on));

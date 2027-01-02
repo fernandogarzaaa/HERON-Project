@@ -74,7 +74,7 @@ public final class PasswordsStore {
             list = try await client.passwordList()
             loadError = nil
         } catch {
-            loadError = describe(error)
+            if !calledOff(error) { loadError = describe(error) }
         }
         hasLoaded = true
     }

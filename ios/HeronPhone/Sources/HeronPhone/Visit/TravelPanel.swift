@@ -5,6 +5,8 @@ import SwiftUI
 struct TravelPanel: View {
     let visit: VisitPlace
     let chosen: VisitPlace
+    /// Why it rains or shines there today.
+    var weather: String? = nil
     let retry: VisitPlace?
     let localOnly: Bool
     let show: (VisitPlace) -> Void
@@ -20,6 +22,7 @@ struct TravelPanel: View {
                         Text("Your computer hasn't confirmed \(retry.title).").font(.footnote)
                         if retry != chosen { Button("Show \(retry.title)") { go(retry) } }
                     } else if localOnly { Text("Travel stays on this phone.").font(.footnote) }
+                    if let weather { Text("Outside: \(weather)").font(.footnote).foregroundStyle(Look.ink2).fixedSize(horizontal: false, vertical: true) }
                     title("Lake")
                     PanelRow {
                         tile("Lake", on: chosen.kind == .lake, width: 84) { go(.lake) } picture: {

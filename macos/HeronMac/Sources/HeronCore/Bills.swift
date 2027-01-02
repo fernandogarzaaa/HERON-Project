@@ -13,11 +13,23 @@ public enum BillRequest: Sendable, Equatable {
     case forget
     case mark(String, Said)
     case draft(String)
+    /// Whether conversations may look at the statements.
+    case statementsInChat(Bool)
+    /// Whether Heron looks for statements in the mail.
+    case statementsFromMail(Bool)
+    /// Opens what waits from one bank.
+    case openStatements(bank: String, password: StatementPassword)
+    case dismissStatement(String)
+    case addStatement(StatementFile)
+    /// The payments of one account in one month, `YYYY-MM`.
+    case statementRows(String, month: String)
+    case removeStatements(String)
 
     var wire: (method: String, path: String, body: IntelligenceJSON?) {
         func item(_ id: String, _ rest: String) -> String {
             "/bills/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") + rest
         }
+        func statement(_ id: String) -> String { "/statements/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }
         switch self {
         case .list: return ("GET", "/bills", nil)
         case let .settings(on, days):
@@ -28,6 +40,14 @@ public enum BillRequest: Sendable, Equatable {
         case .forget: return ("POST", "/bills", .object(["forget": .bool(true)]))
         case let .mark(id, said): return ("POST", item(id, "/mark"), .object(["said": .string(said.rawValue)]))
         case .draft(let id): return ("POST", item(id, "/draft"), .object([:]))
+        case .statementsInChat(let on): return ("POST", "/bills", .object(["statements": .bool(on)]))
+        case .statementsFromMail(let on): return ("POST", "/bills", .object(["statements_mail": .bool(on)]))
+        case let .openStatements(bank, password): return ("POST", "/statement-mail", .object(["bank": .string(bank), "password": .string(password.text)]))
+        case .dismissStatement(let id): return ("DELETE", "/statement-mail/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""), nil)
+        case .addStatement(let file):
+            return ("POST", "/statements", .object(["data": .string(file.data.base64EncodedString()), "file": .string(file.name), "password": .string(file.password), "account": .string(file.account)]))
+        case let .statementRows(id, month): return ("GET", statement(id) + "/" + month.filter { $0.isNumber || $0 == "-" }, nil)
+        case .removeStatements(let id): return ("DELETE", statement(id), nil)
         }
     }
 }
@@ -125,6 +145,8 @@ public struct BillList: Sendable, Equatable, Decodable {
     public var canReadMail = false
     public var lookedAt = 0
     public var note = ""
+    /// Missing from a core that can't read statements yet.
+    public var statements: StatementList?
 
     public init() {}
 }

@@ -74,16 +74,15 @@ fn answer(ctx: &ToolCtx, capability: &str, ways: &Ways, times: i64) -> String {
     text.push_str("\n\nThese are matched by words, so leave out what does not fit. If your own tools can do it in steps, do it, then offer to keep the steps with `save_skill`. ");
     text.push_str(match checkout(ctx) {
         Some(_) => "If nothing fits and the user wants it, call this again with `code_change`. ",
-        None => "Otherwise it needs a change to Heron's own code, which can't be offered: no copy of that code is set on this computer ([evolution] repo_path in config.toml). ",
+        None => "Otherwise it needs a change to Heron's own code, which can't be offered: no copy of that code is set on this computer. The user sets it on the Evolution page. ",
     });
     text.push_str("Tell the user in plain words what is missing and the one step you would take.");
     text
 }
 
 /// The copy of Heron's code changes are offered against.
-fn checkout(ctx: &ToolCtx) -> Option<&str> {
-    let repo = ctx.cfg.evolution.repo_path.trim();
-    (!repo.is_empty() && std::path::Path::new(repo).join(".git").exists()).then_some(repo)
+fn checkout(ctx: &ToolCtx) -> Option<std::path::PathBuf> {
+    crate::evolution::own_change::checkout(&ctx.cfg)
 }
 
 fn offer_change(ctx: &ToolCtx, args: &Value, capability: &str, why: &str, change: &str) -> Result<String> {
@@ -91,7 +90,7 @@ fn offer_change(ctx: &ToolCtx, args: &Value, capability: &str, why: &str, change
         return Err(anyhow!("a change to Heron's own code is offered only when the user asks for it in their own conversation, with nothing from outside in it"));
     }
     if checkout(ctx).is_none() {
-        return Err(anyhow!("no copy of Heron's code is set on this computer ([evolution] repo_path in config.toml), so a change can't be offered"));
+        return Err(anyhow!("no copy of Heron's code is set on this computer, so a change can't be offered. The user sets it on the Evolution page"));
     }
     let brief = format!("Heron can't do this yet: {capability}\nWhy: {why}\n\n{}", change.trim());
     let title = format!("Teach Heron to {}", crate::util::preview(capability, 60));
@@ -293,7 +292,7 @@ mod tests {
 
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        crate::evolution::own_change::tests::heron_checkout(dir.path());
         dir
     }
 

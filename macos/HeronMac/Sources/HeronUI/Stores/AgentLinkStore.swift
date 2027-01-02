@@ -145,6 +145,8 @@ public final class SystemSessionWatcher: SessionWatching {
 public final class AgentLinkStore {
     /// The consent record (agent-link.md §5, "Controls"). It is kept while Agent Link is on and removed when it goes off.
     public static let consentKey = "observe_consent:agent_link:1"
+    /// The brief, the meetings and urgent mail were turned on with Agent Link once.
+    static let headsUpsKey = "agent_link_heads_ups"
     /// How long "Not now" mutes spoken alerts.
     public static let notNowMinutes = 60
     /// Settings says this until the Mac can tell whose face and voice it hears: nothing heard is the owner's.
@@ -408,6 +410,11 @@ public final class AgentLinkStore {
         isOn = true
         screenRecordingOff = missing.contains(.screenRecording)
         begin()
+        if !defaults.bool(forKey: Self.headsUpsKey) {
+            // The sheet said Heron tells these on its own. Only the first time: one the owner turned off stays off.
+            defaults.set(true, forKey: Self.headsUpsKey)
+            for change in [HeadsUpChoices.Change.brief(true), .meetings(true), .mail(true)] { _ = try? await client.incomingCalls(.headsUp(change)) }
+        }
         await identity.load()
     }
 

@@ -17,6 +17,7 @@
 //! changes are always shown against what the project has, committed or not.
 
 use crate::config::Config;
+use crate::evolution::own_change::{self, Own};
 use crate::store::Store;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,10 @@ pub struct ProjectCopy {
     pub conflicts: Vec<String>,
     pub state: State,
     pub created_at: i64,
+    /// Set when this is Heron's own code and Heron changes it. Nothing leaves such a copy before
+    /// [`own_change`] has judged it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Own>,
 }
 
 /// Why something was not done, in words for the owner.
@@ -570,6 +575,29 @@ impl ProjectCopy {
         Ok(out)
     }
 
+    /// The whole patch between two trees, however long.
+    fn patch_between(&self, from: &str, to: &str) -> Result<String> {
+        let out = self.git(None, &["diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", from, to], None)?;
+        Ok(String::from_utf8_lossy(&checked("git diff-tree", out)?.stdout).into_owned())
+    }
+
+    /// Refuse `tree` when this is Heron's own code and the change is one Heron may not make to itself.
+    /// It reads what git recorded, and the rules of the program that is running.
+    fn check_own(&self, tree: &str) -> Result<()> {
+        let Some(own) = &self.own else { return Ok(()) };
+        let files = self.files_between(&self.base, tree)?;
+        let why = match own {
+            Own::Change => own_change::refusal(&files, &self.patch_between(&self.base, tree)?),
+            Own::Release { version, date } => {
+                let text = |at: &str, path: &str| -> Result<String> { Ok(String::from_utf8(checked("git cat-file", self.git(None, &["cat-file", "blob", &format!("{at}:{path}")], None)?)?.stdout)?) };
+                let planned = crate::own_code::release::plan(version, date, &|path| text(&self.base, path))?;
+                let same = files.len() == planned.len() && files.iter().all(|f| f.status == "changed") && planned.iter().all(|(path, now)| text(tree, path).is_ok_and(|t| t == *now));
+                (!same && !files.is_empty()).then(|| "This is no longer only the version change Heron wrote. Throw it away and ask Heron to prepare the release again.".to_string())
+            }
+        };
+        why.map_or(Ok(()), refuse)
+    }
+
     /// Commits on the project's branch that the copy does not have.
     fn behind(&self) -> usize {
         if self.from_branch.is_empty() || self.merging.is_some() {
@@ -670,6 +698,32 @@ pub fn create(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name
 
 /// [`create`], from the last commit of `start`. The copy's pull request then goes into that branch.
 pub fn create_from(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str, start: Option<&str>) -> Result<(ProjectCopy, usize)> {
+    create_at(store, cfg, session_id, folder, name, start.map(Start::Branch), None)
+}
+
+/// A copy of Heron's own code for Heron to change. It starts from the newest published code, or from
+/// what this computer has when that can't be reached.
+pub fn create_own(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str, own: Own) -> Result<ProjectCopy> {
+    if !own_change::is_heron(folder) {
+        return refuse(format!("There is no copy of Heron's code at {}. Choose its folder on the Evolution page.", folder.display()));
+    }
+    Ok(create_at(store, cfg, session_id, folder, name, Some(Start::Published), Some(own))?.0)
+}
+
+enum Start<'a> {
+    Branch(&'a str),
+    /// The project's main branch as its remote has it now.
+    Published,
+}
+
+/// The newest commit of `branch` on the project's remote: fetched now, or as last seen.
+fn published_tip(project: &Path, branch: &str) -> Option<String> {
+    let kept = format!("refs/heron/remote/{branch}");
+    let _ = in_project(project, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "origin", &format!("+refs/heads/{branch}:{kept}")]);
+    [kept, format!("refs/remotes/origin/{branch}")].iter().find_map(|r| in_project(project, &["rev-parse", "-q", "--verify", &format!("{r}^{{commit}}")]).ok().filter(|o| o.status.success()).map(|o| text(&o)))
+}
+
+fn create_at(store: &Store, cfg: &Config, session_id: &str, folder: &Path, name: &str, start: Option<Start<'_>>, own: Option<Own>) -> Result<(ProjectCopy, usize)> {
     if working_in(store, session_id)?.is_some() {
         return refuse("This conversation already has a copy.");
     }
@@ -682,9 +736,13 @@ pub fn create_from(store: &Store, cfg: &Config, session_id: &str, folder: &Path,
         return refuse("This project has no commits yet. Commit something first.");
     }
     let current = on_branch(&project);
-    let (base, from_branch) = match start.filter(|b| *b != current) {
-        Some(branch) => (tip(&project, branch)?, branch.to_string()),
-        None => (text(&head), current),
+    let (base, from_branch) = match start {
+        Some(Start::Branch(branch)) if branch != current => (tip(&project, branch)?, branch.to_string()),
+        Some(Start::Published) => match published_tip(&project, own_change::MAIN) {
+            Some(commit) => (commit, own_change::MAIN.to_string()),
+            None => (text(&head), current),
+        },
+        _ => (text(&head), current),
     };
     check_filters(&project, &base, None)?;
     let uncommitted = checked("git status", in_project_plainly(&project, &["status", "--porcelain", "-z", "--no-renames", "--ignore-submodules=all"])?)?.stdout.split(|b| *b == 0).filter(|l| !l.is_empty()).count();
@@ -703,7 +761,7 @@ pub fn create_from(store: &Store, cfg: &Config, session_id: &str, folder: &Path,
     let shown = path.to_string_lossy().into_owned();
     checked("Making the copy", in_project_plainly(&project, &["worktree", "add", "--quiet", "-b", &branch, &shown, &base])?)?;
     let git_dir = dunce::canonicalize(project_text(&path, &["rev-parse", "--absolute-git-dir"])?)?;
-    let copy = ProjectCopy { session_id: session_id.into(), project, path: dunce::canonicalize(&path)?, git_dir, branch, from_branch, base, merging: None, conflicts: vec![], state: State::Open, created_at: crate::util::now_ts() };
+    let copy = ProjectCopy { session_id: session_id.into(), project, path: dunce::canonicalize(&path)?, git_dir, branch, from_branch, base, merging: None, conflicts: vec![], state: State::Open, created_at: crate::util::now_ts(), own };
     save(store, &copy)?;
     Ok((copy, uncommitted))
 }
@@ -713,8 +771,7 @@ pub fn changes(store: &Store, session_id: &str) -> Result<Changes> {
     let copy = open(store, session_id)?;
     let (tree, skipped) = copy.snapshot()?;
     let files = copy.files_between(&copy.base, &tree)?;
-    let patch = checked("git diff-tree", copy.git(None, &["diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", &copy.base, &tree], None)?)?;
-    let patch = String::from_utf8_lossy(&patch.stdout);
+    let patch = copy.patch_between(&copy.base, &tree)?;
     let cut = patch.len() > MAX_PATCH_BYTES;
     let mut end = patch.len().min(MAX_PATCH_BYTES);
     while !patch.is_char_boundary(end) {
@@ -735,6 +792,7 @@ pub fn commit(store: &Store, session_id: &str, seen: &str, message: &str) -> Res
     if tree != seen {
         return Err(Refused::Changed.into());
     }
+    copy.check_own(&tree)?;
     let head = copy.head()?;
     let saved = copy.git_text(&["rev-parse", &format!("{head}^{{tree}}")])?;
     if saved == tree && copy.merging.is_none() {
@@ -782,8 +840,8 @@ pub fn update(store: &Store, session_id: &str) -> Result<Vec<String>> {
         return refuse("The project was on no branch when this copy was made, so there is nothing to update from.");
     }
     let from = format!("refs/heads/{}", copy.from_branch);
-    // A copy of a branch that is only on the remote.
-    if copy.git_text(&["rev-parse", "-q", "--verify", &from]).is_err() {
+    // A copy of a branch that is only on the remote, or of Heron's published code.
+    if (copy.own.is_some() && project_text(&copy.project, &["remote", "get-url", "origin"]).is_ok()) || copy.git_text(&["rev-parse", "-q", "--verify", &from]).is_err() {
         let branch = copy.from_branch.clone();
         return update_from_remote(store, session_id, &branch);
     }
@@ -861,6 +919,7 @@ pub fn merge(store: &Store, session_id: &str, seen: &str, message: &str) -> Resu
     }
     commit(store, session_id, seen, message)?;
     let mut copy = open(store, session_id)?;
+    copy.check_own(seen)?;
     if copy.git_text(&["rev-parse", &format!("{}^{{tree}}", copy.branch_ref())])? != seen {
         return Err(Refused::Changed.into());
     }
@@ -892,6 +951,38 @@ pub struct Published {
     pub note: Option<String>,
 }
 
+/// Whether this computer's owner may publish changes to Heron: the folder's remote is the published
+/// repository, and GitHub says they may push there. GitHub has the last word either way. This is
+/// so that someone else's Heron says plainly that it can't, before it does any work.
+fn may_publish(project: &Path, remote: &str) -> Result<()> {
+    const NOT_THE_MAKER: &str = "Only Heron's maker publishes changes to Heron. You can keep this one in your own copy of the code: bring it in there.";
+    if !goes_to_heron(project, remote) {
+        return refuse(NOT_THE_MAKER);
+    }
+    let said = crate::pull_request::gh(project, &["api", &format!("repos/{}", crate::own_code::REPOSITORY), "--jq", ".permissions.push"])?;
+    if said.trim() != "true" {
+        return refuse(NOT_THE_MAKER);
+    }
+    Ok(())
+}
+
+/// Whether `folder` is a checkout of the published repository, not of someone's own copy of it.
+pub(crate) fn is_herons_own(folder: &Path) -> bool {
+    goes_to_heron(folder, "origin")
+}
+
+/// By the address as it is written down, or as the owner's git settings spell it out.
+fn goes_to_heron(project: &Path, remote: &str) -> bool {
+    let written = |key: &str| project_text(project, &["config", &format!("remote.{remote}.{key}")]).ok();
+    let address = written("pushurl").or_else(|| written("url"));
+    address.is_some_and(|a| own_change::is_official(&a)) || project_text(project, &["remote", "get-url", "--push", remote]).is_ok_and(|a| own_change::is_official(&a))
+}
+
+/// [`may_publish`], for the folder of Heron's code.
+pub fn may_publish_heron(folder: &Path) -> Result<()> {
+    may_publish(folder, "origin")
+}
+
 /// Push the copy's branch to the project's remote. What is there must be what was looked at, and
 /// saved. Returns the commit that was pushed.
 pub(crate) fn push(store: &Store, session_id: &str, seen: &str) -> Result<String> {
@@ -900,6 +991,7 @@ pub(crate) fn push(store: &Store, session_id: &str, seen: &str) -> Result<String
     if tree != seen {
         return Err(Refused::Changed.into());
     }
+    copy.check_own(&tree)?;
     let head = copy.head()?;
     if copy.merging.is_some() || copy.git_text(&["rev-parse", &format!("{head}^{{tree}}")])? != tree {
         return refuse("Save the copy's changes first.");
@@ -907,6 +999,9 @@ pub(crate) fn push(store: &Store, session_id: &str, seen: &str) -> Result<String
     let remote = copy.remote();
     if project_text(&copy.project, &["remote", "get-url", &remote]).is_err() {
         return refuse("This project has no remote to publish to.");
+    }
+    if copy.own.is_some() {
+        may_publish(&copy.project, &remote)?;
     }
     let refspec = format!("{head}:{}", copy.branch_ref());
     checked("Publishing the branch", in_project(&copy.project, &["push", "--quiet", &remote, &refspec])?)?;
@@ -930,6 +1025,9 @@ pub fn publish(store: &Store, session_id: &str, seen: &str, title: &str, body: &
     if !copy.from_branch.is_empty() {
         args.extend(["--base", &copy.from_branch]);
     }
+    if copy.own.is_some() {
+        args.extend(["--draft", "--repo", crate::own_code::REPOSITORY]);
+    }
     match crate::pull_request::gh(&copy.project, &args) {
         Ok(said) => done.url = said.lines().rev().find(|l| l.starts_with("https://")).map(|l| l.trim().to_string()),
         Err(e) => done.note = Some(format!("The branch is published, but no pull request was opened: {e:#}")),
@@ -948,6 +1046,14 @@ pub(crate) struct Unpublished {
     /// Their whole patch, however long.
     pub patch: String,
     pub nothing: bool,
+}
+
+/// The whole of what the copy changed, for work that nobody has looked at.
+pub(crate) fn unpublished_from_start(store: &Store, session_id: &str) -> Result<Unpublished> {
+    let copy = open(store, session_id)?;
+    let (tree, _) = copy.snapshot()?;
+    let (files, patch) = (copy.files_between(&copy.base, &tree)?, copy.patch_between(&copy.base, &tree)?);
+    Ok(Unpublished { nothing: files.is_empty(), tree, files, patch })
 }
 
 /// Compared with `published` itself, not with the branch: where there is no sandbox a command could

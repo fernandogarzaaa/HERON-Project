@@ -97,24 +97,37 @@ pub(super) async fn answer(st: &Arc<ServerState>, card: Card, b: Value) -> ApiRe
                 }
                 _ => card.prompt.clone(),
             };
+            // A bot's offer is done by that bot, under its own instructions and limits. Without the bot
+            // nobody has those, so nothing starts. Its open offers go when it is removed; this is for one
+            // that was made or kept since.
+            let by = (card.kind == Kind::BotOffer.as_str()).then(|| card.evidence[0]["key"].as_str().unwrap_or("")).filter(|id| !id.is_empty() && *id != "heron");
+            if let Some(id) = by {
+                if !crate::agents::list(store)?.iter().any(|a| a.id == id) {
+                    store.answer_card(card.id, "dismissed", Some("ruled_out"), None)?;
+                    return Err(ApiError::new(StatusCode::CONFLICT, "The agent that offered this was removed, so nothing was started. If you still want it done, ask for it in a chat."));
+                }
+            }
             let session = outside_session(store, &card.title)?;
             if crate::proactive::offer::is_own_code(&card) {
                 let cfg = st.app.cfg();
-                if let Err(e) = crate::project_copy::create(store, &cfg, &session.id, std::path::Path::new(cfg.evolution.repo_path.trim()), &card.title) {
+                let (db, sid, title) = (store.clone(), session.id.clone(), card.title.clone());
+                // It asks the remote for the newest code first, which can take a while.
+                let made = tokio::task::spawn_blocking(move || crate::evolution::own_change::start(&db, &cfg, &sid, &title)).await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                if let Err(e) = made {
                     store.delete_session(&session.id)?;
                     return Err(bad(&format!("Heron could not make a copy of its code: {e:#}")));
                 }
             }
             let sid = session.id.clone();
-            // A bot's offer is done by that bot, under its own instructions and limits. Heron does it
-            // when the bot is gone.
-            if card.kind == Kind::BotOffer.as_str() {
-                if let Some(agent) = card.evidence[0]["key"].as_str().filter(|a| crate::agents::list(store).is_ok_and(|all| all.iter().any(|x| x.id == *a))) {
-                    store.kv_set(&format!("session_agent:{sid}"), agent)?;
-                }
+            if let Some(id) = by {
+                store.kv_set(&format!("session_agent:{sid}"), id)?;
             }
             // Two requests can both have read the card as open. The one that marks it starts the work.
             if !store.claim_card(card.id, &sid)? {
+                if crate::proactive::offer::is_own_code(&card) {
+                    let (db, id) = (store.clone(), sid.clone());
+                    let _ = tokio::task::spawn_blocking(move || crate::project_copy::discard(&db, &id, true)).await;
+                }
                 store.delete_session(&sid)?;
                 return stale();
             }

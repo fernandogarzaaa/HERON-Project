@@ -1,9 +1,11 @@
 #if os(iOS) && canImport(RealityKit)
+import HeronAvatar
 import UIKit
 import Observation
 import HeronVisit
 import Metal
 import RealityKit
+import SceneKit
 import XCTest
 @testable import HeronPhone
 
@@ -27,6 +29,39 @@ final class PhoneVisitStageTests: XCTestCase {
         XCTAssertTrue(world.afloat.isEmpty)
     }
 
+    /// The lake shows the food too. Pictures of it go to `HERON_PROOF_DIR`, where that names a folder.
+    @MainActor
+    func testHeronEatsOnTheLake() async throws {
+        let world = LakeWorld(heron: .init(), sky: .day)
+        for _ in 0..<200 where !world.heron.isReady { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(world.heron.isReady)
+        world.fit(CGSize(width: 390, height: 844))
+        world.show(sky: .day, place: .init(), heron: .init(), mood: .idle, bots: [])
+        for _ in 0..<60 { world.step(1 / 30) }
+        func plate() -> SCNNode? { world.scene.rootNode.childNode(withName: "treat:golden-fish", recursively: true) }
+        XCTAssertNil(plate())
+        world.feed(.goldenFish)
+        XCTAssertNotNil(plate())
+        XCTAssertTrue(world.isServing)
+        let folder = ProcessInfo.processInfo.environment["HERON_PROOF_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+        renderer.scene = world.scene
+        renderer.pointOfView = world.camera
+        for frame in 0..<60 {
+            for _ in 0..<3 { world.step(1 / 30) }
+            guard let folder else { continue }
+            let picture = renderer.snapshot(atTime: 0, with: CGSize(width: 780, height: 1688), antialiasingMode: .multisampling4X)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try XCTUnwrap(picture.pngData()).write(to: folder.appendingPathComponent(String(format: "eat-lake-%02d.png", frame)))
+        }
+        XCTAssertNil(plate())
+        XCTAssertFalse(world.isServing)
+        world.still = true
+        world.feed(.goldenFish)
+        for _ in 0..<150 { world.step(1 / 30) }
+        XCTAssertNil(plate())
+    }
+
     @MainActor
     func testDressingKeepsTheRoomAndTreatUntilTravel() async throws {
         try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
@@ -46,8 +81,6 @@ final class PhoneVisitStageTests: XCTestCase {
 
         canvas.serve(treat: .berryTart, tick: 1)
         let snack = try XCTUnwrap(root.findEntity(named: "treat:berry-tart"))
-        let sparkles = root.children.filter { $0.name == "sparkle" }
-        XCTAssertFalse(sparkles.isEmpty)
 
         canvas.show(visit: office, wardrobe: crowned, night: false, still: false, typing: false, sheet: false)
         canvas.serve(treat: .berryTart, tick: 1)
@@ -56,7 +89,6 @@ final class PhoneVisitStageTests: XCTestCase {
         XCTAssertTrue(camera.parent === root)
         XCTAssertEqual(camera.position, eye)
         XCTAssertTrue(snack.parent === root)
-        XCTAssertTrue(sparkles.allSatisfy { $0.parent === root })
         let figures = root.children.filter { $0.name == "heron" }
         XCTAssertEqual(figures.count, 1)
         let figure = try XCTUnwrap(figures.first)
@@ -96,6 +128,48 @@ final class PhoneVisitStageTests: XCTestCase {
         canvas.show(visit: terrace, wardrobe: crowned, night: false, still: true, typing: false, sheet: false)
         XCTAssertNotNil(root.findEntity(named: "hat:crown"))
         XCTAssertNil(root.findEntity(named: "sparkle"))
+    }
+
+    @MainActor
+    func testTheOtherAgentsStandOnTheFloorWithNamesAboveThem() async throws {
+        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "RealityKit needs a Metal device")
+        func guest(_ id: String, _ body: String) -> VisitGuest {
+            var look = AgentLook()
+            look.body = body
+            return VisitGuest(id: id, wardrobe: StageWardrobe(look: look))
+        }
+        let canvas = RealityVisitCanvas(visit: VisitPlace(kind: .outdoor, id: "deck"), wardrobe: StageWardrobe(), night: false, still: true,
+                                        typing: false, sheet: false, tapped: {})
+        // Small, because the floor is drawn all the while the others arrive. At full size that was too much for the graphics of
+        // GitHub's virtual Mac, which gave up and took the test with it.
+        canvas.frame = CGRect(x: 0, y: 0, width: 118, height: 256)
+        canvas.layoutIfNeeded()
+        let marks = VisitMarks()
+        canvas.marks = marks
+        let root = try XCTUnwrap(canvas.subviews.compactMap { $0 as? ARView }.first?.scene.anchors.first)
+        func names() -> [String] { root.children.map(\.name).filter { $0.hasPrefix("guest:") }.sorted() }
+        func wait(for expected: [String]) async throws {
+            for _ in 0..<400 where names() != expected { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(names(), expected)
+        }
+
+        canvas.seat([guest("cloudy", "robot"), guest("reed", "frog")])
+        try await wait(for: ["guest:cloudy", "guest:reed"])
+        canvas.tick(1.0 / 60)
+        XCTAssertEqual(Set(marks.heads.keys), ["heron", "cloudy", "reed"])
+        let cloudy = try XCTUnwrap(root.findEntity(named: "guest:cloudy"))
+        let spot = cloudy.position
+
+        // Another floor keeps them. One who leaves makes room, and the other stays put.
+        canvas.show(visit: VisitPlace(kind: .outdoor, id: "lawn"), wardrobe: StageWardrobe(), night: false, still: true, typing: false, sheet: false)
+        XCTAssertEqual(names(), ["guest:cloudy", "guest:reed"])
+        canvas.seat([guest("cloudy", "robot")])
+        XCTAssertEqual(names(), ["guest:cloudy"])
+        XCTAssertEqual(cloudy.position, spot)
+        canvas.inCall = true
+        XCTAssertFalse(cloudy.isEnabled)
+        canvas.inCall = false
+        XCTAssertTrue(cloudy.isEnabled)
     }
 
     @MainActor
@@ -174,28 +248,32 @@ final class PhoneVisitStageTests: XCTestCase {
         refresh(still: false)
         let name = "treat:" + VisitTreat.berryTart.rawValue
         let snack = try XCTUnwrap(root.findEntity(named: name))
-        XCTAssertNotNil(root.findEntity(named: "sparkle"))
         let dt: Float = 1 / 60
         for _ in 0..<24 { canvas.tick(dt) }
-        let paused = snack.position
+        let coming = snack.position
         refresh(still: true)
+        canvas.tick(dt)
+        let resting = snack.position
+        XCTAssertNotEqual(resting, coming)
         XCTAssertTrue(root.findEntity(named: name) === snack)
         XCTAssertTrue(root.findEntity(named: "paper_airplane") === plane)
         XCTAssertTrue(lens.parent === root)
         XCTAssertTrue(lights.parent === root)
-        XCTAssertNil(root.findEntity(named: "sparkle"))
         XCTAssertNil(root.findEntity(named: "rain"))
         for _ in 0..<30 { canvas.tick(dt) }
-        XCTAssertEqual(snack.position, paused)
+        XCTAssertEqual(snack.position, resting)
         refresh(still: false)
         refresh(still: false)
         XCTAssertEqual(root.children.filter { $0.name == "rain" }.count, rain)
-        XCTAssertNil(root.findEntity(named: "sparkle"))
-        for _ in 0..<24 { canvas.tick(dt) }
+        // Pausing neither stops nor restarts the meal.
+        for _ in 0..<180 { canvas.tick(dt) }
         XCTAssertTrue(root.findEntity(named: name) === snack)
-        XCTAssertGreaterThan(snack.position.y, paused.y)
-        for _ in 0..<12 { canvas.tick(dt) }
+        XCTAssertNil(root.findEntity(named: "sparkle"))
+        for _ in 0..<10 { canvas.tick(dt) }
+        XCTAssertNotNil(root.findEntity(named: "sparkle"))
+        for _ in 0..<40 { canvas.tick(dt) }
         XCTAssertNil(root.findEntity(named: name))
+        XCTAssertNil(root.findEntity(named: "crumb"))
     }
 
     @MainActor
@@ -242,14 +320,11 @@ final class PhoneVisitStageTests: XCTestCase {
         canvas.tick(10)
         XCTAssertEqual(Set(steam.map { $0.position.y }).count, 3)
 
-        let previous = Set(root.children.map { ObjectIdentifier($0) })
         canvas.serve(treat: .berryTart, tick: 1)
-        let snack = try XCTUnwrap(root.children.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.name != "sparkle"
-        })
-        for _ in 0..<60 { canvas.tick(dt) }
+        let snack = try XCTUnwrap(root.findEntity(named: "treat:berry-tart"))
+        for _ in 0..<270 { canvas.tick(dt) }
         XCTAssertTrue(snack.parent === root)
-        for _ in 0..<36 { canvas.tick(dt) }
+        for _ in 0..<70 { canvas.tick(dt) }
         XCTAssertNil(snack.parent)
         XCTAssertEqual(Set(steam.map { $0.position.y }).count, 3)
 
@@ -258,9 +333,8 @@ final class PhoneVisitStageTests: XCTestCase {
         let restingSteam = try XCTUnwrap(root.findEntity(named: "steam"))
         let pose = resting.position
         let mist = restingSteam.position
-        let existing = Set(root.children.map { ObjectIdentifier($0) })
         canvas.serve(treat: .espressoBean, tick: 3)
-        let bean = try XCTUnwrap(root.children.first { !existing.contains(ObjectIdentifier($0)) })
+        let bean = try XCTUnwrap(root.findEntity(named: "treat:espresso-bean"))
         let position = bean.position
         for _ in 0..<60 { canvas.tick(dt) }
         canvas.serve(treat: .goldenFish, tick: 2)
@@ -268,7 +342,7 @@ final class PhoneVisitStageTests: XCTestCase {
         XCTAssertTrue(bean.parent === root)
         XCTAssertEqual(bean.position, position)
         XCTAssertNil(root.findEntity(named: "sparkle"))
-        for _ in 0..<36 { canvas.tick(dt) }
+        for _ in 0..<220 { canvas.tick(dt) }
         XCTAssertNil(bean.parent)
         XCTAssertEqual(resting.position, pose)
         XCTAssertEqual(restingSteam.position, mist)

@@ -46,6 +46,7 @@ public struct RootView: View {
             }
             notifier.onScreen = now == .active ? model.chosen : nil
             if now == .active {
+                Task { await notifier.look() }
                 showAsked()
                 openPracticeIfRequested()
             }
@@ -56,6 +57,8 @@ public struct RootView: View {
         // Asked once there is a computer that has something to say.
         .task(id: model.pushRelay) { if model.pushRelay != nil { await notifier.turnOn() } }
         .onChange(of: notifier.token, initial: true) { _, token in model.pushToken = token }
+        .onChange(of: notifier.allowed, initial: true) { _, allowed in model.mayNotify = allowed }
+        .onChange(of: notifier.unregistered, initial: true) { _, failed in model.appleRefused = failed }
         .onChange(of: notifier.tapped, initial: true) { _, target in
             guard let target else { return }
             notifier.tapped = nil
@@ -63,7 +66,7 @@ public struct RootView: View {
             Task {
                 guard !model.isPracticing, await model.open(target), !model.isPracticing else { return }
                 if target.kind == .needs {
-                    showNeeds()
+                    showNeeds(tapped: target.need)
                 } else if target.kind == .call || target.kind == .missed {
                     await pickUp(await model.answer(target))
                 } else if target.session != nil { page = .conversation }
@@ -102,6 +105,8 @@ public struct RootView: View {
         }
         .modifier(PairQuestion(model: model, offered: $offered))
         .sheet(isPresented: $offersFace) { ApproveSetup(model: model) }
+        // Last, so the sheets have it too.
+        .comfortableText()
     }
 
     private func showNeeds(first request: GlanceWire.Question) {
@@ -162,7 +167,8 @@ public struct RootView: View {
         @MainActor init(_ model: PhoneModel) { (chosen, ids) = (model.chosen, model.computers.map(\.id)) }
     }
 
-    private func showNeeds(first need: String? = nil) {
+    /// `tapped` comes from a notification. That question may be over or put aside by now, and then the others show.
+    private func showNeeds(first need: String? = nil, tapped: String? = nil) {
         guard model.chosen != nil else { return }
         let selected = model.notificationSession
         Task {
@@ -173,7 +179,7 @@ public struct RootView: View {
                 model.problem = "That question is no longer in this computer’s list."
                 return
             }
-            model.askedFor = need
+            model.askedFor = need ?? tapped.flatMap { id in model.needs.contains { $0.id == id } ? id : nil }
             page = nil
             showsNeeds = true
         }

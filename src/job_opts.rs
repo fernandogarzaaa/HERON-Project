@@ -22,11 +22,13 @@ pub struct JobOpts {
     pub catch_up: bool,
     /// Came in as a shared recipe: its steps are someone else's text, so every run is tainted.
     pub imported: bool,
+    /// A plain reminder: the job's request is the owner's message, delivered as it is without the model.
+    pub remind: bool,
 }
 
 impl Default for JobOpts {
     fn default() -> Self {
-        Self { script_only: false, context_from: None, model: None, catch_up: true, imported: false }
+        Self { script_only: false, context_from: None, model: None, catch_up: true, imported: false, remind: false }
     }
 }
 
@@ -45,6 +47,7 @@ impl JobOpts {
             model,
             catch_up: obj.get("catch_up").and_then(|b| b.as_bool()).unwrap_or(true),
             imported: obj.get("imported").and_then(|b| b.as_bool()).unwrap_or(false),
+            remind: obj.get("remind").and_then(|b| b.as_bool()).unwrap_or(false),
         }
     }
 
@@ -103,6 +106,41 @@ impl JobOpts {
     }
 }
 
+/// What the `workflow` column holds for a plain reminder. It has no steps, so the job is not an automation.
+pub const REMINDER: &str = r#"{"remind":true}"#;
+
+/// The longest request read as a plain reminder by its words.
+const REMINDER_CHARS: usize = 200;
+
+/// What to tell the owner when a job's request is only a reminder by its words: "Remind me to call mum"
+/// gives "Call mum". None when it may ask for more than being reminded, such as "remind me about today's
+/// meetings", which needs somebody to look them up.
+pub fn reminder_by_words(request: &str) -> Option<String> {
+    let text = request.trim().trim_end_matches(['.', '!']).trim_end();
+    if text.chars().count() > REMINDER_CHARS || text.contains(['\n', '\r']) || [". ", "! ", "? ", "; "].iter().any(|end| text.contains(end)) {
+        return None;
+    }
+    let mut words = text.split_whitespace().peekable();
+    let mut next = |any: &[&str]| words.next_if(|w| any.iter().any(|a| w.eq_ignore_ascii_case(a))).is_some();
+    next(&["please"]);
+    if !next(&["remind"]) {
+        return None;
+    }
+    if next(&["the"]) {
+        if !next(&["user", "owner"]) {
+            return None;
+        }
+    } else if !next(&["me", "us"]) {
+        return None;
+    }
+    if !next(&["to", "that"]) {
+        return None;
+    }
+    let rest = words.collect::<Vec<_>>().join(" ");
+    let first = rest.chars().next()?;
+    Some(format!("{}{}", first.to_uppercase(), &rest[first.len_utf8()..]))
+}
+
 /// A model name a job may pin. It is not a flag and it is not a command.
 pub fn check_model_pin(model: &str) -> Result<()> {
     let model = model.trim();
@@ -146,6 +184,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_request_that_just_reminds_is_read_as_a_reminder() {
+        for (said, text) in [
+            ("remind me to call mum", "Call mum"),
+            ("Please remind me to call mum.", "Call mum"),
+            ("Remind the user to take the 8:00 pill!", "Take the 8:00 pill"),
+            ("remind me that Anna's birthday is today", "Anna's birthday is today"),
+            ("Remind me to élever le chat", "Élever le chat"),
+        ] {
+            assert_eq!(reminder_by_words(said).as_deref(), Some(text), "{said}");
+        }
+        for said in [
+            "", "remind", "remind me", "remind me to", "remind me about today's meetings", "Write the report", "Remind Anna to call mum",
+            "Remind me to call mum. Look up the number first.", "Remind me to call mum\nand list my tasks", "the user wants a reminder",
+            &format!("remind me to {}", "x".repeat(200)),
+        ] {
+            assert_eq!(reminder_by_words(said), None, "{said}");
+        }
+        assert!(JobOpts::from_stored(REMINDER).remind && !runs_as_automation(REMINDER));
+    }
+
+    #[test]
     fn an_old_step_list_keeps_catch_up_and_allows_the_model() {
         let opts = JobOpts::from_stored(r#"[{"id":"a","do":"ask","prompt":"hi"}]"#);
         assert_eq!(opts, JobOpts::default());
@@ -178,7 +237,7 @@ mod tests {
         let plain = steps(json!([{"id": "n", "do": "notify", "text": "hi"}]));
         let stored = JobOpts::default().store_with(&plain).unwrap();
         assert!(stored.starts_with('['));
-        let opts = JobOpts { script_only: true, context_from: Some(4), model: Some("haiku".into()), catch_up: false, imported: true };
+        let opts = JobOpts { script_only: true, context_from: Some(4), model: Some("haiku".into()), catch_up: false, imported: true, remind: false };
         let stored = opts.store_with(&plain).unwrap();
         let back = JobOpts::from_stored(&stored);
         assert_eq!(back, opts);
