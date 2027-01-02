@@ -30,6 +30,12 @@ public enum HeronText {
     /// `points` at the chosen text size.
     public static func scaled(_ points: CGFloat) -> CGFloat { max(smallest, points * scale) }
 
+    /// A symbol drawn inside a box of its own, such as a checkbox tick or an avatar's badge or letter. It grows with the
+    /// chosen text size and has no floor, because it is sized to its box and not read as words.
+    public static func symbol(_ points: CGFloat, weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
+        .system(size: points * scale, weight: weight, design: design)
+    }
+
     /// The room for a column or a panel that was measured for the standard size. It never gets narrower.
     public static func room(_ width: CGFloat) -> CGFloat { (width * max(1, scale)).rounded(.up) }
 

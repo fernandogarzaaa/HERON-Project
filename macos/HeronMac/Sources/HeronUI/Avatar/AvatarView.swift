@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronAvatar
 import HeronCore
@@ -42,9 +43,9 @@ public struct AvatarView: View {
             avatar
                 .frame(width: size, height: size)
             if let badge = look.badge {
-                let d = max(10, size * 0.34)
+                let d = max(10, size * 0.34) * max(1, HeronText.scale)
                 Image(systemName: badge)
-                    .font(.system(size: d * 0.55, weight: .bold))
+                    .font(HeronText.symbol(d * 0.55, weight: .bold))
                     .foregroundStyle(theme.isDark ? Color.black : Color.white)
                     .frame(width: d, height: d)
                     .background(Circle().fill(toneColor))
@@ -115,7 +116,7 @@ public struct AvatarView: View {
             ZStack {
                 Canvas { ctx, sz in drawDisc(&ctx, sz, t: t) { _, _, _ in } }
                 Text(String(name.first ?? "H").uppercased())
-                    .font(.system(size: size * 0.38, weight: .semibold, design: .serif))
+                    .font(HeronText.symbol(size * 0.38, weight: .semibold, design: .serif))
                     .foregroundStyle(theme.onAccent)
             }
         case .image:

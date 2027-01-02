@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -300,9 +301,9 @@ struct HCheckbox: View {
                         .fill(isOn ? theme.accent : theme.surface)
                     RoundedRectangle(cornerRadius: Radius.tag, style: .continuous)
                         .stroke(isOn ? theme.accent : theme.ink3, lineWidth: 1.2)
-                    if isOn { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(theme.onAccent) }
+                    if isOn { Image(systemName: "checkmark").font(HeronText.symbol(10, weight: .bold)).foregroundStyle(theme.onAccent) }
                 }
-                .frame(width: 16, height: 16)
+                .frame(width: HeronText.room(16), height: HeronText.room(16))
                 Text(label).foregroundStyle(theme.ink)
             }
             .contentShape(Rectangle())

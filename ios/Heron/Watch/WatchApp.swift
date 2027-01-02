@@ -169,6 +169,8 @@ struct AskView: View {
     let ask: Glance.Ask
     @State private var sent = false
     @State private var changed = false
+    /// The iPhone mark shown once the answer is sent, 44 points at the standard text size.
+    @ScaledMetric(relativeTo: .largeTitle) private var phoneMarkSize: CGFloat = 44
 
     private var agent: Glance.Agent? { model.glance?.agents.first { $0.id == ask.agent } }
 
@@ -176,7 +178,7 @@ struct AskView: View {
         ScrollView {
             if sent {
                 VStack(spacing: 10) {
-                    Image(systemName: "iphone").font(.system(size: 44)).foregroundStyle(GlanceLook.gold)
+                    Image(systemName: "iphone").font(.system(size: phoneMarkSize)).foregroundStyle(GlanceLook.gold)
                     Text("Open \(GlanceLook.app) on your iPhone").font(.headline)
                     Text("Check that computer’s pending questions.").font(.footnote).foregroundStyle(GlanceLook.ink2)
                 }

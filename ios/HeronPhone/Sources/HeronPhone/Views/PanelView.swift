@@ -27,6 +27,10 @@ struct PanelView: View {
     var savingOutfit = false
     let act: (Act) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The book drawn beside a finished job's name, 40 points at the standard text size.
+    @ScaledMetric(relativeTo: .largeTitle) private var bookSize: CGFloat = 40
+    @ScaledMetric(relativeTo: .largeTitle) private var bookWidth: CGFloat = 72
+    @ScaledMetric(relativeTo: .largeTitle) private var bookHeight: CGFloat = 88
 
     private var selectedQuestionID: String? {
         if case .ask(_, let selected) = panel { selected?.id } else { nil }
@@ -177,8 +181,8 @@ struct PanelView: View {
     private func caught(_ done: PhoneModel.Catch) -> some View {
         head(done.job.agent == "heron" ? "Caught it!" : "\(model.name(of: done.job.agent)) is done!", "This job is finished.")
         HStack(spacing: 16) {
-            Image(systemName: "book.pages").font(.system(size: 40)).foregroundStyle(Look.ok)
-                .frame(width: 72, height: 88).background(Look.paper, in: .rect(cornerRadius: 6)).shadow(color: .black.opacity(0.18), radius: 5, y: 3).rotationEffect(.degrees(-4))
+            Image(systemName: "book.pages").font(.system(size: bookSize)).foregroundStyle(Look.ok)
+                .frame(width: bookWidth, height: bookHeight).background(Look.paper, in: .rect(cornerRadius: 6)).shadow(color: .black.opacity(0.18), radius: 5, y: 3).rotationEffect(.degrees(-4))
             Text(PageWish.short(done.job.title)).font(.headline)
         }
         .padding(.vertical, 6)
