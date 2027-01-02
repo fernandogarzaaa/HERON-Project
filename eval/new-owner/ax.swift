@@ -5,6 +5,7 @@
 //   ax press PID LABEL [ROLE]    presses the first enabled element with that label (exact, then a part of it)
 //   ax focus PID LABEL [ROLE]    puts the keyboard there (a click when the element takes no focus)
 //   ax write PID LABEL TEXT [ROLE]   puts TEXT in that box, in place of what is there, and looks whether it arrived
+//   ax row PID LABEL             chooses the list row that has that label in it
 //   ax close PID TITLE           closes the window with that title
 //   ax show PID LABEL [ROLE]     scrolls it into view
 //   ax menu PID TITLE TITLE...   chooses from the menu bar
@@ -124,6 +125,16 @@ case "write":
         print("the box took the text only as a whole: \(arrived())")
     }
     done(arrived())
+case "row":
+    guard var e = find(pid, label, "AXButton") ?? find(pid, label, nil) else { done(false) }
+    AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
+    while string(e, "AXRole") != "AXRow" {
+        guard let parent = value(e, "AXParent"), string(e, "AXRole") != "AXWindow" else { done(false) }
+        e = parent as! AXUIElement
+    }
+    AXUIElementSetAttributeValue(e, "AXSelected" as CFString, kCFBooleanTrue)
+    usleep(300_000)
+    if (value(e, "AXSelected") as? Bool) != true { click(e) }
 case "close":
     guard let window = (value(AXUIElementCreateApplication(pid), "AXWindows") as? [AXUIElement] ?? []).first(where: { string($0, "AXTitle") == label }),
           let button = value(window, "AXCloseButton") else { done(false) }

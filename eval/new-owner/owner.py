@@ -171,7 +171,8 @@ class Owner:
 
     def open(self):
         # As from the Finder: launchd starts it, with launchd's short PATH and nothing from this shell.
-        run("open", APP)
+        # It waits for the owner's answer when macOS asks about a download, so it runs beside.
+        subprocess.Popen(["open", str(APP)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         end = time.time() + 60
         while time.time() < end:
             self.prompts()
@@ -396,7 +397,12 @@ def always_allow(o):
     shot = o.picture("always allow")
     if not o.press("Always allow", "AXButton", seconds=3, needed=False):
         return o.note("FAULT", "A question about an ordinary command has no “Always allow”", "", shot)
+    time.sleep(1.5)  # the second question takes no answer in its first moment, so that a double press gives nothing away
+    o.picture("always allow second question")
     o.press("Yes, always allow", "AXButton", seconds=2, needed=False)
+    time.sleep(1)
+    if o.has("Don't allow", "Yes, always allow"):
+        return o.note("FAULT", "“Always allow” does not take the owner's yes", "", o.picture("always allow stays"))
     o.wait_for("RESULT:", seconds=20)
     o.menu("File", "New Conversation")
     again = []
@@ -438,9 +444,14 @@ def agents(o):
     time.sleep(0.6)
     o.press("Heron", "AXMenuItem", seconds=3, needed=False)
     o.say("Something else")
-    o.press("Pineapple question", "AXButton", seconds=5)
+    o.ax("row", "Pineapple question")
     time.sleep(1.5)
-    o.picture("mango chat again")
+    if not o.has("ECHO: Pineapple"):
+        o.press("Pineapple question", "AXButton", seconds=2, needed=False)
+        time.sleep(1.5)
+    shot = o.picture("mango chat again")
+    if not o.has("ECHO: Pineapple"):
+        return o.note("not tried", "Whether a reply in an agent's chat goes to that agent", "the try-out could not open the older chat", shot)
     o.say("And the second part")
     answered = [r for r in o.asked() if r["words"].startswith("And the second part")]
     good = bool(answered) and IS_MANGO in answered[-1]["system"]
