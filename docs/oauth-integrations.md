@@ -27,7 +27,8 @@ HERON records which account signed in (the ID token's `sub`). If a connection st
 account's data. Signing in with a different account requires Disconnect first.
 
 Google permissions: Gmail read-only and Calendar read-only (plus email identity).
-Microsoft delegated permissions: Mail.Read, Calendars.Read, User.Read, offline_access and openid.
+Teams, OneDrive, SharePoint, To Do and OneNote have a sign-in of their own: [Microsoft apps](features/microsoft.md).
+Microsoft delegated permissions for mail: Mail.Read, Calendars.Read, User.Read, offline_access and openid.
 These connectors do not send mail, alter events or modify a mailbox.
 
 Google records use the sources `google_email` and `google_calendar`, and Microsoft records

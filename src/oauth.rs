@@ -439,10 +439,10 @@ fn oauth_http() -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?)
 }
-fn random_secret() -> String {
+pub(crate) fn random_secret() -> String {
     format!("{}{}{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
@@ -785,10 +785,35 @@ pub fn cancelled_message(provider: Provider) -> String {
     format!("This sign-in was cancelled because a {} account was disconnected. Start the sign-in again.", provider.label())
 }
 
+/// Microsoft's codes for "an administrator has to approve this app first".
+const NEEDS_ADMIN: [&str; 5] = ["65001", "90093", "90094", "90095", "900941"];
+
+/// The digits of the `AADSTS` code in Microsoft's text. Nothing else of it is used.
+fn microsoft_code(description: Option<&str>) -> Option<&str> {
+    static AADSTS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"AADSTS(\d{5,7})").unwrap());
+    description.and_then(|d| AADSTS.captures(d)).and_then(|c| c.get(1)).map(|m| m.as_str())
+}
+
+/// Why Microsoft's page sent the browser back without an approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotApproved {
+    NeedsAdmin,
+    /// The person went back. Microsoft's "Need admin approval" page has such a link too.
+    Declined,
+}
+
+pub(crate) fn not_approved(error: &str, description: Option<&str>) -> Option<NotApproved> {
+    match microsoft_code(description) {
+        Some(n) if NEEDS_ADMIN.contains(&n) => Some(NotApproved::NeedsAdmin),
+        Some("65004") => Some(NotApproved::Declined),
+        None if error == "access_denied" => Some(NotApproved::Declined),
+        _ => None,
+    }
+}
+
 /// The fixed message for a sign-in the provider stopped. Only the `error` value and, for Microsoft,
 /// the `AADSTS` digits of `description` are read; the rest of the provider's text is discarded.
 pub fn describe_failure(provider: Provider, error: Option<&str>, description: Option<&str>) -> String {
-    static AADSTS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"AADSTS(\d{5,7})").unwrap());
     match provider {
         Provider::Google => match error {
             Some("access_denied") => "Google stopped the sign-in. You may have declined access, or this address isn't on Heron's test-user list yet.".into(),
@@ -797,9 +822,8 @@ pub fn describe_failure(provider: Provider, error: Option<&str>, description: Op
             _ => GENERIC_FAILURE.into(),
         },
         Provider::Microsoft => {
-            let code = description.and_then(|d| AADSTS.captures(d)).map(|c| c[1].to_string());
-            match code.as_deref() {
-                Some(n @ ("65001" | "90093" | "90094" | "900941")) => format!("Your organisation needs an admin to approve Heron before this account can sign in (Microsoft code AADSTS{n})."),
+            match microsoft_code(description) {
+                Some(n) if NEEDS_ADMIN.contains(&n) => format!("Your organisation needs an admin to approve Heron before this account can sign in (Microsoft code AADSTS{n})."),
                 Some("65004") => "You didn't allow access.".into(),
                 Some(n) => format!("Microsoft stopped the sign-in (code AADSTS{n})."),
                 None if error == Some("access_denied") => "You didn't allow access.".into(),
@@ -863,7 +887,7 @@ pub async fn finish_with(cfg: &Config, http: &ProviderHttp, pending: Pending, co
 
 /// Who signed in, from the ID token the token endpoint returned over TLS (OpenID Connect Core
 /// 3.1.3.7 allows skipping the signature check then). It must have been issued to this app.
-fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String, SignInError> {
+pub(crate) fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result<String, SignInError> {
     let payload = token.get("id_token").and_then(Value::as_str)
         .and_then(|jwt| jwt.split('.').nth(1)).ok_or(SignInError::NoAccount)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).map_err(|_| SignInError::NoAccount)?;
@@ -946,7 +970,7 @@ fn account_subject(provider: Provider, client_id: &str, token: &Value) -> Result
 
 /// The address to show for the account (not secret): the ID token's `email`, or Microsoft's
 /// `preferred_username`. It is a label only; which account signed in is decided by `sub`.
-fn account_label(token: &Value) -> Option<String> {
+pub(crate) fn account_label(token: &Value) -> Option<String> {
     let payload = token.get("id_token").and_then(Value::as_str).and_then(|jwt| jwt.split('.').nth(1))?;
     let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?).ok()?;
     ["email", "preferred_username"].iter().filter_map(|k| claims[*k].as_str())

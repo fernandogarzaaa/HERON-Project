@@ -9011,3 +9011,79 @@ use super::voice::MAX_SPEAK_CHARS;
         drop(second);
         assert!(!bound_ports().contains(&1));
     }
+
+    async fn microsoft_harness() -> (Harness, Arc<crate::microsoft::tests::Fake>) {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        crate::microsoft::tests::own_app(&h.app.cfg());
+        let fake = crate::microsoft::tests::stand_in(&h.app.cfg()).await;
+        (h, fake)
+    }
+
+    /// Start a Microsoft apps sign-in: its handle and the state the browser brings back.
+    async fn microsoft_start(h: &Harness, parts: Value) -> (String, String) {
+        let begun = h.json("POST", "/microsoft/sign-in", json!({"parts": parts})).await;
+        let url = url::Url::parse(begun["authorization_url"].as_str().unwrap()).unwrap();
+        let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+        (begun["attempt"].as_str().unwrap().into(), state)
+    }
+
+    #[tokio::test]
+    async fn the_microsoft_apps_connect_through_the_browser_once_and_show_no_secret() {
+        let (h, _fake) = microsoft_harness().await;
+        let before = h.json("GET", "/microsoft", Value::Null).await;
+        assert_eq!((&before["client_ready"], &before["accounts"], before["parts"].as_array().unwrap().len()), (&json!(true), &json!([]), 7));
+        let (attempt, state) = microsoft_start(&h, json!(["chats"])).await;
+        let poll = format!("/microsoft/sign-ins/{attempt}");
+        assert_eq!(h.json("GET", &poll, Value::Null).await["status"], "waiting");
+        assert_eq!(callback(&h, "google", &[("state", &state), ("code", "c")]).await.0, 400, "another provider's address");
+        assert_eq!(callback(&h, "microsoft", &[("state", "made-up"), ("code", "c")]).await.0, 400);
+        let (status, page) = callback(&h, "microsoft", &[("state", &state), ("code", "c")]).await;
+        assert!(status == 200 && page.contains("Microsoft connected"), "{status} {page}");
+        assert_eq!(callback(&h, "microsoft", &[("state", &state), ("code", "c")]).await.0, 400, "a second time");
+        let done = h.json("GET", &poll, Value::Null).await;
+        assert_eq!(done["status"], "done");
+        let all = h.json("GET", "/microsoft", Value::Null).await;
+        let text = all.to_string();
+        assert!(!text.contains("refresh-") && !text.contains("access-"), "{text}");
+        let id = done["account"].as_str().unwrap();
+        assert_eq!((&all["accounts"][0]["id"], &all["accounts"][0]["look"]), (&json!(id), &json!(false)));
+        // The mail accounts don't know it.
+        assert!(!h.json("GET", "/oauth", Value::Null).await.to_string().contains(id));
+        let on = h.json("POST", &format!("/microsoft/accounts/{id}"), json!({"look": true})).await;
+        assert_eq!((&on["accounts"][0]["look"], &on["accounts"][0]["notice"]), (&json!(true), &json!(false)));
+        assert_eq!(h.json("DELETE", &format!("/microsoft/accounts/{id}"), Value::Null).await["accounts"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_refused_microsoft_sign_in_says_so_without_microsofts_words() {
+        let (h, _fake) = microsoft_harness().await;
+        let (attempt, state) = microsoft_start(&h, json!(["channels"])).await;
+        let (status, page) = callback(&h, "microsoft", &[("state", &state), ("error", "access_denied"), ("error_description", "AADSTS90094: <b>SECRET</b>")]).await;
+        assert!(status == 400 && !page.contains("SECRET"), "{page}");
+        let done = h.json("GET", &format!("/microsoft/sign-ins/{attempt}"), Value::Null).await;
+        assert!(done["status"] == "failed" && done["needs_admin"] == true && done["message"].as_str().unwrap().contains("administrator to approve Heron first"), "{done}");
+        assert!(!done.to_string().contains("AADSTS"), "{done}");
+        // Microsoft's own page can say it, and its link back counts as a no. Other failures are not about an administrator.
+        for (personal, code, admin) in [(false, "65004", true), (false, "90095", true), (false, "50020", false), (true, "65004", false)] {
+            let begun = h.json("POST", "/microsoft/sign-in", json!({"parts": ["files"], "personal": personal})).await;
+            assert_eq!(begun["admin_message"].is_string(), !personal);
+            let url = url::Url::parse(begun["authorization_url"].as_str().unwrap()).unwrap();
+            let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+            callback(&h, "microsoft", &[("state", &state), ("error", "access_denied"), ("error_description", &format!("AADSTS{code}: x"))]).await;
+            let done = h.json("GET", &format!("/microsoft/sign-ins/{}", begun["attempt"].as_str().unwrap()), Value::Null).await;
+            assert_eq!((&done["needs_admin"], done["message"].as_str().unwrap().contains("Copy message")), (&json!(admin), admin), "{code} {done}");
+        }
+        assert_eq!(h.json("GET", "/microsoft/sign-ins/nope", Value::Null).await["status"], "expired");
+    }
+
+    #[tokio::test]
+    async fn only_herons_own_window_connects_or_changes_a_microsoft_account() {
+        let (h, _fake) = microsoft_harness().await;
+        let from_a_page = "x-heron-token: test-token\r\norigin: http://127.0.0.1:7878\r\n";
+        for (method, path, body) in [("POST", "/api/microsoft/sign-in", json!({"parts": ["files"]})), ("POST", "/api/microsoft/accounts/x", json!({"look": true})), ("DELETE", "/api/microsoft/accounts/x", Value::Null)] {
+            assert_eq!(h.request(method, path, body, from_a_page).await.status, 403, "{method} {path}");
+        }
+        for (method, path) in [(axum::http::Method::POST, "/api/microsoft/sign-in"), (axum::http::Method::POST, "/api/microsoft/accounts/x"), (axum::http::Method::DELETE, "/api/microsoft/accounts/x")] {
+            assert!(!super::auth::another_device_may_call(&method, path), "{path}");
+        }
+    }

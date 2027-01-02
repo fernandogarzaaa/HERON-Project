@@ -3489,6 +3489,9 @@ pub(crate) mod tests {
             ("phone_look", json!({"what": "calendar"}), LocalRead),
             ("phone_add", json!({"kind": "reminder", "title": "Buy milk"}), ExternalWrite),
             ("phone_place_job", json!({"place": "Office", "when": "leaving", "job": "x"}), LocalRead),
+            ("microsoft_look", json!({"what": "chats"}), LocalRead),
+            ("microsoft_send", json!({"account": "a", "chat": "c", "text": "x"}), ExternalWrite),
+            ("microsoft_add", json!({"account": "a", "kind": "task", "title": "x"}), ExternalWrite),
             ("request_evolution", json!({"capability": "export a calendar", "why": "there is no ics tool"}), LocalStateWrite),
         ];
         // Built in on a Mac only (src/tools/mail_draft.rs).

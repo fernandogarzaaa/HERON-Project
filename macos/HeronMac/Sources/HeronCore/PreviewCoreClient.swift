@@ -117,6 +117,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var artifactsHook: (@Sendable (ArtifactRequest) async throws -> Data?)?
     private var practiceHook: (@Sendable (PracticeRequest) async throws -> Data?)?
     private var callsHook: (@Sendable (CallRequest) async throws -> Data?)?
+    private var microsoftHook: (@Sendable (MicrosoftRequest) async throws -> Data?)?
     private var followUpsHook: (@Sendable (FollowUpRequest) async throws -> Data?)?
     private var billsHook: (@Sendable (BillRequest) async throws -> Data?)?
     private var inheritHook: (@Sendable (InheritRequest) async throws -> Data?)?
@@ -439,6 +440,11 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         lock.withLock { showHook = hook }
     }
 
+    /// Tests: answers requests about the Microsoft apps before the preview does. Returning nil falls through to it.
+    public func interceptMicrosoft(_ hook: (@Sendable (MicrosoftRequest) async throws -> Data?)?) {
+        lock.withLock { microsoftHook = hook }
+    }
+
     /// Tests: answers follow-up requests before the preview does. Returning nil falls through to it.
     public func interceptFollowUps(_ hook: (@Sendable (FollowUpRequest) async throws -> Data?)?) {
         lock.withLock { followUpsHook = hook }
@@ -644,6 +650,12 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         if let hook = lock.withLock({ callsHook }), let data = try await hook(request) { return data }
         guard request == .calls else { throw CoreError.failed("The preview joins no calls.") }
         return Data(#"{"server":{"address":"http://localhost:8000","has_key":false},"calls":[]}"#.utf8)
+    }
+
+    public func microsoft(_ request: MicrosoftRequest) async throws -> Data {
+        if let hook = lock.withLock({ microsoftHook }), let data = try await hook(request) { return data }
+        guard request == .list else { throw CoreError.failed("The preview connects no Microsoft apps.") }
+        return Data(#"{"client_ready":false,"parts":[],"accounts":[],"max_accounts":5}"#.utf8)
     }
 
     public func followUps(_ request: FollowUpRequest) async throws -> Data {

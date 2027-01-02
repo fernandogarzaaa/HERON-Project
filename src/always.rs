@@ -552,6 +552,8 @@ fn what(kind: &str, effect: &str) -> String {
         "update_persona" => "changing its own character".into(),
         "request_evolution" => "building a change to its own code".into(),
         "propose_team_bot" => "adding a bot to your team".into(),
+        crate::microsoft::tool::SEND => "sending Teams messages as you, in any chat or channel".into(),
+        crate::microsoft::tool::ADD => "adding to your Microsoft calendar, To Do and OneNote".into(),
         crate::own_settings::TOOL => "changing its own settings, also to give itself more room".into(),
         crate::link::look::TOOL => "looking through the camera".into(),
         tool if crate::login_broker::TOOLS.contains(&tool) => "using your saved logins on any site you saved one for".into(),

@@ -110,7 +110,7 @@ This section says how to register one. Nobody has tried it with a real Microsoft
 
 ### Where to register
 
-Microsoft calls a sign-in registration an **app registration**, and it lives in a **tenant** (an organisation's Microsoft directory, also called Entra). Since June 2024 every app must be registered in a tenant, so a personal Microsoft account has to create one first, for example by signing up for Azure. It isn't confirmed whether that is free. The likely place is your work tenant, if your organisation lets its users register apps.
+Microsoft calls a sign-in registration an **app registration**, and it lives in a **tenant** (an organisation's Microsoft directory, also called Entra). Since June 2024 every app must be registered in a tenant, so a personal Microsoft account has to create one first, for example by signing up for Azure. Azure's sign-up page says it charges nothing, but it asks for a credit or debit card to check who you are. The likely place is your work tenant, if your organisation lets its users register apps.
 
 ### Settings for one registration that serves both personal and work accounts
 
@@ -119,9 +119,16 @@ In the Microsoft Entra admin center, under **App registrations › New registrat
 * **Supported account types:** "Any Entra ID Tenant + Personal Microsoft accounts" (older pages say "Accounts in any organizational directory and personal Microsoft accounts"). Microsoft's code name for this is `AzureADandPersonalMicrosoftAccount`. Heron signs in through Microsoft's shared `/common` address, which needs this choice.
 * **Platform:** "Mobile and desktop applications", with the redirect address `http://localhost/oauth/callback/microsoft`. Leave out the port number: Microsoft ignores the port for `localhost`, and Heron picks its own port each time.
 * **Authentication:** turn on **Allow public client flows**. Don't create a client secret. Heron doesn't need one for Microsoft.
-* **API permissions** (delegated, Microsoft Graph): `openid`, `offline_access`, `User.Read`, `Mail.Read` and `Calendars.Read`.
+* **API permissions** (delegated, Microsoft Graph): `openid`, `offline_access`, `User.Read`, `Mail.Read` and `Calendars.Read` for Outlook mail. For Teams and the other apps, add those in the table of [Microsoft apps](../../docs/features/microsoft.md#what-you-can-connect) that you want to connect. Heron asks for the ones it needs at each sign-in, so this list mainly tells an administrator what to approve.
 
-Then copy the **Application (client) ID** and enter it in Heron, as above. Or, to build it in, when you build Heron on your own Mac, put it in the `HERON_MICROSOFT_OAUTH_CLIENT_ID` environment variable before running `packaging/macos/build-local-with-oauth.sh`. Never commit it to the repository or add it to CI.
+Then copy the **Application (client) ID** and enter it in Heron, as above. Or, to build it in, when you build Heron on your own Mac, put it in the `HERON_MICROSOFT_OAUTH_CLIENT_ID` environment variable before running `packaging/macos/build-local-with-oauth.sh`. Never commit it to the repository.
+
+### Building one registration into a release
+
+Releases carry none for now, so everyone enters their own. The same variable is the one switch to change that: set it when running `packaging/macos/developer-id.sh build`. An ID entered in Settings always comes before the built-in one. Before doing this for other people:
+
+* Get the app [publisher verified](https://learn.microsoft.com/en-us/entra/identity-platform/publisher-verification-overview). Without it, most organizations make an administrator approve Heron first. It is free, but needs a verified Microsoft AI Cloud Partner Program account, a domain of your own set as the app's publisher domain (not `*.onmicrosoft.com`), and a registration made with a work or school account.
+* Everyone then signs in through that one registration. Its owner answers for it, and if Microsoft blocks it, nobody can connect.
 
 ### If the registration is for one organisation only
 

@@ -60,13 +60,20 @@ enum SourceCopy {
     static func signInAppSteps(_ provider: OAuthProviderID) -> String {
         switch provider {
         case .google: "In Google Cloud, turn on the Gmail API and the Google Calendar API, then create an OAuth client of type Desktop app. Copy its client ID and client secret here."
-        case .microsoft: "In Microsoft Entra, register an app for any Entra ID tenant and personal Microsoft accounts. Add the platform Mobile and desktop applications with the redirect address http://localhost/oauth/callback/microsoft, and allow public client flows. Copy its application (client) ID here. It needs no secret."
+        case .microsoft: """
+            1. Open Microsoft Entra, sign in, and choose App registrations › New registration. Name it Heron.
+            2. For the account types, choose “Any Entra ID Tenant + Personal Microsoft accounts”.
+            3. For the redirect, choose “Public client/native (mobile & desktop)” and paste the address below. Then register.
+            4. Under Authentication, turn on “Allow public client flows” and save. Don't create a secret.
+            5. Copy the Application (client) ID from the Overview page and paste it below.
+            """
         }
     }
+    static let microsoftRedirect = "http://localhost/oauth/callback/microsoft"
     static func signInAppNote(_ provider: OAuthProviderID) -> String {
         switch provider {
         case .google: "While your Google app is in testing, add each Gmail address under Audience › Test users first. Google then asks you to sign in again every seven days."
-        case .microsoft: "Registering an app needs a Microsoft directory, which a personal Microsoft account doesn't have until you create one. An organization may have to approve the app first."
+        case .microsoft: "You do this once, for all your Microsoft accounts. Registering needs a Microsoft directory. A personal account gets one through the Azure sign-up, which is free but asks for a phone number and a card. Most organizations want an administrator to approve the app before a work account can connect."
         }
     }
     static func addAnotherButton(_ provider: OAuthProviderID) -> String { "Add another \(provider.displayName) account" }
@@ -959,6 +966,7 @@ struct SignInAppSheet: View {
     /// Lives only in this sheet: sent once with the request, then cleared.
     @State private var secret = ""
     @State private var busy = false
+    @State private var copied = false
 
     init(provider: OAuthProviderID, store: SettingsStore, current: String?) {
         self.provider = provider
@@ -978,8 +986,27 @@ struct SignInAppSheet: View {
             Button(provider == .google ? "Open Google Cloud" : "Open Microsoft Entra") {
                 if let url = URL(string: SourceCopy.signInAppURL(provider)) { _ = opener.open(url) }
             }.buttonStyle(HButtonStyle(.link))
+            if provider == .microsoft {
+                VStack(alignment: .leading, spacing: Spacing.s2) {
+                    SectionLabel("Redirect address")
+                    HStack {
+                        Text(verbatim: SourceCopy.microsoftRedirect).foregroundStyle(theme.ink).textSelection(.enabled)
+                        Spacer(minLength: Spacing.s2)
+                        Button(copied ? "Copied" : "Copy") {
+                            NSPasteboard.general.clearContents()
+                            copied = NSPasteboard.general.setString(SourceCopy.microsoftRedirect, forType: .string)
+                        }
+                        .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel(copied ? "Copied" : "Copy the redirect address")
+                        .task(id: copied) {
+                            guard copied else { return }
+                            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                            copied = false
+                        }
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: Spacing.s2) {
-                SectionLabel("Client ID")
+                SectionLabel(provider == .microsoft ? "Application (client) ID" : "Client ID")
                 TextField(provider == .google ? "….apps.googleusercontent.com" : "11111111-2222-3333-4444-555555555555", text: $clientID)
                     .textFieldStyle(.roundedBorder).disabled(busy).accessibilityLabel("Client ID")
             }

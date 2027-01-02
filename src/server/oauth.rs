@@ -238,6 +238,11 @@ pub(super) async fn oauth_callback(State(st): super::S, Path(provider): Path<Str
         })
     };
     let Some((attempt, pending)) = taken else {
+        if provider == crate::oauth::Provider::Microsoft {
+            if let Some(page) = super::microsoft::callback(&st, state, &query).await {
+                return page;
+            }
+        }
         return (StatusCode::BAD_REQUEST, Html("OAuth sign-in expired or was already used. Start again in HERON.")).into_response();
     };
     /// The browser can drop this request while the code is being exchanged. The sign-in then ends too.

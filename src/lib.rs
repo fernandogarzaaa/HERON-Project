@@ -79,6 +79,7 @@ pub mod new_bot;
 pub mod mac_folders;
 pub mod mail;
 pub mod mcp;
+pub mod microsoft;
 pub mod meeting;
 pub mod memory;
 pub mod memory_cap;
