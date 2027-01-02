@@ -132,6 +132,26 @@ later, unless it saved a note: the answer stays in the chat you asked in.
 - A permission card names the agent that asks. "For this conversation" then holds for that agent's part
   only. "Always allow" is your own rule and holds for every agent, unless that agent must always ask.
   A request you answer later, when the work is over, offers only this once in such a chat.
+### Research in the background
+
+For research that takes longer, Heron can send agents off and keep the chat free, so you can go on
+talking about something else. Each works in a conversation of its own. When all of them have ended,
+Heron checks the reports against each other and gives you one answer in the chat. Ask there how it is
+going, or to stop one.
+
+- It is for reading and research only, and it is started from a chat at your computer. What holds for
+  agents that look things up, below, holds here too, and so do the limits of the chat that sent them.
+- At most three work at once, and two on the same model account, so your own chats keep room on it.
+  Up to six can be unfinished in one chat.
+- With [Keep working while I'm away](keep-working.md) on, research that a restart cut off starts
+  again, and research that hits a usage limit goes on when the limit is over. It is started at most
+  three times. Without the setting it stops, and the report says why.
+- Pictures and documents you shared with the message don't go along to the background.
+- If Heron may not use a subscription on its own (the switch in Settings), you get a notification
+  and the answer waits until you ask for it.
+
+### What agents may do
+
 - An agent that only looks something up can't change a file, run a command, use the browser or a
   connected app, or hand work on, in any permission mode. What it thinks should be changed is in its
   report.

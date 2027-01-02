@@ -709,12 +709,15 @@ pub fn render_prompt(blocks: &[PromptBlock]) -> String {
 }
 
 /// `named`: the owner has saved agents, so the task can go to one of them.
-fn delegate_schema(named: bool) -> Value {
+fn delegate_schema(named: bool, free: bool) -> Value {
     let mut schema = json!({"type": "function", "function": {
         "name": DELEGATE,
         "description": "Hand a self-contained sub-task to a sub-agent with a fresh context and the same tools. Use for research or multi-step side work whose intermediate details you do not need; you get back only its final report. The sub-agent knows nothing about this conversation, so put everything it needs in `task`. Sub-agents that only look something up can work at the same time: give each its own part and call this once for each, in one reply, with `look_only`. You get all their reports together, to check and combine.",
         "parameters": {"type": "object", "properties": {"task": {"type": "string"}, "look_only": {"type": "boolean", "description": "True when the task only needs reading, searching or research on the web. It can then change nothing and run nothing."}}, "required": ["task"], "additionalProperties": false}
     }});
+    if free {
+        schema["function"]["parameters"]["properties"][crate::side_by_side::IN_BACKGROUND] = json!({"type": "boolean", "description": "Only with look_only. Send the sub-agent off and go on without it, so that the user can keep talking with you: for research that takes more than a minute or two. You get a message with all the reports when they have ended."});
+    }
     if named {
         schema["function"]["parameters"]["properties"]["agent"] = json!({"type": "string", "description": "The name of one of the user's agents, to have that agent do the task as itself, on its own model and within its own limits. It also gets the pictures, recordings and documents shared with the current message. Leave out for a nameless sub-agent."});
     }
@@ -849,7 +852,7 @@ impl Agent {
             true
         });
         if self.depth < self.cfg.agent.max_delegate_depth {
-            t.push(delegate_schema(crate::agents::list(&self.store).is_ok_and(|all| !all.is_empty())));
+            t.push(delegate_schema(crate::agents::list(&self.store).is_ok_and(|all| !all.is_empty()), self.may_send_off()));
         }
         // Code mode is offered with the tools it would call, never to an agent that has none.
         if self.cfg.agent.code_mode && !self.tools.names().is_empty() {
@@ -886,9 +889,9 @@ impl Agent {
             ));
         } else {
             base.push_str("You are a sub-agent. Complete the task you are given using your tools, then reply with a concise, complete report of what you found or did (including any failures). Your reply is the only thing the delegating agent will see.\n\n");
-            if self.beside.is_some() {
-                base.push_str(crate::side_by_side::PROMPT);
-            }
+        }
+        if self.beside.is_some() {
+            base.push_str(crate::side_by_side::PROMPT);
         }
         // A bot channel room is shared with other people: none of the owner's private context, and
         // not where the owner keeps files, how Heron is set to ask, or what skills the owner wrote.
@@ -2427,6 +2430,17 @@ impl Agent {
     /// what may be done. Read anew each time, so a limit the owner changes holds at once.
     pub(crate) fn narrowing(&self, session_id: &str) -> Option<crate::permissions::Narrowing> {
         let own = crate::agents::narrowing_for_session(&self.store, session_id);
+        // Work that was sent off is held by the conversation that sent it, too. One that is gone can't say
+        // what it allowed.
+        let sender = self.beside.as_ref().and_then(|_| match crate::pieces::sent_by(&self.store, session_id) {
+            Ok(None) => None,
+            Ok(Some(from)) if self.store.session_exists(&from) => crate::agents::narrowing_for_session(&self.store, &from),
+            _ => Some(crate::permissions::Narrowing::read_only()),
+        });
+        let own = match (own, sender) {
+            (Some(own), Some(sender)) => Some(own.and(sender)),
+            (own, sender) => own.or(sender),
+        };
         self.handed_to.iter().fold(own, |so_far, agent| {
             let theirs = crate::agents::narrowing_of(&self.store, &agent.id);
             Some(match so_far {
@@ -2497,6 +2511,28 @@ impl Agent {
         Ok(next)
     }
 
+    /// Whether work can be sent off from here: in the Heron app, by the one the owner talks to, in a turn
+    /// that runs under the owner's own rules at this computer. A report of such work is not one, so
+    /// nothing keeps itself going.
+    fn may_send_off(&self) -> bool {
+        self.depth == 0 && self.beside.is_none() && self.handed_to.is_empty() && self.token_limit.is_none() && self.store.live_app().is_some_and(|app| Arc::ptr_eq(&app.policy, &self.policy))
+    }
+
+    /// `delegate` with `in_background`: the conversation goes on, and hears later how it ended.
+    fn send_off(&self, task: &str, named: Option<&crate::agents::NamedAgent>, args: &Value, ctx: &ToolCtx) -> Result<String> {
+        let sid = ctx.session_id.as_str();
+        if !crate::side_by_side::asked_for(args) {
+            anyhow::bail!("only work with look_only can go on in the background. Do this now, without in_background.");
+        }
+        let ordinary = self.store.session_origin(sid).as_deref() == Some(Origin::User.as_str()) && !crate::team::is_team(&self.store, sid) && !crate::team::is_member(&self.store, sid);
+        if !ordinary || !self.may_send_off() {
+            anyhow::bail!("nothing can go on in the background from here. Do it now, without in_background.");
+        }
+        let piece = crate::pieces::look_up(ctx, task, named)?;
+        self.audit(sid, DELEGATE, &crate::util::clean_preview(&piece.title, 600), "allowed", "", ctx.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        Ok(format!("Sent off as piece {} in a conversation of its own. You get a message here with the reports of all that you sent off, so don't wait: tell the user what is being looked up and end your reply. `work_status` says how it goes, and `work_stop` ends it.", piece.n))
+    }
+
     async fn delegate(&self, args: &Value, ctx: &ToolCtx, call_id: &str, sink: &EventSink) -> (String, Settled) {
         if self.depth >= self.cfg.agent.max_delegate_depth {
             return ("Error: maximum delegation depth reached; do this task yourself.".into(), Settled::Failed);
@@ -2515,6 +2551,13 @@ impl Agent {
         let who = named.as_ref().map_or("sub-agent".to_string(), |a| a.name.clone());
         let summary = if named.is_some() { format!("{who}: {task}") } else { task.to_string() };
         sink(Event::ToolStart { id: call_id.into(), name: DELEGATE.into(), summary: preview(&summary, 160), risk: Effect::LocalRead });
+        if crate::side_by_side::in_background(args) {
+            let sent = self.send_off(task, named.as_ref(), args, ctx);
+            let ok = sent.is_ok();
+            let text = sent.unwrap_or_else(|e| format!("Error: {e:#}"));
+            sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok, preview: preview(&text, 200) });
+            return (text, if ok { Settled::Ran } else { Settled::Failed });
+        }
         let failed = |e: anyhow::Error| {
             let text = format!("Error: {who} failed: {e:#}");
             sink(Event::ToolEnd { id: call_id.into(), name: DELEGATE.into(), ok: false, preview: preview(&text, 200) });

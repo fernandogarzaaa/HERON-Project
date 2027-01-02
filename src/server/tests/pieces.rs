@@ -18,7 +18,9 @@ async fn bench(script: Vec<Message>, mode: &'static str) -> (Harness, Arc<Server
     let llm = Arc::new(ScriptedLlm::new(script));
     let h = harness(llm.clone(), true, move |cfg| {
         cfg.agent.copies_dir = copies.display().to_string();
-        cfg.permissions.mode = mode.into();
+        // "keeps" is the freest mode, with Heron going on by itself.
+        cfg.agent.keep_working = mode == "keeps";
+        cfg.permissions.mode = mode.replace("keeps", "yolo");
         if mode == "ask" {
             // What nobody answers is left waiting soon.
             cfg.server.approval_timeout_secs = 2;
@@ -222,4 +224,147 @@ async fn what_waits_from_a_report_is_allowed_once_only() {
     let of = |command: &str| waiting.as_array().unwrap().iter().find(|w| w["summary"] == command).unwrap_or_else(|| panic!("{command}: {waiting}"))["always_text"].clone();
     assert_eq!(of("touch a"), Value::Null);
     assert!(of("touch b").is_string());
+}
+
+fn look_up(tasks: &[(&str, Option<&str>)]) -> Message {
+    let mut out = Message::assistant("");
+    for (i, (task, agent)) in tasks.iter().enumerate() {
+        let mut args = json!({"task": task, "look_only": true, "in_background": true});
+        if let Some(agent) = agent {
+            args["agent"] = json!(agent);
+        }
+        let mut call = ScriptedLlm::tool_call("delegate", args).tool_calls.remove(0);
+        call.id = format!("call{i}");
+        out.tool_calls.push(call);
+    }
+    out
+}
+
+fn offers_background(llm: &ScriptedLlm, at: usize) -> bool {
+    json!(llm.requests.lock().unwrap()[at].tools).to_string().contains("in_background")
+}
+
+fn stages(h: &Harness) -> Vec<crate::pieces::Stage> {
+    crate::pieces::all(&h.app.store).unwrap().iter().map(|p| p.stage).collect()
+}
+
+#[tokio::test]
+async fn research_sent_off_leaves_the_chat_free_and_comes_back_as_one_report() {
+    let (h, st, llm, sid) = bench(
+        vec![
+            look_up(&[("Find the best beds", Some("Mango")), ("Find the prices", None)]),
+            Message::assistant("They are looking."),
+            Message::assistant("Four."),
+            ScriptedLlm::tool_call("write_file", json!({"path": "price.txt", "content": "2\n"})),
+            Message::assistant("Report one."),
+            Message::assistant("Report two."),
+            Message::assistant("Here is all of it."),
+        ],
+        "yolo",
+    )
+    .await;
+    h.json("POST", "/agents", json!({"name": "Mango", "mode_ceiling": "auto"})).await;
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    assert!(offers_background(&llm, 0));
+    let pieces = crate::pieces::split_by(&h.app.store, &sid).unwrap();
+    assert_eq!(pieces.iter().map(|p| (p.title.as_str(), p.look)).collect::<Vec<_>>(), [("Mango: Find the best beds", true), ("Find the prices", true)]);
+    let agents: Vec<String> = pieces.iter().map(|p| crate::agents::session_agent(&h.app.store, &p.session_id)).collect();
+    assert_eq!(agents, ["mango", "heron"], "a named agent works as itself");
+    // The owner goes on talking before anything has come back.
+    h.chat(json!({"session_id": sid, "message": "What is 2 + 2?"})).await.all().await;
+    idle(&h, &sid).await;
+    assert_eq!(h.app.store.load_messages(&sid).unwrap().last().unwrap().text(), "Four.");
+
+    crate::server::pieces::look(&st).await;
+    settle(&h).await;
+    assert_eq!(stages(&h), [crate::pieces::Stage::Done; 2]);
+    assert_eq!(std::fs::read_to_string(h.app.workspace.join("price.txt")).unwrap(), "1\n", "it can't change a file, not even in the freest mode");
+    crate::server::pieces::look(&st).await;
+    settle(&h).await;
+    let told = last_request(&llm);
+    assert!(told.contains("> Report one.") && told.contains("> Report two.") && !told.contains("copy was thrown away"), "{told}");
+    assert_eq!(h.app.store.load_messages(&sid).unwrap().last().unwrap().text(), "Here is all of it.");
+    let last = llm.requests.lock().unwrap().len() - 1;
+    assert!(!offers_background(&llm, last), "a report sends nothing off, so nothing keeps itself going");
+}
+
+#[tokio::test]
+async fn research_is_held_by_the_conversation_that_sent_it_off() {
+    let (h, _, _, sid) = bench(vec![look_up(&[("Look", Some("Mango"))]), Message::assistant("Sent.")], "yolo").await;
+    for (name, mode) in [("Mango", "auto"), ("Strict", "ask")] {
+        h.json("POST", "/agents", json!({"name": name, "mode_ceiling": mode})).await;
+    }
+    h.app.store.kv_set(&format!("session_agent:{sid}"), "strict").unwrap();
+    h.app.store.kv_set(&format!("tainted:{sid}"), "1").unwrap();
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    let piece = crate::pieces::split_by(&h.app.store, &sid).unwrap().remove(0);
+    assert!(crate::pieces::is_outside(&h.app.store, &piece.session_id), "the task may hold what the chat read");
+    let mut agent = h.app.agent(Arc::new(crate::permissions::DenyAll));
+    agent.beside = Some(Default::default());
+    let mode = |agent: &crate::agent::Agent| agent.policy.mode_narrowed(agent.narrowing(&piece.session_id).as_ref());
+    assert_eq!(mode(&agent), Mode::Ask, "the stricter of the two holds");
+    h.app.store.delete_session(&sid).unwrap();
+    assert_eq!(mode(&agent), Mode::ReadOnly, "and nothing more once that conversation is gone");
+}
+
+#[tokio::test]
+async fn research_cut_off_by_a_restart_or_a_usage_limit_goes_on_when_heron_keeps_working() {
+    use crate::pieces::Stage;
+    for mode in ["yolo", "keeps"] {
+        let (h, st, llm, sid) = bench(vec![look_up(&[("Look", None)]), Message::assistant("Sent.")], mode).await;
+        ask(&h, &sid).await;
+        idle(&h, &sid).await;
+        let id = crate::pieces::split_by(&h.app.store, &sid).unwrap().remove(0).session_id;
+        let now = || crate::pieces::of(&h.app.store, &id).unwrap().unwrap();
+        // As it is found after a restart, or after the owner pressed Stop.
+        let cut_off = |run: &str| {
+            let run = run.to_string();
+            crate::pieces::change(&h.app.store, &id, |p| (p.stage, p.rounds, p.resumed, p.run_of, p.reported) = (Stage::Working, 1, false, run, true)).unwrap();
+        };
+        if mode == "yolo" {
+            cut_off("an earlier one");
+            crate::server::pieces::look(&st).await;
+            assert_eq!(now().stage, Stage::Stopped, "not unless the owner has Heron keep working");
+            continue;
+        }
+        cut_off(crate::pieces::this_run());
+        crate::server::pieces::look(&st).await;
+        assert_eq!(now().stage, Stage::Stopped, "what the owner stopped stays stopped");
+        cut_off("an earlier one");
+        crate::server::pieces::look(&st).await;
+        assert_eq!((now().stage, now().resumed), (Stage::Waiting, true));
+        llm.responses.lock().unwrap().push_back(Message::assistant("Found it."));
+        crate::server::pieces::look(&st).await;
+        settle(&h).await;
+        let told = last_request(&llm);
+        assert!(told.contains("cut off") && told.contains("Look"), "it is told its task again: {told}");
+        assert_eq!((now().stage, now().rounds), (Stage::Done, 2));
+
+        cut_off(crate::pieces::this_run());
+        let until = crate::util::now_ts() + 3600;
+        crate::server::pieces::ended(&st, &id, Err(format!("Claude usage limit reached|{until}")));
+        assert_eq!((now().stage, now().put_off()), (Stage::Waiting, true));
+        crate::server::pieces::look(&st).await;
+        assert_eq!(now().stage, Stage::Waiting, "it waits for the limit to end");
+        // One that keeps being cut off gives up.
+        crate::pieces::change(&h.app.store, &id, |p| (p.stage, p.rounds, p.run_of) = (Stage::Working, 3, "an earlier one".into())).unwrap();
+        crate::server::pieces::look(&st).await;
+        assert_eq!(now().stage, Stage::Stopped);
+    }
+}
+
+#[tokio::test]
+async fn research_leaves_room_on_an_account_for_the_owners_own_chats() {
+    use crate::pieces::Stage;
+    let (h, st, _, sid) = bench(vec![look_up(&[("A", None), ("B", None), ("C", None)]), Message::assistant("Sent."), Message::assistant("a"), Message::assistant("b"), Message::assistant("c")], "yolo").await;
+    ask(&h, &sid).await;
+    idle(&h, &sid).await;
+    crate::server::pieces::look(&st).await;
+    settle(&h).await;
+    assert_eq!(stages(&h), [Stage::Done, Stage::Done, Stage::Waiting]);
+    crate::server::pieces::look(&st).await;
+    settle(&h).await;
+    assert_eq!(stages(&h), [Stage::Done; 3]);
 }

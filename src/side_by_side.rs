@@ -27,6 +27,9 @@ use std::sync::{Arc, Mutex};
 /// The argument of `delegate` that asks for such a helper.
 pub(crate) const LOOK_ONLY: &str = "look_only";
 
+/// The argument that sends such a helper off, so that the conversation stays free (`pieces.rs`).
+pub(crate) const IN_BACKGROUND: &str = "in_background";
+
 /// How many work at once. The others wait for a free place.
 const AT_ONCE: usize = 4;
 
@@ -56,6 +59,10 @@ pub(crate) fn may_do(effect: Effect) -> bool {
 
 pub(crate) fn asked_for(args: &Value) -> bool {
     args.get(LOOK_ONLY).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub(crate) fn in_background(args: &Value) -> bool {
+    args.get(IN_BACKGROUND).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// Is this call a helper that may work beside others?

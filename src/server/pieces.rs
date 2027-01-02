@@ -46,6 +46,15 @@ pub(super) async fn look(st: &Arc<ServerState>) {
         let busy = copies::busy(st, &p.session_id);
         match p.stage {
             Stage::Working if busy => working += 1,
+            // Heron was restarted in the middle of it. Looking something up can be done again.
+            Stage::Working if p.look && p.run_of != pieces::this_run() && goes_on(st) => {
+                let _ = pieces::change(&st.app.store, &p.session_id, |p| {
+                    if !p.again(0, "Heron was restarted, so it starts again.") {
+                        p.stage = Stage::Stopped;
+                        p.note = "Heron was restarted while it worked, more than once.".into();
+                    }
+                });
+            }
             // `ended` settles a reply before its conversation is free, so read it again once free.
             Stage::Working => {
                 let _ = pieces::change(&st.app.store, &p.session_id, |p| {
@@ -66,12 +75,21 @@ pub(super) async fn look(st: &Arc<ServerState>) {
     if crate::risk_notice::blocks(&st.app.store) {
         return;
     }
-    for p in all.iter().filter(|p| p.stage == Stage::Waiting) {
+    let account = |p: &Piece| crate::inherit::route::current(&st.app.store, &p.session_id).unwrap_or_default();
+    let mut looks: Vec<String> = all.iter().filter(|p| p.look && p.stage == Stage::Working).map(account).collect();
+    for p in all.iter().filter(|p| p.stage == Stage::Waiting && !p.put_off()) {
         if working >= pieces::AT_ONCE {
             break;
         }
+        let on = account(p);
+        if p.look && looks.iter().filter(|a| **a == on).count() >= pieces::LOOKS_ON_AN_ACCOUNT {
+            continue;
+        }
         match begin(st, p) {
-            Ok(started) => working += usize::from(started),
+            Ok(started) => {
+                working += usize::from(started);
+                looks.extend((started && p.look).then_some(on));
+            }
             Err(e) => {
                 let _ = pieces::change(&st.app.store, &p.session_id, |p| {
                     p.stage = Stage::Stopped;
@@ -85,12 +103,18 @@ pub(super) async fn look(st: &Arc<ServerState>) {
         by_parent.entry(p.parent.clone()).or_default().push(p);
     }
     for (parent, pieces) in by_parent {
-        if pieces.iter().all(Piece::ended) && pieces.iter().any(|p| !p.reported) && st.app.store.session_exists(&parent) {
-            if let Err(e) = report(st, &parent, pieces.into_iter().filter(|p| !p.reported).collect()).await {
+        if pieces.iter().all(|p| p.ended() || p.put_off()) && pieces.iter().any(|p| p.ended() && !p.reported) && st.app.store.session_exists(&parent) {
+            if let Err(e) = report(st, &parent, pieces.into_iter().filter(|p| p.ended() && !p.reported).collect()).await {
                 eprintln!("the end of split work could not be reported: {e:#}");
             }
         }
     }
+}
+
+/// Whether Heron may set a look-up to work again by itself: the owner has it keep working, and the model
+/// may be used when nobody asks.
+fn goes_on(st: &ServerState) -> bool {
+    st.app.cfg().agent.keep_working && !st.app.blocks_unattended_model(false)
 }
 
 /// False when its conversation is busy, or the piece is not waiting any more.
@@ -106,10 +130,20 @@ fn begin(st: &Arc<ServerState>, p: &Piece) -> Result<bool> {
         if p.stage == Stage::Waiting {
             p.stage = Stage::Working;
             p.rounds += 1;
-            message = Some(std::mem::take(&mut p.next));
+            p.run_of = pieces::this_run().into();
+            // A look-up keeps what it was told, in case it has to start over.
+            message = Some(match (p.look, p.resumed) {
+                (false, _) => std::mem::take(&mut p.next),
+                (true, false) => p.next.clone(),
+                (true, true) => format!("[system notice] You were cut off before you could answer. What you had found is above. Go on from there.\n\n{}", p.next),
+            });
+            p.note.clear();
         }
     })?;
     let Some(message) = message else { return Ok(false) };
+    if p.look && !store.session_exists(&p.parent) {
+        anyhow::bail!("the conversation that asked for it is gone");
+    }
     st.pieces.lock().unwrap_or_else(|e| e.into_inner()).insert(p.session_id.clone());
     super::chat::begin(st, &mut running, session, message, Turn::Piece, None);
     Ok(true)
@@ -120,12 +154,15 @@ pub(super) fn ended(st: &ServerState, sid: &str, outcome: std::result::Result<()
     st.pieces.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
     // An approval nobody gave in time is parked, and the reply goes on without it.
     let parked = st.app.store.pending_approvals().unwrap_or_default().iter().any(|a| a.session_id == sid);
+    let on = goes_on(st);
     let done = pieces::change(&st.app.store, sid, |p| {
         if p.stage != Stage::Working {
             return;
         }
         match outcome {
             Ok(()) => p.stage = Stage::Done,
+            // At a usage limit a look-up waits until that is over.
+            Err(e) if on && crate::accounts::limit_from_error(&e, chrono::Local::now()).is_some_and(|until| p.again(until, "Its model is at its usage limit. It goes on when that is over.")) => {}
             Err(e) => {
                 p.stage = Stage::Stopped;
                 p.note = format!("Its reply failed: {}", crate::util::preview(&e, 300));
@@ -161,9 +198,12 @@ async fn report(st: &Arc<ServerState>, parent: &str, ended: Vec<Piece>) -> Resul
         }
         let session = Session::load(store, parent)?;
         mark_reported(st, &ended)?;
-        let message = format!(
-            "[system notice] The pieces of work you split off have ended. This is not from the user. Tell the user in a few lines where the whole job stands: what is ready to look at, what failed or needs a decision, and in which order to bring the pieces in. Their changes are in their own copies, which the user reviews and brings in under Copies. If a piece needs more work, use work_message.\n\n{text}"
-        );
+        let what = if ended.iter().all(|p| p.look) {
+            "The look-ups you sent off have ended. This is not from the user. Check their reports against each other, then give the user one answer: what was found, where they disagree, and what is still open."
+        } else {
+            "The pieces of work you split off have ended. This is not from the user. Tell the user in a few lines where the whole job stands: what is ready to look at, what failed or needs a decision, and in which order to bring the pieces in. Their changes are in their own copies, which the user reviews and brings in under Copies. If a piece needs more work, use work_message."
+        };
+        let message = format!("[system notice] {what}\n\n{text}");
         super::chat::begin(st, &mut running, session, message, Turn::Report, None);
     } else {
         mark_reported(st, &ended)?;
@@ -171,6 +211,7 @@ async fn report(st: &Arc<ServerState>, parent: &str, ended: Vec<Piece>) -> Resul
     let title = format!("Work ended: {}", crate::util::preview(&st.app.store.session_title(parent), 80));
     let count = |stage| ended.iter().filter(|p| p.stage == stage).count();
     let note = match (count(Stage::Done), count(Stage::Stopped)) {
+        (done, 0) if ended.iter().all(|p| p.look) => format!("{done} finished looking things up."),
         (done, 0) => format!("{done} finished. Look at the changes under Copies."),
         (done, stopped) => format!("{done} finished and {stopped} stopped. The conversation says why."),
     };

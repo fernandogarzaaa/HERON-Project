@@ -12,6 +12,8 @@ While it is on:
 - **Heron opens again after a restart**, once you sign in to the Mac.
 - **A bot team that a restart or sleep cut off goes on by itself.** After sleep it waits for the network first. The chat says so, and the bots check what is already
   done before they repeat a step. A team you stopped stays stopped.
+- **Research that Heron sent off in the background** starts again after a restart, and goes on when a
+  usage limit is over. See [Agents and teams](agent-teams.md#research-in-the-background).
 
 ## What it needs
 
