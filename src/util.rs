@@ -46,7 +46,7 @@ pub fn preview(s: &str, max_chars: usize) -> String {
 pub fn clean_title(input: &str, max_chars: usize) -> String {
     static WRAPPER_TAGS: OnceLock<Regex> = OnceLock::new();
     let re = WRAPPER_TAGS.get_or_init(|| {
-        Regex::new(r"(?is)</?(?:wake|untrusted_content|system-reminder|context)\b[^>]*>").unwrap()
+        Regex::new(r"(?is)</?[a-z_][\w:.-]*(?:\s[^>]*)?/?>").unwrap()
     });
     let stripped = re.replace_all(input, " ");
     let mut picked = "";
@@ -456,6 +456,15 @@ Check the build"#, 60), "Check the build");
         assert_eq!(clean_title(r#"<wake reason="mention" current-time="2027-01-02">"#, 60), "Scheduled wake");
         assert_eq!(clean_title("# Files pasted by the user:\nFix the login timeout", 60), "Fix the login timeout");
         assert_eq!(clean_title("make hello.txt", 60), "make hello.txt");
+    }
+
+    #[test]
+    fn clean_title_strips_every_leading_tag_of_a_real_wake() {
+        let real = "<wake reason=\"mention\" current-time=\"2027-01-02 08:00\">\n<project name=\"heron\" path=\"/Users/me/heron\">\n</project>\n<wake reason=\"schedule\">\nCheck the build\n</wake>";
+        assert_eq!(clean_title(real, 60), "Check the build");
+        let tags_only = "<wake reason=\"schedule\" current-time=\"2027-01-02\"><project name=\"heron\"></project></wake>";
+        assert_eq!(clean_title(tags_only, 60), "Scheduled wake");
+        assert_eq!(clean_title("a < b and c > d", 60), "a < b and c > d");
     }
 
     #[test]
