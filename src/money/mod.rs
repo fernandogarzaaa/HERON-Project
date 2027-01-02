@@ -416,11 +416,13 @@ pub struct Settings {
     pub days: u8,
     /// Conversations may look at the statements the owner added. What is found goes to the AI model.
     pub statements: bool,
+    /// Look for statements that banks and wallets sent by mail.
+    pub statements_mail: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: false, days: 3, statements: false }
+        Settings { on: false, days: 3, statements: false, statements_mail: false }
     }
 }
 

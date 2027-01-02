@@ -15,6 +15,11 @@ public enum BillRequest: Sendable, Equatable {
     case draft(String)
     /// Whether conversations may look at the statements.
     case statementsInChat(Bool)
+    /// Whether Heron looks for statements in the mail.
+    case statementsFromMail(Bool)
+    /// Opens what waits from one bank.
+    case openStatements(bank: String, password: StatementPassword)
+    case dismissStatement(String)
     case addStatement(StatementFile)
     /// The payments of one account in one month, `YYYY-MM`.
     case statementRows(String, month: String)
@@ -36,6 +41,9 @@ public enum BillRequest: Sendable, Equatable {
         case let .mark(id, said): return ("POST", item(id, "/mark"), .object(["said": .string(said.rawValue)]))
         case .draft(let id): return ("POST", item(id, "/draft"), .object([:]))
         case .statementsInChat(let on): return ("POST", "/bills", .object(["statements": .bool(on)]))
+        case .statementsFromMail(let on): return ("POST", "/bills", .object(["statements_mail": .bool(on)]))
+        case let .openStatements(bank, password): return ("POST", "/statement-mail", .object(["bank": .string(bank), "password": .string(password.text)]))
+        case .dismissStatement(let id): return ("DELETE", "/statement-mail/" + (id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""), nil)
         case .addStatement(let file):
             return ("POST", "/statements", .object(["data": .string(file.data.base64EncodedString()), "file": .string(file.name), "password": .string(file.password), "account": .string(file.account)]))
         case let .statementRows(id, month): return ("GET", statement(id) + "/" + month.filter { $0.isNumber || $0 == "-" }, nil)

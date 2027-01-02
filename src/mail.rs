@@ -257,6 +257,130 @@ async fn about_session<S: AsyncRead + AsyncWrite + Unpin>(stream: S, username: &
     Ok(out)
 }
 
+/// A mail with what is attached to it.
+#[derive(Debug, Default)]
+pub struct WithFiles {
+    pub sender: String,
+    /// The owner's mail server confirmed the sender, or says it is forged.
+    pub checked: Option<bool>,
+    pub at: i64,
+    pub files: Vec<Attached>,
+}
+
+/// One attached file. Empty when it was too large to fetch.
+pub struct Attached {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Attached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Attached({} bytes)", self.bytes.len())
+    }
+}
+
+/// By its name, a file that Heron can read as a statement.
+pub fn may_be_statement(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, kind)| ["pdf", "csv"].iter().any(|k| kind.trim().eq_ignore_ascii_case(k)))
+}
+
+/// A whole mail over IMAP comes as one piece of at most this.
+const WHOLE_MAIL: usize = 5_000_000;
+
+/// The files of a whole mail, in order.
+fn attached(head: &str, body: &str, depth: u8, out: &mut Vec<Attached>) {
+    let (kind, placed) = (header_value(head, "Content-Type"), header_value(head, "Content-Disposition"));
+    let boundary = param(&kind, "boundary");
+    if kind.to_lowercase().starts_with("multipart/") && !boundary.is_empty() {
+        if depth == 0 {
+            return;
+        }
+        for part in body.split(&format!("--{boundary}")).skip(1) {
+            let part = part.trim_start_matches(['\r', '\n']);
+            if let Some((head, body)) = part.split_once("\r\n\r\n").or_else(|| part.split_once("\n\n")) {
+                attached(head, body, depth - 1, out);
+            }
+        }
+        return;
+    }
+    let name = [param(&placed, "filename"), param(&kind, "name")].into_iter().find(|n| !n.is_empty()).map(|n| decode_header(&n)).unwrap_or_else(|| if kind.to_lowercase().starts_with("application/pdf") { "file.pdf".into() } else { String::new() });
+    if may_be_statement(&name) {
+        let bytes = match header_value(head, "Content-Transfer-Encoding").trim().to_lowercase().as_str() {
+            "base64" => decode_b64(body.as_bytes()),
+            "quoted-printable" => decode_qp(body.as_bytes(), false),
+            _ => body.as_bytes().to_vec(),
+        };
+        out.push(Attached { name, bytes });
+    }
+}
+
+/// The ids of mail from these domains that `known` has not seen, the newest first. Read-only.
+#[allow(clippy::too_many_arguments)]
+pub async fn mail_from(host: &str, port: u16, tls: bool, username: &str, password: &str, domains: &[&str], since: i64, room: usize, known: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut c = sign_in(connect(host, port, tls).await?, username, password).await?;
+        c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+        let any = domains.iter().map(|d| format!("FROM {}", quote(d))).reduce(|all, one| format!("OR {one} {all}")).unwrap_or_else(|| "ALL".into());
+        let day = chrono::DateTime::from_timestamp(since, 0).unwrap_or_default().format("%-d-%b-%Y");
+        let found = c.command(&format!("SEARCH SINCE {day} {any}")).await.context("could not search the inbox")?;
+        let mut numbers: Vec<u32> = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter_map(|n| n.parse().ok()).collect();
+        numbers.sort_unstable();
+        let mut new: Vec<(u32, String)> = vec![];
+        for hundred in numbers.rchunks(100) {
+            if new.len() > room {
+                break;
+            }
+            let set = hundred.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            for item in c.command(&format!("FETCH {set} (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")).await.context("could not read messages")? {
+                let number = item.text.strip_prefix("* ").and_then(|t| t.split(' ').next()?.parse::<u32>().ok());
+                let (Some(number), Some((_, raw))) = (number, item.literals.first()) else { continue };
+                let id = header_value(&String::from_utf8_lossy(raw), "Message-ID");
+                if !id.is_empty() && id.is_ascii() && !known(&id) {
+                    new.push((number, id));
+                }
+            }
+        }
+        let _ = c.command("LOGOUT").await;
+        new.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        Ok(new.into_iter().map(|(_, id)| id).collect())
+    })
+    .await
+    .map_err(|_| anyhow!("the mail server took too long to answer"))?
+}
+
+/// One mail with its files when `wanted` says so, as in `oauth::files`. Read-only.
+#[allow(clippy::too_many_arguments)]
+pub async fn files_of(host: &str, port: u16, tls: bool, username: &str, password: &str, authserv_id: &str, id: &str, wanted: impl Fn(&str, Option<bool>) -> bool) -> Result<WithFiles> {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut c = sign_in(connect(host, port, tls).await?, username, password).await?;
+        c.command("EXAMINE INBOX").await.context("could not open the inbox")?;
+        let found = c.command(&format!("SEARCH HEADER Message-ID {}", quote(id))).await.context("could not search the inbox")?;
+        let number: u32 = found.iter().filter_map(|u| u.text.strip_prefix("* SEARCH")).flat_map(str::split_whitespace).filter_map(|n| n.parse().ok()).max().context("this mail is no longer in the inbox")?;
+        let about = c.command(&format!("FETCH {number} (RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")).await.context("could not read a message")?;
+        let item = about.iter().find(|u| !u.literals.is_empty()).context("could not read a message")?;
+        let size = item.text.split_once("RFC822.SIZE ").and_then(|(_, t)| t.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok());
+        let head = parse_email(&String::from_utf8_lossy(&item.literals[0].1), b"");
+        let mut mail = WithFiles { checked: dmarc_pass(&head.auth_results, &[authserv_id], &head.sender), sender: head.sender, at: head.ts, files: vec![] };
+        if wanted(&mail.sender, mail.checked) {
+            if size.is_none_or(|n| n > WHOLE_MAIL) {
+                // Named, so that the owner hears of it.
+                mail.files.push(Attached { name: "large.pdf".into(), bytes: vec![] });
+            } else {
+                let whole = c.command(&format!("FETCH {number} (BODY.PEEK[])")).await.context("could not read a message")?;
+                let raw = whole.into_iter().flat_map(|u| u.literals).map(|(_, d)| d).next().unwrap_or_default();
+                let raw = String::from_utf8_lossy(&raw);
+                if let Some((head, body)) = raw.split_once("\r\n\r\n") {
+                    attached(head, body, MAX_NESTED, &mut mail.files);
+                }
+            }
+        }
+        let _ = c.command("LOGOUT").await;
+        Ok(mail)
+    })
+    .await
+    .map_err(|_| anyhow!("the mail server took too long to answer"))?
+}
+
 trait Wire: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
 
@@ -1114,5 +1238,31 @@ mod tests {
         assert_eq!(of("mixed", &[rich, csv]).trim(), "Rich words");
         // The plain copy of a message is still the one that is read.
         assert_eq!(of("alternative", &[html, part("text/plain", "Plain copy")]).trim(), "Plain copy");
+    }
+
+    #[tokio::test]
+    async fn files_are_fetched_only_for_a_wanted_sender_and_read_only() {
+        let file = base64::engine::general_purpose::STANDARD.encode("Date,Amount\r\n");
+        let head = "From: BDO <soa@bdo.test>\r\nMessage-ID: <s1@bdo.test>\r\nAuthentication-Results: mx.test; dmarc=pass header.from=bdo.test\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n";
+        let whole = format!("{head}--b1\r\nContent-Type: text/plain\r\n\r\nHello\r\n--b1\r\nContent-Type: application/octet-stream; name=\"May.CSV\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"May.CSV\"\r\n\r\n{file}\r\n--b1--\r\n");
+        let reply = move |cmd: &str| match cmd {
+            c if c.starts_with("SEARCH") => "* SEARCH 4\r\n".to_string(),
+            c if c.contains("RFC822.SIZE") => format!("* 4 FETCH (RFC822.SIZE {} BODY[HEADER.FIELDS (FROM)] {{{}}}\r\n{head})\r\n", whole.len(), head.len()),
+            c if c.contains("MESSAGE-ID") => format!("* 4 FETCH (BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{head})\r\n", head.len()),
+            c if c.starts_with("FETCH") => format!("* 4 FETCH (BODY[] {{{}}}\r\n{whole})\r\n", whole.len()),
+            _ => String::new(),
+        };
+        let (port, asked) = inbox(reply.clone()).await;
+        let ids = mail_from("127.0.0.1", port, false, "me@example.com", "pass", &["bdo.test", "bpi.test"], 1_766_000_000, 5, |_| false).await.unwrap();
+        assert_eq!(ids, ["<s1@bdo.test>"]);
+        assert!(asked.await.unwrap().iter().any(|c| c == "SEARCH SINCE 17-Dec-2025 OR FROM \"bpi.test\" FROM \"bdo.test\""));
+        let (port, asked) = inbox(reply.clone()).await;
+        let mail = files_of("127.0.0.1", port, false, "me@example.com", "pass", "mx.test", &ids[0], |from, checked| from == "soa@bdo.test" && checked == Some(true)).await.unwrap();
+        assert_eq!(mail.files.iter().map(|f| (f.name.as_str(), f.bytes.as_slice())).collect::<Vec<_>>(), [("May.CSV", "Date,Amount\r\n".as_bytes())]);
+        let seen = asked.await.unwrap();
+        assert!(!seen.iter().any(|c| c.starts_with("SELECT") || c.contains("STORE") || c.contains(" BODY[") || c.contains("(BODY[")), "read-only: {seen:?}");
+        let (port, asked) = inbox(reply).await;
+        assert!(files_of("127.0.0.1", port, false, "me@example.com", "pass", "mx.test", &ids[0], |_, _| false).await.unwrap().files.is_empty());
+        assert!(!asked.await.unwrap().iter().any(|c| c.contains("PEEK[])")), "nothing of it is fetched");
     }
 }

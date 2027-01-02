@@ -27,6 +27,12 @@ public final class BillsStore {
     public private(set) var statementError: String?
     /// The payments of the months the owner opened, by account and month.
     public private(set) var statementRows: [String: [StatementRow]] = [:]
+    /// Passwords of locked files from the mail while they are typed, by bank.
+    public var filePasswords: [String: String] = [:]
+    public private(set) var openingStatements: String?
+    public private(set) var mailNote: String?
+    /// What went wrong with the locked files, by bank.
+    public private(set) var fileProblems: [String: String] = [:]
     public static let largestStatement = 15_000_000
 
     public init(client: any CoreClientProtocol) { self.client = client }
@@ -66,6 +72,33 @@ public final class BillsStore {
     public func setDays(_ days: Int) async { await save(.settings(on: nil, days: days)) }
     public func forget() async { await save(.forget) }
     public func setStatementsInChat(_ on: Bool) async { await save(.statementsInChat(on)) }
+
+    public func setStatementsFromMail(_ on: Bool) async {
+        mailNote = nil
+        fileProblems = [:]
+        if !on { filePasswords = [:] }
+        await save(.statementsFromMail(on))
+    }
+
+    /// Opens the locked files of one bank. The password is forgotten once it opened something.
+    public func openStatements(_ bank: String) async {
+        guard openingStatements == nil else { return }
+        openingStatements = bank
+        mailNote = nil
+        fileProblems[bank] = nil
+        defer { openingStatements = nil }
+        do {
+            let opened = try await client.openStatements(bank, password: filePasswords[bank] ?? "")
+            filePasswords[bank] = nil
+            mailNote = opened.text(bank)
+            statementRows = [:]
+            _ = await refresh()
+        } catch {
+            fileProblems[bank] = describe(error)
+        }
+    }
+
+    public func dismissStatement(_ file: StatementLeft) async { await save(.dismissStatement(file.id)) }
 
     public func addStatement(_ file: URL) async {
         guard !addingStatement else { return }

@@ -1273,6 +1273,8 @@ mod sent;
 pub(crate) use sent::{answered, sent, Sent};
 mod bills;
 pub(crate) use bills::bills;
+mod statements;
+pub(crate) use statements::{files, mail_with_files};
 
 fn sync_lock(account: &AccountRef) -> Arc<tokio::sync::Mutex<()>> {
     SYNC_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(account.lock_key()).or_default().clone()

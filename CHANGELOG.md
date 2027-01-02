@@ -3,6 +3,7 @@
 ## Unreleased
 
 - See what came in and went out of your Philippine bank and e-wallet accounts. Add a statement from GCash, Maya, BDO, BPI or another bank on the Bills page, as a PDF (also a locked one) or CSV. It is read on your computer without AI, and your password for the file is not kept. You choose whether conversations may use it. See [Statements](docs/features/statements.md).
+- Heron can find these statements in your Gmail, Outlook or other mailbox and add them by itself. Turn on **Add statements from my mail** on the Bills page. It opens only files whose sender your mail server confirmed, and asks for the password of a locked one.
 - Bills finds mail about an SOA, eSOA, eStatement or eBill, and reads amounts written like P1,234.50.
 
 ## 0.4.2 — 2027-01-01

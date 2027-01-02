@@ -4,6 +4,7 @@
 //! every customer is a statement. Heron reads one without a model, keeps its rows sealed with the
 //! database's key, and keeps neither the file nor its password. See docs/designs/statements.md.
 
+pub mod mail;
 pub mod read;
 pub mod tool;
 
@@ -23,6 +24,8 @@ const MAX_ACCOUNTS: usize = 30;
 /// Rows kept for one account. The oldest go first.
 const KEEP_ROWS: usize = 20_000;
 const MAX_NAME: usize = 40;
+const LOCKED: &str = "This file is locked. Type its password.";
+const WRONG_PASSWORD: &str = "That password doesn't open this file.";
 /// Two files added at once must not undo each other.
 static ONE: Mutex<()> = Mutex::new(());
 
@@ -157,8 +160,8 @@ fn parse(file: &File) -> Result<read::Statement> {
     let extension = Path::new(file.name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let read = if file.bytes.starts_with(b"%PDF") {
         let lines = extract::pdf_lines(file.bytes.clone(), file.password).map_err(|why| match why {
-            Unread::Locked if file.password.is_empty() => anyhow!("This file is locked. Type its password."),
-            Unread::Locked => anyhow!("That password doesn't open this file."),
+            Unread::Locked if file.password.is_empty() => anyhow!(LOCKED),
+            Unread::Locked => anyhow!(WRONG_PASSWORD),
             Unread::NoText => anyhow!("This PDF holds only pictures, so Heron can't read it. Download the statement again instead of scanning it."),
             Unread::TooSlow => anyhow!("This file took too long to read. Choose a shorter period."),
             _ => anyhow!("Heron couldn't open this file."),
