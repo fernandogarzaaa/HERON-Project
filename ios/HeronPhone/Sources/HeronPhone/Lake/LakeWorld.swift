@@ -92,6 +92,8 @@ final class LakeWorld {
     /// The place in real 3D, where `PlaceScenery` has one, and which place and hour it was built for.
     private var scenery: SCNNode?
     private var sceneryOf = ""
+    /// The place on its way. A later `surround` cancels it, so a stale build never lands.
+    private var arriving: Task<Void, Never>?
     /// How that scenery lights the characters. nil keeps the studio's light.
     private var sceneryLight: PlaceScenery.Light?
     private var isLitByPlace = false
@@ -299,38 +301,77 @@ final class LakeWorld {
     }
 
     /// Builds the 3D surroundings of this place at this hour, or takes them away where the place is painted.
+    /// The painted backdrop stays until the build lands, so opening the lake does not wait on it.
     private func surround() {
         let wanted = LakeScenery.fits(place) ? place.scene + "/" + sky.rawValue : ""
         guard wanted != sceneryOf else { return }
         sceneryOf = wanted
+        arriving?.cancel()
+        arriving = nil
         scenery?.removeFromParentNode()
         scenery = nil
         sceneryLight = nil
-        let lens = camera.camera
-        if !wanted.isEmpty, let built = LakeScenery.build(place, hour: sky.rawValue) {
-            scenery = built.node
-            sceneryLight = LakeScenery.light(place, hour: sky.rawValue)
-            scene.rootNode.addChildNode(built.node)
-            scene.background.contents = built.sky
-            (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
-            lens?.zFar = 460
-            // The camera focuses on whoever it looks at. What is far behind them goes soft.
-            lens?.wantsDepthOfField = true
-            lens?.fStop = 1.1
-            lens?.focalBlurSampleCount = 16
-            lens?.apertureBladeCount = 7
-            // The town is too far to need a place in the shadow picture, which stays sharp for the characters.
-            key.maximumShadowDistance = 34
-            warm?(built.node)
-        } else {
-            scene.background.contents = UIColor.clear
-            (scene.fogStartDistance, scene.fogEndDistance) = (0, 0)
-            lens?.zFar = 80
-            lens?.wantsDepthOfField = false
-            key.maximumShadowDistance = 100
+        paintBackdrop()
+        isStale = true
+        guard !wanted.isEmpty else { return }
+        let building = place, hour = sky.rawValue
+        arriving = Task { [weak self] in
+            let made = await LakeScenery.made(building, hour: hour)
+            // Hand the finished scene over before the main thread reads it.
+            SCNTransaction.flush()
+            guard !Task.isCancelled, let self else { return }
+            let wantedNow = LakeScenery.fits(self.place) ? self.place.scene + "/" + self.sky.rawValue : ""
+            guard wantedNow == wanted else { return }
+            self.arriving = nil
+            guard let made else { return }
+            self.stand(made)
         }
-        for patch in grounding { patch.isHidden = scenery == nil }
-        boats.dress(outdoors: scenery != nil && LakeProps.isBuilt)
+    }
+
+    /// The camera and air of a place that is painted, or of one whose 3D is still on its way.
+    private func paintBackdrop() {
+        let lens = camera.camera
+        scene.background.contents = UIColor.clear
+        (scene.fogStartDistance, scene.fogEndDistance) = (0, 0)
+        lens?.zFar = 80
+        lens?.wantsDepthOfField = false
+        key.maximumShadowDistance = 100
+        for patch in grounding { patch.isHidden = true }
+        boats.dress(outdoors: false)
+    }
+
+    /// Puts a finished place in the scene, with the same camera, air, lamps and dressing the synchronous build used.
+    private func stand(_ made: PlaceScenery.Made) {
+        let built = made.built, lens = camera.camera
+        scenery = built.node
+        sceneryLight = made.light
+        scene.rootNode.addChildNode(built.node)
+        scene.background.contents = built.sky
+        (scene.fogColor, scene.fogStartDistance, scene.fogEndDistance, scene.fogDensityExponent) = (built.air, built.airFrom, built.airTo, 1.4)
+        lens?.zFar = 460
+        // The camera focuses on whoever it looks at. What is far behind them goes soft.
+        lens?.wantsDepthOfField = true
+        lens?.fStop = 1.1
+        lens?.focalBlurSampleCount = 16
+        lens?.apertureBladeCount = 7
+        // The town is too far to need a place in the shadow picture, which stays sharp for the characters.
+        key.maximumShadowDistance = 34
+        warm?(built.node)
+        for patch in grounding { patch.isHidden = false }
+        boats.dress(outdoors: LakeProps.isBuilt)
+        let water = isLake
+        waterPlane.isHidden = !water || scenery != nil
+        shadePlane.isHidden = !water || scenery != nil
+        dryPlane.isHidden = water || scenery != nil
+        lamps()
+        // Homes and things are drawn differently in a 3D place, and `show` may have dressed them while this was still building.
+        let night = sky == .night
+        for i in mates.indices {
+            mates[i].home.removeFromParentNode()
+            mates[i].home = home(mates[i].slot, night: night)
+            stand(&mates[i])
+        }
+        furnish(night: night, anew: false)
         isStale = true
     }
 

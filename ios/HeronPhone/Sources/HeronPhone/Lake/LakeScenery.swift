@@ -12,6 +12,11 @@ enum LakeScenery {
         PlaceScenery.build(place.scene, hour: hour, colors: colors(place, hour))
     }
 
+    /// The same as `build` and `light`, without holding up the main thread.
+    static func made(_ place: HeronPlace, hour: String) async -> PlaceScenery.Made? {
+        await PlaceScenery.made(place.scene, hour: hour, colors: colors(place, hour))
+    }
+
     /// How that scenery lights whoever stands in it.
     static func light(_ place: HeronPlace, hour: String) -> PlaceScenery.Light? {
         PlaceScenery.light(place.scene, hour: hour, colors: colors(place, hour))
