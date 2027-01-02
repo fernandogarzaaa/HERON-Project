@@ -1004,6 +1004,8 @@ impl Agent {
                     source: PromptSource::Persona,
                     text: crate::agents::prompt_block(&agent),
                 });
+            } else if crate::agents::agent_was_removed(&self.store, &session.id) {
+                blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text: crate::agents::GONE_BLOCK.into() });
             }
             if let Some(text) = crate::team::prompt_block(&self.store, &session.id) {
                 blocks.push(PromptBlock { source: PromptSource::BaseInstructions, text });
@@ -2435,7 +2437,7 @@ impl Agent {
     /// Who else works for the owner. Nothing for an agent that someone else wrote: the others are not its business.
     fn roster(&self, session_id: &str) -> Option<PromptBlock> {
         let me = self.doing(session_id).ok()?;
-        if me.as_ref().is_some_and(|a| a.borrowed) {
+        if me.as_ref().is_some_and(|a| a.borrowed) || crate::agents::agent_is_gone(&self.store, session_id) {
             return None;
         }
         let can_ask = self.depth < self.cfg.agent.max_delegate_depth;
@@ -2446,7 +2448,7 @@ impl Agent {
     /// The saved agent called `name`, when this work may be handed to it. The error is for the model.
     fn colleague(&self, name: &str, session_id: &str) -> Result<crate::agents::NamedAgent> {
         let me = self.doing(session_id)?;
-        if self.store.session_origin(session_id).as_deref() == Some(Origin::Channel.as_str()) || me.as_ref().is_some_and(|a| a.borrowed) {
+        if self.store.session_origin(session_id).as_deref() == Some(Origin::Channel.as_str()) || me.as_ref().is_some_and(|a| a.borrowed) || crate::agents::agent_is_gone(&self.store, session_id) {
             anyhow::bail!("the user's agents can't be given work from here. Do it yourself, or say that it can't be done.");
         }
         let agent = crate::agents::find_named(&self.store, name)?.ok_or_else(|| anyhow::anyhow!("the user has no agent called that which can be given work. Use a name from the list of the user's agents."))?;
@@ -5372,6 +5374,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_removed_agents_conversation_changes_nothing_and_hands_out_nothing() {
+        let ws = tempfile::tempdir().unwrap();
+        let (_, write) = write_call("own.txt");
+        let llm = ScriptedLlm::new(vec![write, ScriptedLlm::tool_call("delegate", json!({"task": "write it", "agent": "Basil"})), Message::assistant("I can only read here.")]);
+        let (agent, llm) = agent_with(llm, Mode::Yolo, Arc::new(crate::permissions::AllowAll), ws.path());
+        let mut s = Session::create(&agent.store, "").unwrap();
+        bind_agent(&agent.store, &s, "readonly", vec![]);
+        crate::agents::create(&agent.store, "Basil", "", "auto", vec!["Basil".into()]).unwrap();
+        crate::agents::remove(&agent.store, "mango").unwrap();
+        agent.run_turn(&mut s, "write it", &null_sink()).await.unwrap();
+        assert!(!ws.path().join("own.txt").exists());
+        let said: Vec<String> = s.messages.iter().filter(|m| m.role == "tool").map(|m| m.text().to_string()).collect();
+        assert!(said.iter().any(|t| t.contains("read-only mode")) && said.iter().any(|t| t.contains("can't be given work from here")), "{said:?}");
+        let first = &llm.requests.lock().unwrap()[0];
+        assert!(first.messages.iter().any(|m| m.text().contains("The agent the user talked to here was removed")));
+    }
+
+    #[tokio::test]
     async fn a_named_agents_ceiling_holds_in_its_runs_and_its_delegates() {
         let ws = tempfile::tempdir().unwrap();
         let (_, write) = write_call("own.txt");
@@ -5728,7 +5748,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_removed_agents_thread_is_heron_and_an_unreadable_roster_is_read_only() {
+    async fn a_removed_agents_thread_and_an_unreadable_roster_are_read_only() {
         let ws = tempfile::tempdir().unwrap();
         let (_, first) = write_call("removed.txt");
         let (_, second) = write_call("unreadable.txt");
@@ -5738,7 +5758,7 @@ pub(crate) mod tests {
         bind_agent(&agent.store, &s, "readonly", vec![]);
         crate::agents::remove(&agent.store, "mango").unwrap();
         agent.run_turn(&mut s, "one", &null_sink()).await.unwrap();
-        assert!(ws.path().join("removed.txt").exists(), "a removed agent's thread runs as Heron, as its label says");
+        assert!(!ws.path().join("removed.txt").exists(), "the limits of a removed agent are gone with it, so its thread can only read");
         agent.store.kv_set("named_agents", "not a roster").unwrap();
         agent.run_turn(&mut s, "two", &null_sink()).await.unwrap();
         assert!(!ws.path().join("unreadable.txt").exists(), "an agent list that cannot be read holds the run to read-only");

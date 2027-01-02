@@ -439,7 +439,7 @@ fn not_from_here(ctx: &ToolCtx) -> Option<&'static str> {
     if !matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("user" | "phone" | "telegram")) {
         return Some("Settings are changed only when the user asks for it in their own conversation. This one was not started by the user.");
     }
-    if !matches!(crate::agents::bound_agent(&ctx.store, &ctx.session_id), Ok(None)) {
+    if !matches!(crate::agents::bound_agent(&ctx.store, &ctx.session_id), Ok(None)) || crate::agents::agent_is_gone(&ctx.store, &ctx.session_id) {
         return Some(BY_A_BOT);
     }
     None
