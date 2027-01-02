@@ -9,6 +9,11 @@ struct DestinationView: View {
     private var page: Destination { model.selection }
 
     var body: some View {
+        // A button that names no style of its own looks like the others.
+        place.buttonStyle(HButtonStyle(.secondary))
+    }
+
+    @ViewBuilder private var place: some View {
         switch page.place {
         case .settings: SettingsPage(model: model)
         case .chat: ChatPlace(model: model)

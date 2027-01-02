@@ -19,6 +19,7 @@ struct AppConnections: View {
                 .buttonStyle(HButtonStyle(.secondary))
                 .accessibilityLabel("Browse and manage connected apps")
         }
+        .heronCard()
         .sheet(isPresented: $presented, onDismiss: {
             model.plugins.directoryDismissed()
             if model.selection == .plugins { Task { await model.plugins.refreshVisible() } }

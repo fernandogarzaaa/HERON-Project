@@ -74,7 +74,7 @@ struct InboxView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                HSegments("Filter", selection: Bindable(inbox).filter, InboxStore.Filter.allCases, name: \.rawValue)
+                HSegments("Filter", selection: Bindable(inbox).filter, InboxStore.Filter.allCases, name: \.rawValue).fixedSize()
                 Toggle("Group by decision", isOn: Bindable(inbox).byDecision)
                     .toggleStyle(.checkbox)
                     .help("Use local rules to group items. All also includes your open follow-ups.")
@@ -974,12 +974,12 @@ struct ActivityView: View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    filterPicker.frame(minWidth: HeronText.room(380), maxWidth: HeronText.room(440))
+                    filterPicker.fixedSize()
                     Spacer()
                     rules
                 }
                 VStack(alignment: .leading, spacing: Spacing.s2) {
-                    filterPicker.frame(maxWidth: HeronText.room(440))
+                    filterPicker
                     HStack { rules; Spacer(minLength: 0) }
                 }
             }

@@ -190,7 +190,7 @@ struct SimpleSettings: View {
     private func words(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(HeronFont.body.weight(.medium)).foregroundStyle(theme.ink)
-            Text(text).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1)
+            Text(text).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 

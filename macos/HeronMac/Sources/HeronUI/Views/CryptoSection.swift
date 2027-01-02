@@ -69,7 +69,9 @@ struct CryptoConnectorSection: View {
             ForEach(store.list.accounts) { account in
                 HStack(spacing: Spacing.s2) {
                     Text(account.name).foregroundStyle(theme.ink)
-                    Text(account.wallet ? "Wallet on \(account.kind)" : account.kind).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    if account.wallet || account.kind != account.name {
+                        Text(account.wallet ? "Wallet on \(account.kind)" : account.kind).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    }
                     Spacer()
                     Button("Remove") { removing = account }
                         .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Remove \(account.name)").disabled(store.busy)

@@ -40,6 +40,7 @@ struct SettingsTabContent: View {
             .padding(Spacing.s6)
         }
         .background(theme.window)
+        .buttonStyle(HButtonStyle(.secondary))
     }
 }
 
