@@ -162,6 +162,9 @@ async fn begin(st: &Arc<ServerState>, key: &str, start: Start<'_>) -> std::resul
             }
         }
         crate::accounts::bind_session(store, &sid, &to)?;
+        if let Some(project) = crate::projects::found::project_of(store, &detail.found)? {
+            store.bind_session_project(&sid, Some(project))?;
+        }
         record(&sid)
     }.await;
     match prepared {

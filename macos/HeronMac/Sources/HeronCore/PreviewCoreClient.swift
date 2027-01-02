@@ -549,6 +549,13 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
             let detail = try readSession(id: id)
             guard detail.messages.isEmpty else { throw CoreError.failed("Start a new conversation to change its project.") }
         }
+        switch request {
+        case .moveSession(let id, _): _ = try readSession(id: id)
+        case .projectsOverview, .projectOverview:
+            let all = with { d in d.sessions.values.map { (id: $0.summary.id, title: $0.summary.title, updated: Int($0.summary.updatedAt.timeIntervalSince1970)) } }
+            await intelligenceState.know(all.sorted { $0.updated > $1.updated })
+        default: break
+        }
         return try await intelligenceState.request(request)
     }
 

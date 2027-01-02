@@ -1710,7 +1710,7 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(Destination.Group.automation.rows(folded: "automation,tools", selection: .today), [])
         XCTAssertEqual(Destination.Group.automation.rows(folded: "automation,tools", selection: .runs), [.runs], "a folded heading still shows the open page")
         XCTAssertEqual(Destination.Group.automation.rows(folded: "tools", selection: .today), [.jobs, .runs, .evolution, .debugger])
-        XCTAssertEqual(Destination.Group.main.rows(folded: "main", selection: .bills).count, 5, "the first group never folds")
+        XCTAssertEqual(Destination.Group.main.rows(folded: "main", selection: .bills).count, 6, "the first group never folds")
         XCTAssertEqual(Destination.Group.toggled(.team, in: "automation,tools"), "automation,tools,team")
         XCTAssertEqual(Destination.Group.toggled(.automation, in: "automation,tools"), "tools")
         XCTAssertEqual(Destination.runs.title, "Runs")

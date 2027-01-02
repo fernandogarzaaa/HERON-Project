@@ -224,8 +224,8 @@ public final class InheritStore {
         await refresh()
     }
 
-    public func resume(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async -> String? {
-        guard !busy, session.canContinue, sessions.contains(session) else { return nil }
+    public func resume(_ session: InheritedSession, account: String? = nil, copy: Bool = false, isListed: Bool = false) async -> String? {
+        guard !busy, session.canContinue, isListed || sessions.contains(session) else { return nil }
         revision += 1
         continuing = session.key
         defer { continuing = nil }

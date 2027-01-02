@@ -803,6 +803,7 @@ public final class ActivityStore {
         case "create_artifact": "Made an artifact:"
         case "update_artifact": "Changed an artifact:"
         case "read_artifact": "Read an artifact:"
+        case "read_project": "Looked through the project"
         case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }

@@ -14,6 +14,7 @@ struct WayAroundView: View {
         switch page {
         case .today: "Your day at a glance, and a box to ask for anything"
         case .chat: "One conversation at a time. Older ones are listed in the sidebar"
+        case .projects: "Chats, results and work from other AI tools that belong together"
         case .artifacts: "Documents, trackers and pages your bots made for you"
         case .inbox: "What waits for your yes or no, and offers of work"
         case .memory: "What \(agentName) knows about you. Correct it or remove it here"

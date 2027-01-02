@@ -392,6 +392,7 @@ struct DestinationView: View {
         switch model.selection {
         case .today: TodayView(model: model)
         case .chat: ChatView(model: model)
+        case .projects: ProjectsView(model: model)
         case .artifacts: ArtifactsView(model: model)
         case .inbox: InboxView(model: model)
         case .memory: MemoryView(model: model)

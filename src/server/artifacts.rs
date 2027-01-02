@@ -19,7 +19,7 @@ fn refused(e: anyhow::Error) -> ApiError {
     }
 }
 
-fn describe(st: &ServerState, a: &Artifact) -> Value {
+pub(super) fn describe(st: &ServerState, a: &Artifact) -> Value {
     let mut v = json!(a);
     v["session_title"] = json!(st.app.store.session_title(&a.session_id));
     v["agent"] = json!(crate::agents::agent_label(&st.app.store, &crate::agents::session_agent(&st.app.store, &a.session_id)));

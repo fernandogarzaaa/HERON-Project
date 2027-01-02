@@ -131,7 +131,16 @@ async fn bind_session_project(State(st): S, Path(id): Path<String>, Json(b): Jso
     if let Some(p) = project {
         project_exists(&st, p)?;
     }
-    st.app.store.bind_session_project(&id, project).map_err(not_bound)?;
+    // `move` is the owner's wish to file a conversation that has begun. Without it only an empty one
+    // is bound, so an app that lost track can't move one by mistake.
+    if b.get("move").and_then(Value::as_bool).unwrap_or(false) {
+        if super::projects::working(&st, &id) {
+            return Err(ApiError(StatusCode::CONFLICT, "Heron is still working in this conversation. Move it when the work is done.".into()));
+        }
+        st.app.store.move_session_to_project(&id, project).map_err(not_bound)?;
+    } else {
+        st.app.store.bind_session_project(&id, project).map_err(not_bound)?;
+    }
     Ok(Json(json!({ "project_id": st.app.store.session_project(&id)? })))
 }
 

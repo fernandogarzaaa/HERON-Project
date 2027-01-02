@@ -28,6 +28,7 @@ mod self_evolution;
 pub mod finished;
 pub mod artifacts;
 mod intelligence;
+pub mod project_view;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]

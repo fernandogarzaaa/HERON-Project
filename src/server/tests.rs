@@ -34,6 +34,7 @@ use super::voice::MAX_SPEAK_CHARS;
     mod library;
     mod cloud_files;
     mod artifacts;
+    mod projects;
     mod plugins;
     mod practice;
     mod answer_context;

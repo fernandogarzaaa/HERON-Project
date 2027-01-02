@@ -7,7 +7,7 @@ import HeronPlaces
 import HeronPractice
 
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords
+    case today, chat, projects, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -22,6 +22,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         switch self {
         case .today: "sun.max"
         case .chat: "bubble.left"
+        case .projects: "folder"
         case .artifacts: "square.on.square"
         case .inbox: "tray"
         case .memory: "brain"
@@ -45,7 +46,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
+    public static let everyday: [Destination] = [.today, .chat, .projects, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
     public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
     /// The sidebar's headings. Together they hold every page once, in the order of `allCases`.
     public enum Group: String, CaseIterable, Identifiable, Sendable {
@@ -53,7 +54,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         public var id: String { rawValue }
         public var pages: [Destination] {
             switch self {
-            case .main: [.today, .chat, .artifacts, .inbox, .memory]
+            case .main: [.today, .chat, .projects, .artifacts, .inbox, .memory]
             case .track: [.tasks, .schedules, .followUps, .bills]
             case .team: [.activity, .agents, .office, .sessions, .shown]
             case .automation: [.jobs, .runs, .evolution, .debugger]
@@ -91,7 +92,7 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         }
     }
     /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
+    private static let unnumbered: Set<Destination> = [.projects, .artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
     /// ⌘1 to ⌘9 for nine of the pages.
     public var shortcutDigit: Int? {
         guard !Self.unnumbered.contains(self) else { return nil }
@@ -151,6 +152,8 @@ public final class AppModel {
     public let calls: CallsStore
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
+    /// Projects: the page that puts chats, results and other tools' sessions in one place.
+    public let projects: ProjectsStore
     /// Who owes what, from calls and mail.
     public let followUps: FollowUpsStore
     public let standIn: StandInStore
@@ -350,6 +353,7 @@ public final class AppModel {
         lake = LakeStore(client: client, now: now)
         recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
+        projects = ProjectsStore(client: client, defaults: preferences.defaults)
         inherit = InheritStore(client: client)
         show = ShowStore(client: client, probe: showProbe)
         jobs = JobsStore(client: client)
@@ -940,7 +944,7 @@ public final class AppModel {
             }
         case .toolEnd(_, let name, true, _) where ["create_artifact", "update_artifact"].contains(name):
             Task { await artifacts.refresh() }
-        case .artifactChanged: Task { await artifacts.refresh() }
+        case .artifactChanged: Task { await artifacts.refresh(); await refreshVisibleProjects() }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _, _): replyFinished(event, text: text)
@@ -976,11 +980,15 @@ public final class AppModel {
         case .runEnd, .approvalParked:
             chat.handle(event)
             approvals.handle(event)
-            Task { await refreshState(); await today.load(); await artifacts.refresh() }
+            Task { await refreshState(); await today.load(); await artifacts.refresh(); await refreshVisibleProjects() }
         default:
             chat.handle(event)
             approvals.handle(event)
         }
+    }
+
+    private func refreshVisibleProjects() async {
+        if selection == .projects { await projects.refresh() }
     }
 
     private func refreshVisibleMemory() {
@@ -1270,9 +1278,11 @@ public final class AppModel {
     public func go(_ destination: Destination) {
         guard !practice.isActive else { return }
         selection = destination
+        projects.leadsBack = nil
         Task {
             // The page itself is the cards. `openArtifact` is the way to one of them.
             if destination == .artifacts { await artifacts.close() }
+            if destination == .projects { projects.close() }
             await load(destination)
         }
     }
@@ -1292,6 +1302,10 @@ public final class AppModel {
             // A request that came while another page was open waits in the feed.
             await sortLiveApprovals()
             await chat.loadSessions()
+        case .projects:
+            await projects.load()
+            await looks.load()
+            if agents.agents.isEmpty { await agents.load() }
         case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
@@ -1432,8 +1446,57 @@ public final class AppModel {
     }
 
     public func openArtifact(_ id: Int) async {
+        projects.leadsBack = nil
         selection = .artifacts
         await artifacts.open(id)
+    }
+
+    // MARK: Projects
+
+    public func openProject(_ id: Int) async {
+        selection = .projects
+        await projects.open(id)
+        if looks.look(of: NamedAgent.defaultID) == nil { await looks.load() }
+        if agents.agents.isEmpty { await agents.load() }
+    }
+
+    /// Opens something a project made. The reader then leads back to the project.
+    public func openArtifact(_ id: Int, from project: ProjectInfo) async {
+        projects.leadsBack = project
+        selection = .artifacts
+        await artifacts.open(id)
+    }
+
+    /// Closes what is open and goes back to the project it was opened from. Unsaved changes keep it open.
+    public func backToProject() async {
+        guard let project = projects.leadsBack else { return }
+        await artifacts.close()
+        guard artifacts.opened == nil else { return }
+        await openProject(project.id)
+    }
+
+    /// Starts a new conversation in a project with the owner's words.
+    public func start(_ words: String, in project: Int, with agent: NamedAgent?) async {
+        newConversation()
+        if let agent { chat.select(agent) } else { chat.selectMainAgent() }
+        await intelligence.load()
+        await chat.selectProject(project)
+        // Without its project it would be another conversation than the one asked for, so the words wait in the box.
+        guard chat.projectID == project, chat.projectError == nil else { chat.composer = words; return }
+        await chat.send(words)
+    }
+
+    /// Writes the project's one page, or brings it up to date, in the conversation that keeps it.
+    public func putTogether(_ project: Int) async {
+        guard let start = await projects.together(project) else { return }
+        await openConversation(start.sessionId)
+        guard chat.currentSessionID == start.sessionId, !chat.isRunning else { return }
+        await chat.send(start.message)
+    }
+
+    /// Needs you › Review.
+    public func review(_ waiting: ProjectPage.Waiting) async {
+        if let id = waiting.parked { review(parked: id) } else { await openConversation(waiting.sessionId) }
     }
 
     /// Opens the conversation that made it, with the start of a message. The number stands for it: its title is a bot's
@@ -1484,6 +1547,15 @@ public final class AppModel {
     public func continueInherited(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async {
         guard let id = await inherit.resume(session, account: account, copy: copy) else { return }
         if copy { await copies.load() }
+        await openConversation(id)
+    }
+
+    /// Projects › Continue. The session is on that page, whether or not AI sessions has listed it.
+    public func continueFound(_ session: InheritedSession) async {
+        guard let id = await inherit.resume(session, isListed: true) else {
+            if let problem = inherit.error { projects.report(problem) }
+            return
+        }
         await openConversation(id)
     }
 

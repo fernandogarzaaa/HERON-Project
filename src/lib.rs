@@ -113,6 +113,7 @@ pub mod practice;
 pub mod proactive;
 pub mod proactivity_events;
 pub mod project_copy;
+pub mod projects;
 pub mod pull_request;
 pub mod protect;
 pub mod repeat;
