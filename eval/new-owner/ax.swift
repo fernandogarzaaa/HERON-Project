@@ -4,11 +4,13 @@
 //   ax dump PID                  every element of the app's windows, one JSON object a line
 //   ax press PID LABEL [ROLE]    presses the first enabled element with that label (exact, then a part of it)
 //   ax focus PID LABEL [ROLE]    puts the keyboard there (a click when the element takes no focus)
+//   ax write PID LABEL TEXT [ROLE]   puts TEXT in that box, in place of what is there, and looks whether it arrived
+//   ax close PID TITLE           closes the window with that title
 //   ax show PID LABEL [ROLE]     scrolls it into view
 //   ax menu PID TITLE TITLE...   chooses from the menu bar
 //   ax type TEXT                 types into the app in front
 //   ax key CODE [cmd] [shift] [ctrl] [alt]
-//   ax front PID                 brings the app to the front
+//   ax front PID                 brings the app to the front, and says what is there when that fails
 //
 // Exit code 0: done. 1: not there, or it is switched off.
 import AppKit
@@ -48,7 +50,8 @@ func everything(_ pid: pid_t) -> [Seen] {
         let role = string(e, "AXRole"), sheet = inSheet || ["AXSheet", "AXPopover", "AXMenu"].contains(role)
         var labels = ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp"].map { string(e, $0) }.filter { !$0.isEmpty }
         let text = string(e, "AXValue")
-        if role == "AXStaticText", !text.isEmpty { labels.insert(text, at: 0) }
+        // A menu that shows its choice can be found by that choice.
+        if ["AXStaticText", "AXPopUpButton", "AXMenuButton"].contains(role), !text.isEmpty { labels.insert(text, at: 0) }
         found.append(Seen(element: e, role: role, labels: labels, value: String(text.prefix(2000)), enabled: (value(e, "AXEnabled") as? Bool) ?? true, window: window, depth: depth, sheet: sheet))
         for c in children(e) { walk(c, window, depth + 1, sheet) }
     }
@@ -102,6 +105,29 @@ case "focus":
     guard let e = find(pid, label, role) else { done(false) }
     AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
     if AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success || (value(e, "AXFocused") as? Bool) != true { click(e) }
+case "write":
+    let text = args.count > 4 ? args[4] : ""
+    guard let e = find(pid, label, args.count > 5 ? args[5] : nil) else { done(false) }
+    AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
+    let before = string(e, "AXValue"), secret = string(e, "AXSubrole") == "AXSecureTextField"
+    let arrived = { secret ? string(e, "AXValue").count == text.count : string(e, "AXValue").trimmingCharacters(in: .whitespacesAndNewlines) == text }
+    AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    usleep(200_000)
+    // As typing does, this goes through the box's own editor, so the app hears of it.
+    var all = CFRange(location: 0, length: before.utf16.count)
+    if let range = AXValueCreate(.cfRange, &all) { AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, range) }
+    AXUIElementSetAttributeValue(e, kAXSelectedTextAttribute as CFString, text as CFString)
+    usleep(300_000)
+    if !arrived() {
+        AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString)
+        usleep(300_000)
+        print("the box took the text only as a whole: \(arrived())")
+    }
+    done(arrived())
+case "close":
+    guard let window = (value(AXUIElementCreateApplication(pid), "AXWindows") as? [AXUIElement] ?? []).first(where: { string($0, "AXTitle") == label }),
+          let button = value(window, "AXCloseButton") else { done(false) }
+    done(AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success)
 case "show":
     guard let e = find(pid, label, role) else { done(false) }
     AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
@@ -134,7 +160,12 @@ case "key":
         usleep(20_000)
     }
 case "front":
-    done(NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows]) ?? false)
+    NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+    AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    usleep(300_000)
+    let front = NSWorkspace.shared.frontmostApplication
+    if front?.processIdentifier != pid { print("in front: \(front?.localizedName ?? "nothing"); keys allowed: \(CGPreflightPostEventAccess())") }
+    done(front?.processIdentifier == pid)
 default:
     exit(2)
 }

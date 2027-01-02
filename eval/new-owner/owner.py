@@ -47,7 +47,7 @@ class Stuck(Exception):
 
 class Owner:
     def __init__(self, out):
-        self.out, self.results, self.count, self.step, self.seen_prompts = out, [], 0, "", []
+        self.out, self.results, self.count, self.step, self.seen_prompts, self.said = out, [], 0, "", [], set()
         (out / "pictures").mkdir(parents=True, exist_ok=True)
         (out / "words").mkdir(exist_ok=True)
         self.ax_tool = out / "ax"
@@ -127,16 +127,23 @@ class Owner:
         return False
 
     def front(self):
-        self.ax("front")
-        time.sleep(0.3)
+        said = self.ax("front").stdout.strip()
+        if said and said not in self.said:
+            self.said.add(said)
+            print(f"           Heron does not come to the front ({said})", flush=True)
 
     def fill(self, label, text, role=None):
         self.front()
-        if self.ax("focus", label, *([role] if role else [])).returncode:
-            raise Stuck(f"there is no “{label}” to write in")
-        time.sleep(0.2)
-        self.ax("key", "0", "cmd")  # select what is there
-        self.ax("type", text)
+        end = time.time() + 6
+        while self.ax("write", label, text, *([role] if role else [])).returncode:
+            if time.time() > end:
+                # The keyboard, as the last way.
+                if self.ax("focus", label, *([role] if role else [])).returncode:
+                    raise Stuck(f"there is no “{label}” to write in")
+                self.ax("key", "0", "cmd")
+                self.ax("type", text)
+                break
+            time.sleep(0.5)
         time.sleep(0.3)
 
     def menu(self, *titles, needed=True):
@@ -193,7 +200,7 @@ class Owner:
     def say(self, words, expect=None, seconds=30):
         """Writes in the chat and waits for the reply, or for a question. Returns "reply", "question" or None."""
         self.fill("Message", words)
-        self.ax("key", "36")
+        self.press("Send", "AXButton", seconds=2, needed=False) or self.ax("key", "36")
         end = time.time() + seconds
         while time.time() < end:
             shown = self.words()
@@ -207,15 +214,15 @@ class Owner:
     def settings(self, tab):
         if not any(e["role"] == "AXWindow" and e["window"] in TABS for e in self.look()):
             self.front()
-            self.ax("key", "43", "cmd")
+            self.menu("Heron", "Settings…", needed=False) or self.ax("key", "43", "cmd")
             time.sleep(1.5)
         if not self.press(tab, "AXButton", seconds=3, needed=False):
             raise Stuck(f"Settings has no “{tab}” to press")
         time.sleep(1)
 
     def close_settings(self):
-        if any(e["role"] == "AXWindow" and e["window"] in TABS for e in self.look()):
-            self.ax("key", "13", "cmd")
+        if title := next((e["window"] for e in self.look() if e["role"] == "AXWindow" and e["window"] in TABS), None):
+            self.ax("close", title)
             time.sleep(0.5)
 
 
@@ -269,7 +276,7 @@ def first_run(o):
     o.picture("which ai")
     o.press("Use an API key instead")
     o.wait_for("API key to connect", seconds=10)
-    if o.ax("press", "Provider", "AXPopUpButton").returncode == 0:
+    if o.ax("press", "API key)", "AXPopUpButton").returncode == 0:
         time.sleep(0.8)
         o.press("ChatGPT models (OpenAI API key)", "AXMenuItem", seconds=3, needed=False) or o.ax("key", "53")
     o.fill("API key to connect", KEY)

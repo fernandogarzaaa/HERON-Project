@@ -34,7 +34,6 @@ env:
   BEFORE: ${{ inputs.before }}
   ONLY: ${{ inputs.only }}
   REF: ${{ inputs.ref }}
-  BUILT: ${{ inputs.built || '53239584169' }}
 jobs:
   download:
     runs-on: ubuntu-latest
@@ -87,6 +86,13 @@ jobs:
     if: ${{ !cancelled() && needs.download.result == 'success' && needs.build.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # A change of the try-out is tried on 0.4.2, whose faults are known, and for now on the build of 0.4.3.
+        built: ${{ fromJSON(github.event_name == 'push' && '["", "53239584169"]' || format('["{0}"]', inputs.built)) }}
+    env:
+      BUILT: ${{ matrix.built }}
     permissions:
       contents: read
       actions: read
@@ -133,6 +139,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: new-owner-${{ env.TAG }}
+          name: new-owner-${{ env.TAG }}${{ matrix.built && '-built' }}
           path: out
           retention-days: 14
