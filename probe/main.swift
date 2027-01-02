@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 let words = "Prepare the handoff now"
@@ -41,17 +42,22 @@ struct Maybe: View {
         Case(name: "HMenu outer") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }.accessibilityLabel("Outer")) },
     ]
 }
-@MainActor func walk(_ e: Any, _ depth: Int, _ found: inout [NSObject]) {
-    guard let o = e as? NSObject else { return }
-    func get(_ s: String) -> Any? { o.responds(to: Selector(s)) ? o.value(forKey: s) : nil }
-    let role = get("accessibilityRole").map { "\($0)" } ?? "-"
-    print("CASE   ", String(repeating: "  ", count: depth), role, "label:", get("accessibilityLabel") ?? "-", "title:", get("accessibilityTitle") ?? "-", "value:", get("accessibilityValue") ?? "-", type(of: o))
-    if role.contains("PopUp") || role.contains("MenuButton") { found.append(o) }
-    for c in (get("accessibilityChildren") as? [Any]) ?? [] { walk(c, depth + 1, &found) }
+func ax(_ e: AXUIElement, _ name: String) -> AnyObject? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil }
+func walk(_ e: AXUIElement, _ depth: Int, _ found: inout [AXUIElement]) {
+    let role = ax(e, "AXRole") as? String ?? "-"
+    print("CASE   ", String(repeating: "  ", count: depth), role, "title:", ax(e, "AXTitle") ?? "-", "desc:", ax(e, "AXDescription") ?? "-", "value:", ax(e, "AXValue") ?? "-")
+    if role == "AXPopUpButton" || role == "AXMenuButton" { found.append(e) }
+    for c in (ax(e, "AXChildren") as? [AXUIElement]) ?? [] { walk(c, depth + 1, &found) }
+}
+func onBackground(_ work: @escaping () -> Void) {
+    var done = false
+    Thread.detachNewThread { work(); DispatchQueue.main.async { done = true } }
+    let end = Date().addingTimeInterval(8)
+    while !done && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
 }
 @MainActor func titles(_ menu: NSMenu) -> String { menu.items.map { ($0.state == .on ? "✓" : "") + ($0.isSeparatorItem ? "---" : $0.title) }.joined(separator: " | ") }
 @MainActor func run() {
-    print("VERSION", ProcessInfo.processInfo.operatingSystemVersionString)
+    print("VERSION trusted", AXIsProcessTrusted(), ProcessInfo.processInfo.operatingSystemVersionString)
     var opened = ""
     NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
         let menu = note.object as! NSMenu
@@ -84,14 +90,18 @@ struct Maybe: View {
             }
             do {
                 print("CASE", c.name, scale)
-                var found: [NSObject] = []
-                walk(host, 0, &found)
-                for o in found {
+                let app = AXUIElementCreateApplication(getpid())
+                AXUIElementSetMessagingTimeout(app, 3)
+                var found: [AXUIElement] = []
+                onBackground {
+                    for w in (ax(app, "AXWindows") as? [AXUIElement]) ?? [] { var f: [AXUIElement] = []; walk(w, 0, &f); found = f }
+                }
+                for e in found {
                     opened = "no"
-                    let sel = NSSelectorFromString("accessibilityPerformPress")
-                    if o.responds(to: sel) { DispatchQueue.main.async { _ = o.perform(sel) } }
-                    RunLoop.main.run(until: Date().addingTimeInterval(1.2))
-                    print("CASE    pressed by VoiceOver: opened [\(opened)] value \(box.value) pressed \(box.pressed)")
+                    var r = AXError.success
+                    onBackground { r = AXUIElementPerformAction(e, "AXPress" as CFString) }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+                    print("CASE    pressed by VoiceOver (\(r.rawValue)): opened [\(opened)] value \(box.value) pressed \(box.pressed)")
                 }
             }
             if false {
