@@ -533,7 +533,7 @@ impl Checks for JobChecks {
             }
         };
         // Which of these return outside content depends on what they find, so they are taken to.
-        let may_be_outside = ["upcoming_events", "session_search", crate::context_arch::READ_TOOL].contains(&name);
+        let may_be_outside = ["upcoming_events", "session_search", "read_project", crate::context_arch::READ_TOOL].contains(&name);
         if decision != Decision::Refused && (tool.untrusted_output() || may_be_outside || crate::vm::shell_output_is_untrusted(name, self.ctx.cfg.agent.shell_target())) {
             self.ctx.tainted.store(true, SeqCst);
         }

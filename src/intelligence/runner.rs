@@ -443,7 +443,8 @@ pub fn render_project(store: &Store, project_id: i64) -> String {
 /// The prompt block for a conversation bound to a project, if it is.
 pub fn project_block(store: &Store, session_id: &str) -> Option<String> {
     let project = store.session_project(session_id).ok().flatten()?;
-    Some(render_project(store, project)).filter(|t| !t.is_empty())
+    let text = Some(render_project(store, project)).filter(|t| !t.is_empty())?;
+    Some(text + "`read_project` shows the project's other conversations and what was made in them. Use it when the user asks about the project as a whole, or when earlier work in it matters.\n")
 }
 
 /// Why Heron holds a memory: its source, standing, earlier wordings and evidence references.

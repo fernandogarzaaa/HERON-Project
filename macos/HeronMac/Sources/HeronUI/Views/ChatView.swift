@@ -580,6 +580,7 @@ struct ActivityTrack: View {
         switch tool {
         case "upcoming_events", "calendar": "calendar"
         case "read_file", "write_file", "edit_file", "read_my_file": "doc.text"
+        case "read_project": "folder"
         case "create_artifact", "update_artifact", "read_artifact", "list_artifacts": "square.on.square"
         case "list_dir", "find_files": "folder"
         case "shell", "run_command": "terminal"

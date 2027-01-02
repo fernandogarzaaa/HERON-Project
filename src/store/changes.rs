@@ -283,8 +283,8 @@ fn revive_schedule(row: &mut RowJson, now: i64) {
     };
 }
 
-const CHANGE_SELECT: &str = "SELECT id, COALESCE(finished_at, started_at), session_id, run_id, name, summary, state, tainted FROM effects WHERE kind='tool' AND state<>'intent'";
+pub(super) const CHANGE_SELECT: &str = "SELECT id, COALESCE(finished_at, started_at), session_id, run_id, name, summary, state, tainted FROM effects WHERE kind='tool' AND state<>'intent'";
 
-fn change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
+pub(super) fn change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
     Ok(ChangeRow { id: r.get(0)?, ts: r.get(1)?, session_id: r.get(2)?, run_id: r.get(3)?, tool: r.get(4)?, summary: r.get(5)?, state: r.get(6)?, tainted: r.get::<_, i64>(7)? != 0 })
 }
