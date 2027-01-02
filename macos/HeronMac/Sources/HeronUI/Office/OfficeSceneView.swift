@@ -25,6 +25,7 @@ struct OfficeSceneView: NSViewRepresentable {
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
+    @Environment(\.scenesRest) private var rests
 
     func makeNSView(context: Context) -> OfficeCanvas {
         let view = OfficeCanvas(night: theme.isDark, still: reduceMotion, plan: plan, drawsAtOnce: snapshotMode)
@@ -43,6 +44,7 @@ struct OfficeSceneView: NSViewRepresentable {
     private func apply(to view: OfficeCanvas) {
         view.onPick = onPick
         view.onProp = onProp
+        view.rests = rests
         view.weather = weather
         view.arrange(plan, hands: hands)
         view.show(now, picked: picked, cardWidth: cardWidth, theme: theme, still: reduceMotion)
@@ -61,8 +63,8 @@ struct OfficeHands {
     var onKey: (Key) -> Void
 }
 
-/// Draws the stage and the names over it. It draws only while its window can be seen: as often as the screen allows while
-/// someone walks, about 30 times a second otherwise, and with Reduce Motion only when something changed.
+/// Draws the stage and the names over it. It draws only while its window can be seen: smoothly while someone walks or the
+/// view turns, calmly otherwise (`ScenePace`), and with Reduce Motion only when something changed.
 @MainActor
 final class OfficeCanvas: NSView {
     let stage: OfficeStage
@@ -71,6 +73,8 @@ final class OfficeCanvas: NSView {
     var weather: String?
     /// The last treat that was given before or since this office was shown.
     var fedTick = 0
+    /// Covered by something else: it holds still until it can be seen again.
+    var rests = false
     private let picture = SCNView()
     private var tags: [String: OfficeTagView] = [:]
     private let bubble = OfficeBubbleView()
@@ -194,13 +198,14 @@ final class OfficeCanvas: NSView {
 
     /// The first tick after a start has nothing to measure from, so it always draws. Without that, an office where nobody moves
     /// would never get past it.
-    static func draws(first: Bool, still: Bool, stale: Bool, moving: Bool, passed: CFTimeInterval) -> Bool {
-        still ? stale : first || moving || passed >= 0.03
+    static func draws(first: Bool, still: Bool, stale: Bool, moving: Bool, passed: CFTimeInterval, refresh: CFTimeInterval = 1.0 / 60, sparing: Bool = false) -> Bool {
+        still ? stale : first || (moving ? ScenePace.smooth : .calm).isDue(passed: passed, refresh: refresh, sparing: sparing)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         let passed = last == 0 ? 1.0 / 60 : link.timestamp - last
-        guard Self.draws(first: last == 0, still: stage.still, stale: stage.stale, moving: stage.isBusy || dragged, passed: passed) else { return }
+        guard Self.draws(first: last == 0, still: stage.still || rests, stale: stage.stale, moving: stage.isBusy || dragged, passed: passed,
+                         refresh: link.refresh, sparing: ScenePace.isSparing) else { return }
         last = link.timestamp
         draw(after: Float(min(0.1, passed)))
     }

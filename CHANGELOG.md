@@ -84,6 +84,8 @@
 - An agent's level rises only for jobs that made or changed something. Levels you have stay.
 - On iPhone, every hat is free to wear, as on the Mac.
 - With more than twelve agents, the office always shows the ones that wait for you.
+- On Mac, the lake, calls and the office move evenly on every screen, also on one that shows 100 or 144 pictures a second. Today, calls, the office, visits and the recap open without waiting for their 3D place, and a page that lies under a call or the recap stops drawing. A long answer no longer slows down everything that moves while its words arrive.
+- On iPhone, the lake opens and changes its place without standing still: the 3D place is built while you can already tap, and the last one stays until the next is there. The view from the office's windows comes in the same way.
 
 ## 0.4.2 — 2027-01-01
 

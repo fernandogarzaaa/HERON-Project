@@ -169,7 +169,7 @@ public struct LakeLife {
     // MARK: In the air
 
     /// Whether anything falls or hangs in the air.
-    var hasAir: Bool { (air?.fog ?? 0) > 0.3 || falling != nil }
+    public var hasAir: Bool { (air?.fog ?? 0) > 0.3 || falling != nil }
 
     private var falling: (kind: String, LakePictures.Falls)? {
         let kind = ["rain", "snow"].contains(day.weather) ? day.weather : day.season

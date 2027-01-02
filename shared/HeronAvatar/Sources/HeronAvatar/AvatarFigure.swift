@@ -6,8 +6,8 @@ import AppKit
 import UIKit
 #endif
 
-/// A character that moves: about 30 pictures a second while it can be seen, none while it can't, and with Reduce Motion
-/// only when something changed. It is decoration, so say its state in words beside it.
+/// A character that moves while it can be seen (`ScenePace`: a round portrait calmly, a large one smoothly), not while it
+/// can't, and with Reduce Motion only when something changed. It is decoration, so say its state in words beside it.
 public struct AvatarFigure: View {
     let look: AgentLook
     let mood: AvatarMood
@@ -15,6 +15,7 @@ public struct AvatarFigure: View {
     let voice: (any AvatarVoice)?
     let scenery: AvatarScenery?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenesRest) private var rests
 
     /// With a `voice`, the mouth follows the sound it plays. With `scenery`, the character stands in that place, which fills the view.
     public init(look: AgentLook, mood: AvatarMood = .idle, framing: AvatarFraming = .portrait, voice: (any AvatarVoice)? = nil, scenery: AvatarScenery? = nil) {
@@ -26,7 +27,7 @@ public struct AvatarFigure: View {
     }
 
     public var body: some View {
-        FigureHost(look: look, mood: mood, framing: framing, voice: voice, scenery: scenery, still: reduceMotion)
+        FigureHost(look: look, mood: mood, framing: framing, voice: voice, scenery: scenery, still: reduceMotion, rests: rests)
             .accessibilityHidden(true)
     }
 }
@@ -38,15 +39,18 @@ private struct FigureHost {
     let voice: (any AvatarVoice)?
     let scenery: AvatarScenery?
     let still: Bool
+    let rests: Bool
 
     @MainActor func make() -> FigureCanvas {
         let canvas = FigureCanvas(look: look, mood: mood, framing: framing, voice: voice, still: still)
         canvas.surround(scenery)
+        canvas.rests = rests
         return canvas
     }
     @MainActor func apply(to view: FigureCanvas) {
         view.show(look: look, mood: mood, framing: framing, voice: voice, still: still)
         view.surround(scenery)
+        view.rests = rests
     }
 }
 
@@ -72,6 +76,8 @@ final class FigureCanvas: PlatformView {
     private var framing: AvatarFraming
     private var still: Bool
     private var stale = true
+    /// Covered by something else: it holds still until it can be seen again.
+    var rests = false
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
 
@@ -113,7 +119,7 @@ final class FigureCanvas: PlatformView {
     }
 
     func surround(_ scenery: AvatarScenery?) {
-        if stage.surround(scenery) { stale = true }
+        if stage.surround(scenery, soon: true) { stale = true }
     }
 
     func displayStudio(_ next: AvatarStage, angle: Float, detail: Bool, still: Bool) {
@@ -150,8 +156,9 @@ final class FigureCanvas: PlatformView {
 
     @objc private func tick(_ link: CADisplayLink) {
         let passed: CFTimeInterval = last == 0 ? 1.0 / 30 : link.timestamp - last
-        // Lips that follow a voice move at the screen's own pace.
-        if still ? !stale : passed < (stage.voice == nil ? 0.03 : 0.012) { return }
+        // Lips that follow a voice always move smoothly.
+        let pace: ScenePace = stage.voice == nil && framing == .portrait ? .calm : .smooth
+        if still || rests ? !stale : !pace.isDue(passed: passed, refresh: link.refresh, sparing: stage.voice == nil && ScenePace.isSparing) { return }
         guard isInView else { return }
         last = link.timestamp
         stage.step(Float(min(0.1, passed)), still: still, at: link.targetTimestamp)

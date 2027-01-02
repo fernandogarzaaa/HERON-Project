@@ -823,6 +823,19 @@ final class OfficeTests: XCTestCase {
         XCTAssertFalse(OfficeCanvas.draws(first: true, still: true, stale: false, moving: true, passed: 1), "a still office draws only what changed")
         XCTAssertTrue(OfficeCanvas.draws(first: false, still: true, stale: true, moving: false, passed: 0))
     }
+
+    func test_theRoomOpensBeforeItsViewHasBeenPhotographed() async throws {
+        let planner = OfficePlanner.shared
+        let built = try XCTUnwrap(planner.build(planner.first, rows: 2, night: false))
+        guard OfficeOutside.picture("lake", night: false) != nil else { throw XCTSkip("no graphics chip to draw with") }
+        OfficeOutside.forget()
+        let room = OfficeRoom(built, night: false, now: false)
+        XCTAssertNil(OfficeOutside.known("lake", night: false), "the room did not wait for the picture")
+        let came = expectation(description: "the view has come")
+        room.onView = { came.fulfill() }
+        await fulfillment(of: [came], timeout: 60)
+        XCTAssertNotNil(OfficeOutside.known("lake", night: false), "and it is kept for the next room")
+    }
 }
 
 private actor Sent {

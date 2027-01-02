@@ -89,6 +89,7 @@ struct LakeHome: View {
     var idleAllowed = true
 
     @State private var world: LakeWorld?
+    @State private var isOpening = false
     /// Where the pills went in the frame before. A class, so that writing it while drawing asks for no new drawing.
     @State private var markMemory = MarkMemory()
     /// Where everyone's head is in a room or on an outdoor floor.
@@ -637,8 +638,19 @@ struct LakeHome: View {
     // MARK: The stage
 
     private func open() {
-        guard world == nil else { return }
-        let made = LakeWorld(heron: model.look(of: "heron"), sky: hour)
+        guard world == nil, !isOpening else { return }
+        isOpening = true
+        let place = self.place, hour = self.hour
+        // The place is built first, away from the main thread, so the screen answers to taps from the start.
+        Task {
+            let built = await LakeScenery.made(place, hour: hour.rawValue)
+            isOpening = false
+            guard world == nil else { return }
+            stand(LakeWorld(heron: model.look(of: "heron"), sky: hour, place: place, made: built, soon: true))
+        }
+    }
+
+    private func stand(_ made: LakeWorld) {
         made.voice = call
         made.onSplash = { Buzz.splash() }
         if size != .zero { made.fit(size) }

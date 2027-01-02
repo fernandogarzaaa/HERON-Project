@@ -131,27 +131,59 @@ final class AvatarStage {
 
     /// Stands the character in a 3D place, or back on nothing. The place is turned to lie behind the character as the camera
     /// sees it, fades into its air with distance, and is out of focus, as behind someone on a video call. True when it changed.
+    /// `soon` builds it away from the main thread: the place before, or nothing, stays until it is there, and then `onReady` is called.
     @discardableResult
-    func surround(_ next: AvatarScenery?) -> Bool {
+    func surround(_ next: AvatarScenery?, soon: Bool = false) -> Bool {
         guard next != place else { return false }
         place = next
+        arriving?.cancel()
+        arriving = nil
+        guard let next else {
+            stand(in: nil)
+            return true
+        }
+        let keep = Self.placeLight[next.hour]
+        guard soon else {
+            let built = PlaceScenery.build(next.scene, hour: next.hour, colors: next.colors)
+            if let built { Self.dim(built.node, to: keep) }
+            stand(in: built.map { PlaceScenery.Made(built: $0, light: PlaceScenery.light(next.scene, hour: next.hour, colors: next.colors)) })
+            return true
+        }
+        arriving = Task { [weak self] in
+            let made = await PlaceScenery.made(next.scene, hour: next.hour, colors: next.colors) { Self.dim($0, to: keep) }
+            guard !Task.isCancelled, let self else { return }
+            self.arriving = nil
+            self.stand(in: made)
+            self.onReady?()
+        }
+        return true
+    }
+
+    /// The place on its way.
+    private var arriving: Task<Void, Never>?
+    /// True while a place is being built for it.
+    var awaitsPlace: Bool { arriving != nil }
+
+    nonisolated private static func dim(_ root: SCNNode, to keep: CGFloat?) {
+        guard let keep else { return }
+        let shade = PlatformColor(white: keep, alpha: 1)
+        var seen = Set<ObjectIdentifier>()
+        root.enumerateHierarchy { node, _ in
+            for material in node.geometry?.materials ?? [] where seen.insert(ObjectIdentifier(material)).inserted {
+                material.multiply.contents = shade
+            }
+        }
+    }
+
+    private func stand(in made: PlaceScenery.Made?) {
         surroundings?.removeFromParentNode()
         surroundings = nil
-        if let next, let built = PlaceScenery.build(next.scene, hour: next.hour, colors: next.colors) {
+        if let built = made?.built {
             let size = Self.placeSize
             built.node.simdScale = SIMD3<Float>(repeating: size)
             built.node.simdEulerAngles.y = Self.turn
             // The water of a place stays just under the character's feet.
             built.node.simdPosition.y = -PlaceScenery.waterLevel * size - 0.01
-            if let keep = Self.placeLight[next.hour] {
-                let shade = PlatformColor(white: keep, alpha: 1)
-                var seen = Set<ObjectIdentifier>()
-                built.node.enumerateHierarchy { node, _ in
-                    for material in node.geometry?.materials ?? [] where seen.insert(ObjectIdentifier(material)).inserted {
-                        material.multiply.contents = shade
-                    }
-                }
-            }
             scene.rootNode.addChildNode(built.node)
             surroundings = built.node
             scene.background.contents = built.sky
@@ -164,7 +196,7 @@ final class AvatarStage {
             lens.fStop = Self.placeStop
             lens.focalBlurSampleCount = 16
             lens.apertureBladeCount = 7
-            shine(PlaceScenery.light(next.scene, hour: next.hour, colors: next.colors))
+            shine(made?.light)
         } else {
             shine(nil)
             scene.background.contents = PlatformColor.clear
@@ -174,7 +206,6 @@ final class AvatarStage {
             lens.wantsDepthOfField = false
         }
         aim()
-        return true
     }
 
     /// Lights the character by the place around it, or by the studio again.

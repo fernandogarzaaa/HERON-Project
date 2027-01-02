@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import HeronAvatar
 import HeronCore
 
 /// The smallest sizes the app's windows allow: the `minWidth` and `minHeight` it sets. The overflow snapshots
@@ -116,6 +117,8 @@ struct MainView: View {
         .onDisappear { model.inherit.focusLibraryResult(nil) }
         .disabled(model.practice.isActive)
         .accessibilityHidden(model.practice.isActive)
+        // The page and the sidebar stay under what covers the window, but their scenes stop: one scene is drawn at a time.
+        .environment(\.scenesRest, isCovered)
         .overlay {
             if model.practice.isActive {
                 PracticeView(model: model)
@@ -157,6 +160,9 @@ struct MainView: View {
     }
 
     private var showsCall: Bool { model.call.isConnecting || (model.call.isOn && !model.call.isMinimized) }
+
+    /// A call, a rehearsal or the recap lies over the whole window.
+    private var isCovered: Bool { model.practice.isActive || showsCall || model.recap.isOpen }
 
     private var title: String {
         model.selection == .chat ? model.chat.title : model.selection.title
