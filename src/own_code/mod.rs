@@ -36,7 +36,7 @@ const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 24_000;
 const MAX_HITS: usize = 50;
 const MAX_HITS_A_FILE: usize = 6;
-const MAX_LISTED: usize = 150;
+const MAX_LISTED: usize = 300;
 
 // ---------------- the files ----------------
 
@@ -396,6 +396,7 @@ mod tests {
         assert!(read("own_code/which.rs", 1).unwrap().starts_with("src/own_code/which.rs"));
         let folder = read("src/", 1).unwrap();
         assert!(folder.contains("src/self_model.rs: Heron's self-model") && folder.contains("src/evolution/: "), "{folder}");
+        assert!(answer(&serde_json::json!({"read": "src/"})).unwrap().ends_with(folder.lines().last().unwrap()), "no file of src/ is left out");
         assert!(read("src/no_such_file.rs", 1).is_err() && read("/etc/passwd", 1).is_err() && read("../secret", 1).is_err());
         let long = read("src/permissions.rs", 10).unwrap();
         assert!(long.contains("   10  ") && !long.contains("\n    9  ") && long.contains("read again with from = "));
