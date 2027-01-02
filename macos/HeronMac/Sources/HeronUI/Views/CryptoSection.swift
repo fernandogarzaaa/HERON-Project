@@ -1,13 +1,14 @@
 import SwiftUI
 import HeronCore
 
-/// Crypto accounts, trades the owner says yes to, price alerts and limits.
+/// What is in the crypto accounts, trades the owner says yes to, price alerts and limits. Accounts are connected
+/// and removed in `CryptoConnectorSection`.
 struct CryptoSection: View {
-    @Bindable var store: CryptoStore
+    let store: CryptoStore
+    /// Opens the place where accounts are connected, when it is on another page.
+    var connect: (() -> Void)?
     @Environment(\.heronTheme) private var theme
 
-    @State private var isConnecting = false
-    @State private var removing: CryptoAccount?
     @State private var goingLive: CryptoAccount?
 
     private var list: CryptoList { store.list }
@@ -27,10 +28,12 @@ struct CryptoSection: View {
             .disabled(!store.hasLoaded)
             if list.stopped { Text("All trading is stopped.").foregroundStyle(theme.waiting) }
             CryptoProblem(store: store, part: .page)
-            ForEach(list.accounts) { account in
-                CryptoAccountCard(store: store, account: account, remove: { removing = account }, goLive: { goingLive = account })
+            if store.hasLoaded, list.accounts.isEmpty, let connect {
+                Button("Connect an account", action: connect).buttonStyle(HButtonStyle(.secondary))
             }
-            DisclosureGroup("Connect an account", isExpanded: $isConnecting) { CryptoConnectForm(store: store) { isConnecting = false } }
+            ForEach(list.accounts) { account in
+                CryptoAccountCard(store: store, account: account, goLive: { goingLive = account })
+            }
             CryptoTradeForm(store: store)
             if !list.trades.isEmpty {
                 DisclosureGroup("Trades from Heron") {
@@ -44,15 +47,41 @@ struct CryptoSection: View {
             CryptoLimits(store: store)
         }
         .task { await store.load() }
-        .confirmationDialog("Remove \(removing?.name ?? "") from Heron?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { account in
-            Button("Remove", role: .destructive) { Task { await store.change(.remove(account.id), .account(account.id)) } }
-        } message: { account in
-            Text(account.wallet ? "Your wallet itself is not touched." : "Its key is deleted here. Delete it at the exchange too.")
-        }
         .confirmationDialog("Allow real trades at \(goingLive?.name ?? "")?", isPresented: Binding(get: { goingLive != nil }, set: { if !$0 { goingLive = nil } }), presenting: goingLive) { account in
             Button("Allow real trades") { Task { await store.change(.live(account: account.id, on: true), .account(account.id)) } }
         } message: { account in
             Text("\(account.standing) Each trade still asks you.")
+        }
+    }
+}
+
+/// Connecting an exchange or a wallet, and the ones that are connected.
+struct CryptoConnectorSection: View {
+    let store: CryptoStore
+    @Environment(\.heronTheme) private var theme
+    @State private var isConnecting = false
+    @State private var removing: CryptoAccount?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.s3) {
+            SectionLabel("Crypto accounts and wallets")
+            ForEach(store.list.accounts) { account in
+                HStack(spacing: Spacing.s2) {
+                    Text(account.name).foregroundStyle(theme.ink)
+                    Text(account.wallet ? "Wallet on \(account.kind)" : account.kind).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                    Spacer()
+                    Button("Remove") { removing = account }
+                        .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Remove \(account.name)").disabled(store.busy)
+                }
+            }
+            CryptoProblem(store: store, part: .remove)
+            DisclosureGroup("Connect an account", isExpanded: $isConnecting) { CryptoConnectForm(store: store) { isConnecting = false } }
+        }
+        .task { await store.load() }
+        .confirmationDialog("Remove \(removing?.name ?? "") from Heron?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { account in
+            Button("Remove", role: .destructive) { Task { await store.change(.remove(account.id), .remove) } }
+        } message: { account in
+            Text(account.wallet ? "Your wallet itself is not touched." : "Its key is deleted here. Delete it at the exchange too.")
         }
     }
 }
@@ -106,7 +135,6 @@ private struct CryptoField: View {
 private struct CryptoAccountCard: View {
     let store: CryptoStore
     let account: CryptoAccount
-    let remove: () -> Void
     let goLive: () -> Void
     @Environment(\.heronTheme) private var theme
 
@@ -145,7 +173,6 @@ private struct CryptoAccountCard: View {
                 } else if !account.wallet {
                     Button("Past trades") { Task { await store.loadHistory(account) } }.buttonStyle(HButtonStyle(.secondary))
                 }
-                Button("Remove", action: remove).buttonStyle(HButtonStyle(.secondary)).accessibilityLabel("Remove \(account.name)")
             }
             .disabled(store.busy)
             CryptoProblem(store: store, part: .account(account.id))

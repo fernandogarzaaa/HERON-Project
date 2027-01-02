@@ -27,12 +27,23 @@ final class CryptoStoreTests: XCTestCase {
         let store = makeStore { _ in Self.list() }
         await store.load()
         XCTAssertEqual(store.problems, [:])
+        XCTAssertEqual(store.total, 36100)
         XCTAssertEqual(store.places.map(\.id), ["practice", "a"])
         XCTAssertEqual(store.quotes(for: "a"), ["USDT", "USDC"])
         XCTAssertEqual(store.list.accounts[0].holdings[0].amount, "0.12345678", "every digit stays")
         let off = makeStore { _ in Self.list(live: false) }
         await off.load()
         XCTAssertEqual(off.places.map(\.id), ["practice"])
+    }
+
+    func test_theTotalLeavesOutTestCoinsAndIsNilWithNothingConnected() async {
+        let empty = makeStore { _ in nil }
+        XCTAssertNil(empty.total)
+        await empty.load()
+        XCTAssertNil(empty.total)
+        let pretend = makeStore { _ in Data(String(decoding: Self.list(), as: UTF8.self).replacingOccurrences(of: #""can_trade":true,"pretend":false"#, with: #""can_trade":true,"pretend":true"#).utf8) }
+        await pretend.load()
+        XCTAssertEqual(pretend.total, 0, "only the empty wallet counts")
     }
 
     func test_aTradeIsPlacedOnceAndOnlyAfterItWasShown() async {
@@ -93,6 +104,7 @@ final class CryptoStoreTests: XCTestCase {
         }
         try write(CryptoSection(store: store), "light", CGSize(width: 760, height: 1900))
         try write(CryptoSection(store: store), "dark", CGSize(width: 760, height: 1900), dark: true)
+        try write(CryptoConnectorSection(store: store), "connectors", CGSize(width: 760, height: 220))
         try write(CryptoConnectForm(store: store) {}, "connect", CGSize(width: 760, height: 420))
     }
 }

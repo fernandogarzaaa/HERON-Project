@@ -7,7 +7,7 @@ import HeronCore
 @Observable
 public final class CryptoStore {
     /// Where a message about something that went wrong belongs.
-    public enum Part: Hashable, Sendable { case page, connect, trade, alert, limits, account(String) }
+    public enum Part: Hashable, Sendable { case page, connect, remove, trade, alert, limits, account(String) }
 
     public let client: any CoreClientProtocol
     public private(set) var list = CryptoList()
@@ -21,6 +21,12 @@ public final class CryptoStore {
     public private(set) var history: [String: [CryptoPast]] = [:]
 
     public init(client: any CoreClientProtocol) { self.client = client }
+
+    /// Worth of all accounts in US dollars, worthless test coins left out. Nil while nothing is connected or loaded.
+    public var total: Decimal? {
+        let real = list.accounts.filter { !$0.pretend }
+        return real.isEmpty ? nil : real.reduce(0) { $0 + (Decimal(string: $1.usd, locale: Locale(identifier: "en_US_POSIX")) ?? 0) }
+    }
 
     /// Where a trade can be made now, practice money first.
     public var places: [CryptoChoice] {

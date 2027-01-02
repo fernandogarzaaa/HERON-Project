@@ -161,7 +161,7 @@ pub fn practised(all: &[Trade]) -> bool {
 fn allowed(store: &Store, cfg: &Config, p: &Preview, all: &[Trade], now: i64) -> Result<()> {
     let s = settings(store);
     if s.stopped {
-        bail!("Trading is stopped. You can start it again under Crypto on the Bills page.");
+        bail!("Trading is stopped. You can start it again under Crypto.");
     }
     if store.kv_read("paused")?.is_some_and(|v| v == "1") {
         bail!("Heron is paused, so it places no trades.");
@@ -171,7 +171,7 @@ fn allowed(store: &Store, cfg: &Config, p: &Preview, all: &[Trade], now: i64) ->
     }
     let account = super::account(store, cfg, &p.account)?;
     if !s.live.contains(&account.id) {
-        bail!("Real trades are off for {}. You can switch them on under Crypto on the Bills page.", account.name);
+        bail!("Real trades are off for {}. You can switch them on under Crypto.", account.name);
     }
     if !account.key_trades || !p.platform.trades() {
         bail!("The key for {} can only look. Connect one that may also trade.", account.name);
@@ -450,13 +450,13 @@ pub fn refused(tool: &str, ctx: &ToolCtx) -> Option<String> {
     }
     let outside = ctx.tainted.load(std::sync::atomic::Ordering::SeqCst) || !matches!(ctx.store.kv_read(&format!("words_outside:{}", ctx.session_id)), Ok(None)) || crate::show::borrowed(&ctx.store, &ctx.session_id);
     if outside {
-        return Some("this conversation holds content from outside, such as a web page or mail, so it can't place trades. The user can place the prepared trade under Crypto on the Bills page, or start a new conversation".into());
+        return Some("this conversation holds content from outside, such as a web page or mail, so it can't place trades. The user can place the prepared trade under Crypto, or start a new conversation".into());
     }
     if ctx.from_phone || ctx.handed.is_some() || crate::capability_gate::session_surface(ctx) != crate::capability_gate::DESKTOP {
         return Some("trades are placed only in a conversation the user types at this computer".into());
     }
     if settings(&ctx.store).stopped {
-        return Some("the user stopped all trading. Only they can start it again, under Crypto on the Bills page".into());
+        return Some("the user stopped all trading. Only they can start it again, under Crypto".into());
     }
     None
 }

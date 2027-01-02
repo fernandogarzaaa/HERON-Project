@@ -27,7 +27,7 @@ fn number(args: &Value, k: &str) -> Result<Option<Dec>> {
 
 fn open(ctx: &ToolCtx) -> Result<()> {
     if !settings(&ctx.store).in_chat {
-        bail!("The user has not let conversations look at their crypto accounts. They can switch that on under Crypto on the Bills page.");
+        bail!("The user has not let conversations look at their crypto accounts. They can switch that on under Crypto.");
     }
     Ok(())
 }
@@ -73,7 +73,7 @@ async fn look(args: &Value, ctx: &ToolCtx) -> Result<String> {
         }
     }
     if out.is_empty() {
-        out.push("No crypto account is connected. The user can add one under Crypto on the Bills page.".into());
+        out.push("No crypto account is connected. The user can add one under Crypto.".into());
     }
     let purse = trade::purse(&ctx.store).iter().map(|(c, n)| format!("{} {c}", show(*n))).collect::<Vec<_>>().join(", ");
     out.push(format!("Practice money [practice]: {purse}. It is not real."));
@@ -84,7 +84,7 @@ pub fn tools() -> Vec<FnTool> {
     vec![
         FnTool {
             name: "crypto_accounts",
-            description: "Look at the user's crypto accounts and wallets: what is in each and what it is worth, and past trades with history=true. It changes nothing. Never ask for a recovery phrase, private key or API key: accounts are added under Crypto on the Bills page.",
+            description: "Look at the user's crypto accounts and wallets: what is in each and what it is worth, and past trades with history=true. It changes nothing. Never ask for a recovery phrase, private key or API key: accounts are added under Crypto.",
             parameters: schema(json!({"account": {"type": "string", "description": "Only this account id"}, "history": {"type": "boolean"}}), &[]),
             summary: |_| "crypto accounts".into(),
             risk: |_, _| Effect::LocalRead,
@@ -203,7 +203,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "stop_crypto_trading",
-            description: "Stop all crypto trading at once, practice trades included. Only the user can start it again, under Crypto on the Bills page.",
+            description: "Stop all crypto trading at once, practice trades included. Only the user can start it again, under Crypto.",
             parameters: schema(json!({}), &[]),
             summary: |_| "all crypto trading".into(),
             risk: |_, _| Effect::LocalStateWrite,
@@ -213,7 +213,7 @@ pub fn tools() -> Vec<FnTool> {
             run: |_, ctx| {
                 Box::pin(async move {
                     trade::stop(&ctx.store, true)?;
-                    Ok("All crypto trading is stopped. The user can start it again under Crypto on the Bills page.".into())
+                    Ok("All crypto trading is stopped. The user can start it again under Crypto.".into())
                 })
             },
         },
