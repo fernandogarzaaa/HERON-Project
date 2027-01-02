@@ -72,7 +72,7 @@ struct ProjectsView: View {
             Menu {
                 Toggle("Make projects from my AI sessions", isOn: Binding(get: { finding.on }, set: { on in Task { await store.setFinding(on: on) } }))
                 Toggle("Let \(model.agentName)'s AI name and match them", isOn: Binding(get: { finding.ai }, set: { on in Task { await store.setAI(on) } })).disabled(!finding.on)
-            } label: { Image(systemName: "ellipsis") }
+            } label: { Image(systemName: "ellipsis").frame(width: 16, height: 16) }
                 .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize().disabled(store.busy).help("How projects are found").accessibilityLabel("How projects are found")
         }
     }
@@ -319,7 +319,7 @@ private struct ProjectPageView: View {
             Button(project.archived ? "Restore" : "Archive") {
                 Task { if await store.save(project, archived: !project.archived), !project.archived { store.close() } }
             }
-        } label: { Image(systemName: "ellipsis") }
+        } label: { Image(systemName: "ellipsis").frame(width: 16, height: 16) }
             .menuStyle(.button).buttonStyle(HButtonStyle(.secondary)).menuIndicator(.hidden).fixedSize().disabled(store.busy).help("More").accessibilityLabel("More")
     }
 
