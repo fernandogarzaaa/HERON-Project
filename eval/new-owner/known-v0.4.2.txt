@@ -1,0 +1,9 @@
+Agents can't find developer tools the owner installed
+After “Always allow”, Heron still asks about ordinary commands in the same folder
+Conversations older than the newest eight can't be opened
+Settings has no way to check for updates
+Google sign-in is a dead end: the button is off and nothing says how to set it up
+Microsoft sign-in is a dead end: the button is off and nothing says how to set it up
+Gmail says it is connected although nobody signed in
+Heron speaks of “Another Heron” when it is opened again with “Launch Heron at login” on
+A reply in an agent's chat goes to Heron instead
