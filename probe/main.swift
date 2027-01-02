@@ -72,4 +72,4 @@ func choices() -> some View { Group { Text(verbatim: words).tag(1); Text(verbati
     }
 }
 NSApplication.shared.setActivationPolicy(.accessory)
-run()
+MainActor.assumeIsolated { run() }
