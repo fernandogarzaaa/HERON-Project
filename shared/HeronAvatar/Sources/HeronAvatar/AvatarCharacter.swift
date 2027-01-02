@@ -175,7 +175,7 @@ public final class AvatarCharacter {
             book.enumerateHierarchy { node, _ in node.categoryBitMask |= lamps }
         }
         let chest: Float = model.chest * 0.92 - model.bones[0].rest.y
-        book.simdPosition = SIMD3(0, chest, 0.46)
+        book.simdPosition = companion?.bookPlace ?? SIMD3(0, chest, 0.46)
         book.simdEulerAngles = SIMD3(-0.55, 0, 0)
         book.isHidden = !reads
     }
@@ -244,6 +244,7 @@ public final class AvatarCharacter {
         }
         let swallowed = meal?.step(dt, still: still) ?? false
         // With Reduce Motion only the food changes.
+        companion?.read(pose == .read && meal == nil, dt: dt, still: still)
         companion?.step(meal: still ? nil : meal?.act)
         if meal?.act.isOver == true {
             meal?.clear()

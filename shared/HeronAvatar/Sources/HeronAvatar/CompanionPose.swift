@@ -20,6 +20,8 @@ public struct CompanionPose: Sendable {
     public var mouth: Float = 0
     public var brow: Float = 0
     public var tuckBrim = false
+    /// How far long arms have come forward to hold a book, from 0 to 1.
+    public var hold: Float = 0
     public var left = Side()
     public var right = Side()
     public init() {}
@@ -78,7 +80,11 @@ public struct CompanionPose: Sendable {
             if body.freeLimbs {
                 let reach = bounded(side.reach) * (side.reach > 0 ? 0.140 : 0.420)
                 let lift = bounded(side.raise) * (side.raise > 0 ? 0.300 : 0.050)
-                return simd_float4x4(yaw(bounded(side.twist) * 0.080) * pitch(reach) * roll(joint == "armL" ? -lift : lift))
+                let free = yaw(bounded(side.twist) * 0.080) * pitch(reach) * roll(joint == "armL" ? -lift : lift)
+                let held = bounded(hold, 0, 1)
+                guard held > 0 else { return simd_float4x4(free) }
+                let arms = body.bookHold.arms
+                return simd_float4x4(simd_slerp(free, yaw(joint == "armL" ? arms.y : -arms.y) * pitch(-arms.x), held))
             }
             let reach = bounded(side.reach) * (side.reach > 0 ? 0.067 : 0.160)
             let lift = bounded(side.raise) * (side.raise > 0 ? 0.120 : 0.056)
@@ -113,6 +119,31 @@ public struct CompanionPose: Sendable {
 extension CompanionBody {
     /// Longer arms and legs than Cocoa's, on their own joints.
     var freeLimbs: Bool { traits?.hulls.isEmpty == false }
+
+    /// Where an open book is held, in the body's own measure, and how far long arms come forward and in to hold it.
+    /// Checked from the front and the side for each body: clear of a scarf, and between the hands. The person's
+    /// sleeves tear if the arms come further.
+    var bookHold: (place: SIMD3<Float>, arms: SIMD2<Float>) {
+        switch self {
+        case .heron: ([0, 0.370, 0.470], .zero)
+        case .bear, .dog, .rabbit: ([0, 0.400, 0.285], .zero)
+        case .owl: ([0, 0.400, 0.300], [0.60, 0.30])
+        case .fox, .cat: ([0, 0.435, 0.215], [0.95, 0.30])
+        case .frog: ([0, 0.415, 0.300], [0.95, 0.45])
+        case .dragon: ([0, 0.400, 0.315], [0.95, 0.35])
+        case .person: ([0, 0.365, 0.225], [0.30, 0.30])
+        case .robot: ([0, 0.350, 0.315], [0.45, 0.50])
+        }
+    }
+
+    /// How much further out the book is when a scarf hangs down in front. The heron's place has room for it already.
+    var scarfRoom: Float {
+        switch self {
+        case .owl: 0.130
+        case .bear, .dog, .rabbit: 0.060
+        default: 0
+        }
+    }
 }
 
 private enum FootContact {
