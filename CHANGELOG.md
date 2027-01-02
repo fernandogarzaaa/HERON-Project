@@ -43,6 +43,9 @@
 - The conversations of an agent you removed stay, and you can still ask about them. Heron answers there, but it changes and runs nothing. Start a new conversation when you want something done.
 - Agents can look things up at the same time. When a question splits into parts that only need reading or research, Heron sends out up to four agents or helpers at once and combines their reports. They can't change anything, they ask you one after another, and your spending limits hold. See [Agents and teams](docs/features/agent-teams.md#all-your-agents-in-one-chat).
 - Your chat stays free during longer research. Heron sends agents off in the background, and when all have ended it gives you one answer in the same chat. With "Keep working while I'm away" on, the research goes on after a restart or a usage limit. See [Agents and teams](docs/features/agent-teams.md#research-in-the-background).
+## Unreleased
+
+- Heron keeps short [lessons from finished jobs](docs/features/lessons.md): what failed, what worked, what to skip next time. A new lesson waits under To check in Memories, and only the ones you confirm are used. Conversations with outside content teach nothing.
 
 ## 0.4.2 — 2027-01-01
 
