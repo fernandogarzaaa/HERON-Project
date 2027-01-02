@@ -48,6 +48,7 @@ class Stuck(Exception):
 class Owner:
     def __init__(self, out):
         self.out, self.results, self.count, self.step, self.seen_prompts, self.said = out, [], 0, "", [], set()
+        self.older = False  # true while the version before an update is used: its faults are not the new one's
         (out / "pictures").mkdir(parents=True, exist_ok=True)
         (out / "words").mkdir(exist_ok=True)
         self.ax_tool = out / "ax"
@@ -58,6 +59,8 @@ class Owner:
     # What was found
 
     def note(self, state, what, detail="", picture=None):
+        if self.older and state == "FAULT":
+            state, what = "older", f"{what} (in the version before the update)"
         self.results.append({"step": self.step, "state": state, "what": what, "detail": detail, "picture": picture})
         print(f"{state:>9}  {self.step}: {what}" + (f"\n           {detail}" if detail else ""), flush=True)
 
@@ -137,7 +140,7 @@ class Owner:
         end = time.time() + 6
         while self.ax("write", label, text, *([role] if role else [])).returncode:
             if time.time() > end:
-                # The keyboard, as the last way.
+                print(f"           “{label}” does not take text directly, so it is typed", flush=True)
                 if self.ax("focus", label, *([role] if role else [])).returncode:
                     raise Stuck(f"there is no “{label}” to write in")
                 self.ax("key", "0", "cmd")
@@ -172,7 +175,9 @@ class Owner:
     def open(self):
         # As from the Finder: launchd starts it, with launchd's short PATH and nothing from this shell.
         # It waits for the owner's answer when macOS asks about a download, so it runs beside.
-        subprocess.Popen(["open", str(APP)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # “open” hands on what its own shell knows, so it gets only what the Finder would give.
+        bare = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TMPDIR") if k in os.environ} | {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        subprocess.Popen(["/usr/bin/open", str(APP)], env=bare, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         end = time.time() + 60
         while time.time() < end:
             self.prompts()
@@ -240,8 +245,9 @@ def install(o, image):
     shutil.rmtree(APP, ignore_errors=True)
     run("ditto", pathlib.Path(volume) / "Heron.app", APP, wait=180)
     run("hdiutil", "detach", volume)
-    # A browser marks a download, and macOS then checks the app before its first start.
-    run("xattr", "-r", "-w", "com.apple.quarantine", f"0083;{int(time.time()):x};Safari;", APP, wait=120)
+    # A browser marks a download, and macOS then checks the app before its first start. The 1 stands for the drag to
+    # Applications in the Finder: without it macOS runs the app from a hidden copy, where it can't update itself.
+    run("xattr", "-r", "-w", "com.apple.quarantine", f"0183;{int(time.time()):x};Safari;", APP, wait=120)
     gate = run("spctl", "-a", "-vv", APP, wait=120)
     signed = "Notarized Developer ID" in gate.stderr
     if o.unsigned and not signed:
@@ -444,11 +450,11 @@ def agents(o):
     time.sleep(0.6)
     o.press("Heron", "AXMenuItem", seconds=3, needed=False)
     o.say("Something else")
-    o.ax("row", "Pineapple question")
-    time.sleep(1.5)
-    if not o.has("ECHO: Pineapple"):
-        o.press("Pineapple question", "AXButton", seconds=2, needed=False)
-        time.sleep(1.5)
+    for way in ("press", "click", "row"):
+        o.ax(way, "Pineapple question", *(["AXButton"] if way != "row" else []))
+        if o.wait_for("ECHO: Pineapple", seconds=3):
+            break
+        print(f"           “{way}” does not open the older chat", flush=True)
     shot = o.picture("mango chat again")
     if not o.has("ECHO: Pineapple"):
         return o.note("not tried", "Whether a reply in an agent's chat goes to that agent", "the try-out could not open the older chat", shot)
@@ -558,7 +564,7 @@ def report(o, image):
     faults = [r for r in o.results if r["state"] == "FAULT"]
     lines = [f"# Heron {getattr(o, 'version', '?')} as a new owner", "", f"File: {pathlib.Path(image).name}. Mac: macOS {run('sw_vers', '-productVersion').stdout.strip()}, never had Heron. The AI was a stand-in.", "",
              f"**{len(faults)} faults**, {sum(r['state'] == 'ok' for r in o.results)} things fine, {sum(r['state'] == 'not tried' for r in o.results)} not tried.", ""]
-    for state, title in (("FAULT", "Faults"), ("not tried", "Not tried"), ("read", "For a person to read"), ("ok", "Fine")):
+    for state, title in (("FAULT", "Faults"), ("not tried", "Not tried"), ("older", "In the version before the update"), ("read", "For a person to read"), ("ok", "Fine")):
         rows = [r for r in o.results if r["state"] == state]
         if rows:
             lines += [f"## {title}", ""] + [f"- {r['what']}." + (f" ({r['detail']})" if r["detail"] else "") + (f" [picture]({r['picture']})" if r["picture"] else "") for r in rows] + [""]
@@ -605,15 +611,19 @@ def main():
 
     take(install, args.before or args.image)
     if args.before:
+        o.older = True
         for step in (first_open, first_run, first_job, chat, login_item):
             broken or take(step)
 
         def update(o):
             o.quit()
             time.sleep(12)
+            o.older = False
             install(o, args.image)
             reopen(o, "after the update")
         broken or take(update)
+        for step in (chat, pages, settings_tabs, updates, crashes):
+            broken or take(step)
     else:
         for step in walk:
             broken or take(step)

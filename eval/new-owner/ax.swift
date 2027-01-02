@@ -170,6 +170,11 @@ case "key":
         e?.post(tap: .cghidEventTap)
         usleep(20_000)
     }
+    // Lets go of ⌘ and the others too, or the next press would count as one with ⌘ held down.
+    let free = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false)
+    free?.type = .flagsChanged
+    free?.flags = []
+    free?.post(tap: .cghidEventTap)
 case "front":
     NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
     AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)

@@ -30,27 +30,38 @@ concurrency:
   group: new-owner
   cancel-in-progress: false
 env:
-  TAG: ${{ inputs.tag || 'v0.4.2' }}
-  BEFORE: ${{ inputs.before }}
-  ONLY: ${{ inputs.only }}
   REF: ${{ inputs.ref }}
 jobs:
   download:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      # A draft release can only be read with this.
+      # A draft release can only be read with this. Nothing here changes a release.
       contents: write
     outputs:
       ref: ${{ steps.what.outputs.ref }}
+      tries: ${{ steps.what.outputs.tries }}
     steps:
       - id: what
-        run: echo "ref=$REF" >> "$GITHUB_OUTPUT"
+        name: What is tried
+        run: |
+          if [ "$EVENT" = push ]; then
+            # A change of the try-out is tried on 0.4.2, whose faults are known, and on the newest release.
+            tries='[{"tag":"v0.4.2"},{"tag":"v0.4.3"},{"tag":"v0.4.3","before":"v0.4.2"}]'
+          else
+            tries=$(jq -cn --arg tag "$TAG" --arg before "$BEFORE" --arg built "$BUILT" '[{$tag, $before, $built}]')
+          fi
+          { echo "ref=$REF"; echo "tries=$tries"; } >> "$GITHUB_OUTPUT"
+          jq -r '.[] | .tag, (.before // "") | select(. != "")' <<< "$tries" | sort -u > tags
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
+          BEFORE: ${{ inputs.before }}
+          BUILT: ${{ inputs.built }}
       - name: Get the files an owner would get
         run: |
           mkdir files
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p Heron-macos-universal.dmg -O files/new.dmg
-          if [ -n "$BEFORE" ]; then gh release download "$BEFORE" -R "$GITHUB_REPOSITORY" -p Heron-macos-universal.dmg -O files/before.dmg; fi
+          while read -r tag; do gh release download "$tag" -R "$GITHUB_REPOSITORY" -p Heron-macos-universal.dmg -O "files/$tag.dmg"; done < tags
           sha256sum files/*
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,14 +99,14 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        # A change of the try-out is tried on 0.4.2, whose faults are known, and for now on the build of 0.4.3.
-        built: ${{ fromJSON(github.event_name == 'push' && '["", "53239584169"]' || format('["{0}"]', inputs.built)) }}
+        try: ${{ fromJSON(needs.download.outputs.tries) }}
     env:
-      BUILT: ${{ matrix.built }}
-    permissions:
-      contents: read
-      actions: read
+      TAG: ${{ matrix.try.tag }}
+      BEFORE: ${{ matrix.try.before }}
+      BUILT: ${{ matrix.try.built }}
+      ONLY: ${{ inputs.only }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -124,9 +135,9 @@ jobs:
           echo "TRYOUT_SPEECH=$speech" >> "$GITHUB_ENV"
       - name: Use Heron as a new owner
         run: |
-          args=(files/new.dmg out --only "$ONLY")
+          args=("files/$TAG.dmg" out --only "$ONLY")
           if [ -d built ]; then args=(built/Heron-macos-universal.dmg out --only "$ONLY" --unsigned); fi
-          if [ -n "$BEFORE" ]; then args+=(--before files/before.dmg); fi
+          if [ -n "$BEFORE" ]; then args+=(--before "files/$BEFORE.dmg"); fi
           python3 -u eval/new-owner/owner.py "${args[@]}"
       - name: The report
         if: always()
@@ -139,6 +150,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: new-owner-${{ env.TAG }}${{ matrix.built && '-built' }}
+          name: new-owner-${{ env.TAG }}${{ env.BEFORE && '-after-' }}${{ env.BEFORE }}${{ (env.BUILT || env.REF) && '-built' }}
           path: out
           retention-days: 14
