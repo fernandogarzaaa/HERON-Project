@@ -9,6 +9,7 @@ mod computer;
 mod text;
 mod config;
 mod vm;
+mod staged_trust;
 
 /// A small deterministic generator (SplitMix64), so property loops are reproducible without a
 /// new dependency.

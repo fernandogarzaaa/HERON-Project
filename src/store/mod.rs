@@ -19,6 +19,7 @@ mod checkpoints;
 mod knowledge;
 mod suggestions;
 mod kv;
+mod staged_trust;
 pub mod waiting;
 mod opinions;
 mod organism;

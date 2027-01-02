@@ -2720,6 +2720,7 @@ impl App {
         }
         // Read again now that no one else can give it another card.
         let parked = self.store.get_approval(id).unwrap_or(parked);
+        crate::staged_trust::observe_parked(&self.store, &parked, true);
         if card.is_some_and(|card| card.split('.').next() != Some(&parked.card)) {
             self.store.ask_again(id, &parked.risk, &parked.summary, &parked.detail)?;
             return Err(ApprovalChanged.into());

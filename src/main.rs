@@ -147,6 +147,11 @@ enum Cmd {
     ReadDocument { kind: String },
     /// Show the audit log of tool actions
     Audit,
+    /// Watch how permission answers agree with a later standing class. This version only reports.
+    StagedTrust {
+        #[command(subcommand)]
+        action: Option<StagedTrustCmd>,
+    },
     /// Look up a package in its public registry before installing it
     Slopguard {
         /// Package name, with an optional version (name@1.2.3 or name==1.2.3)
@@ -224,6 +229,23 @@ enum Cmd {
     Restore {
         /// The copy to restore (one made by `heron backup`, with or without --move, or one Heron made before an upgrade)
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum StagedTrustCmd {
+    /// Show proposed and sealed classes
+    Classes,
+    /// Seal a proposed class. Nothing is sealed unless you do this.
+    Seal {
+        /// The class id from `heron staged-trust classes`
+        class_id: String,
+    },
+    /// Agreement between your answers and the shadow note
+    Report {
+        /// How many days to include (default 14)
+        #[arg(long, default_value_t = 14)]
+        days: u32,
     },
 }
 
@@ -2204,6 +2226,25 @@ async fn real_main() -> Result<()> {
                 Verdict::Suspicious => 1,
                 Verdict::Hallucinated => 2,
             });
+        }
+        Cmd::StagedTrust { action } => {
+            match action.unwrap_or(StagedTrustCmd::Report { days: 14 }) {
+                StagedTrustCmd::Classes => {
+                    let proposed = heron::staged_trust::proposals(&app.store)?;
+                    let sealed = heron::staged_trust::classes(&app.store)?;
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"proposed": proposed, "sealed": sealed}))?);
+                }
+                StagedTrustCmd::Seal { class_id } => {
+                    let class = heron::staged_trust::seal(&app.store, &class_id)?;
+                    println!("{}", serde_json::to_string_pretty(&class)?);
+                }
+                StagedTrustCmd::Report { days } => {
+                    let since = heron::util::now_ts() - (days.max(1) as i64) * 86_400;
+                    let report = heron::staged_trust::report_since(&app.store, since)?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+            }
+            Ok(())
         }
         Cmd::Audit => {
             let (checked, altered) = app.store.verify_audit()?;

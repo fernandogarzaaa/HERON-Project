@@ -143,6 +143,7 @@ pub mod speech;
 pub mod spending;
 mod model_policy;
 pub mod spend_guardrails;
+pub mod staged_trust;
 pub mod provider_failover;
 pub mod skill_export;
 pub mod store;

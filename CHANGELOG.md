@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Heron can watch how you answer permission requests and keep a private note of what a later standing class would have done. Nothing is allowed that was not allowed before. You can read the agreement report with `heron staged-trust report`. See [Staged trust](docs/features/staged-trust.md).
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).
