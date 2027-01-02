@@ -209,6 +209,11 @@ fn conversation(messages: &[Message], include_thinking: bool) -> Vec<Value> {
     out
 }
 
+/// The server refused the request because of the effort setting, not for another reason.
+fn is_effort_refusal(status: u16, text: &str) -> bool {
+    status == 400 && (text.contains("output_config") || text.contains("effort"))
+}
+
 /// The JSON body of `POST /v1/messages`, with no network and no API key.
 pub fn request_json(model: &str, req: &ChatRequest, max_tokens: u32, thinking: bool) -> Value {
     request_json_bound(model, req, max_tokens, thinking, Replay::Checked)
@@ -305,6 +310,8 @@ pub struct AnthropicLlm {
     /// A [`Replay`], raised once a request was refused for a thinking block and kept for later requests,
     /// so a conversation that hit the refusal does not pay for it on every step.
     replay: std::sync::atomic::AtomicU8,
+    /// Set once a server refused the effort setting, so it is not sent again.
+    no_effort: std::sync::atomic::AtomicBool,
 }
 
 impl AnthropicLlm {
@@ -321,7 +328,7 @@ impl AnthropicLlm {
         let max_tokens = cfg.llm.max_tokens;
         let max_retries = cfg.llm.max_retries;
         let base_url = cfg.llm.base_url.clone();
-        Ok(AnthropicLlm { client, use_for, base_url, cfg, api_key: std::sync::OnceLock::new(), models, max_tokens, max_retries, thinking, replay: Default::default() })
+        Ok(AnthropicLlm { client, use_for, base_url, cfg, api_key: std::sync::OnceLock::new(), models, max_tokens, max_retries, thinking, replay: Default::default(), no_effort: Default::default() })
     }
 
     pub(super) fn key(&self) -> Option<&str> {
@@ -349,7 +356,12 @@ impl AnthropicLlm {
         use std::sync::atomic::Ordering::SeqCst;
         let resp = loop {
             let replay = Replay::of(self.replay.load(SeqCst));
-            let body = request_json_bound(model, req, req.max_tokens.unwrap_or(self.max_tokens), self.thinking, replay);
+            let mut body = request_json_bound(model, req, req.max_tokens.unwrap_or(self.max_tokens), self.thinking, replay);
+            // The turn may ask for more or less thinking than the model's default ([`super::effort`]).
+            let effort = super::effort::current().filter(|_| !self.no_effort.load(SeqCst) && super::effort::anthropic_takes_it(model));
+            if let Some(effort) = effort {
+                body["output_config"]["effort"] = json!(effort.as_str());
+            }
             let mut request = self.post().await.map_err(|e| CallError::retryable(e.to_string()))?;
             if self.thinking && replay == Replay::Drop {
                 request = request.header("anthropic-beta", BINDING_BETA);
@@ -371,6 +383,11 @@ impl AnthropicLlm {
             };
             if let (true, Some(next)) = (self.thinking, next) {
                 self.replay.store(next as u8, SeqCst);
+                continue;
+            }
+            // A server that does not take the effort setting gets the same step without it, from now on.
+            if effort.is_some() && is_effort_refusal(status.as_u16(), &text) {
+                self.no_effort.store(true, SeqCst);
                 continue;
             }
             let msg = format!("{} from {}: {}", status, self.base_url, crate::util::preview(&text, 400));
@@ -1066,6 +1083,58 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, Router::new().route("/v1/messages", post(reply))).await });
         (endpoint, seen)
+    }
+
+    /// A stand-in that records each request. `takes_effort` false refuses the setting like an older server.
+    async fn effort_server(takes_effort: bool) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let reply = move |Json(body): Json<Value>| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(body.clone());
+                if body.get("output_config").is_some() && !takes_effort {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"type":"error","error":{"type":"invalid_request_error","message":"output_config.effort: this model does not support the effort parameter"}}))).into_response();
+                }
+                Json(json!({"type":"message","model":"m","stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":4},"content":[{"type":"text","text":"Done."}]})).into_response()
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, Router::new().route("/v1/messages", post(reply))).await });
+        (endpoint, seen)
+    }
+
+    fn ask(model: &str) -> ChatRequest {
+        ChatRequest { messages: vec![Message::user("Why does this deadlock?")], model: Some(model.into()), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_hard_turn_asks_for_high_effort_and_an_everyday_turn_sends_none() {
+        use crate::llm::effort::{with, Effort};
+        let (endpoint, seen) = effort_server(true).await;
+        let (llm, _home) = llm_at(&endpoint);
+        with(Some(Effort::High), llm.chat(ask("claude-sonnet-5-6"), &|_| {})).await.unwrap();
+        llm.chat(ask("claude-sonnet-5-6"), &|_| {}).await.unwrap();
+        with(Some(Effort::High), llm.chat(ask("claude-haiku-4-5"), &|_| {})).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0]["output_config"]["effort"], "high");
+        assert!(seen[1].get("output_config").is_none(), "no turn effort, so the model's default: {}", seen[1]);
+        assert!(seen[2].get("output_config").is_none(), "a model that would refuse the setting is not sent it: {}", seen[2]);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_effort_is_answered_without_it_and_not_asked_again() {
+        use crate::llm::effort::{with, Effort};
+        let (endpoint, seen) = effort_server(false).await;
+        let (llm, _home) = llm_at(&endpoint);
+        let reply = with(Some(Effort::High), llm.chat(ask("claude-sonnet-5-6"), &|_| {})).await.unwrap();
+        assert_eq!(reply.message.content.as_deref(), Some("Done."));
+        with(Some(Effort::High), llm.chat(ask("claude-sonnet-5-6"), &|_| {})).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "one refusal, one answer, then one answer");
+        assert!(seen[0].get("output_config").is_some() && seen[1].get("output_config").is_none() && seen[2].get("output_config").is_none());
     }
 
     fn step_after_a_tool_was_loaded() -> ChatRequest {

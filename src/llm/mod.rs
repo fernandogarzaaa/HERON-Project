@@ -5,6 +5,7 @@
 //! Streaming, tool calls, retries with backoff, and model fallback are shared.
 
 pub mod cut;
+pub mod effort;
 pub(crate) mod resumption;
 pub mod explain;
 mod anthropic;
