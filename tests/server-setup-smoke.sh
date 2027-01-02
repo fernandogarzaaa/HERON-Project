@@ -75,4 +75,15 @@ grep -q "Heron did not start" "$tmp/out" || fail "it stopped for another reason"
 setup A=1 || fail "a working service was refused"
 grep -q "Heron is running" "$tmp/out" || fail "it does not say that Heron runs"
 grep -q "token=abc123" "$tmp/out" || fail "the link is missing"
+grep -q "use the time zone" "$tmp/out" || fail "it does not say which time zone it uses"
+zone() { env FAKE="$tmp" PATH="$tmp/bin:$PATH" bash "$tmp/script/setup.sh" timezone "$@" > "$tmp/out" 2>&1; }
+for bad in Mars/Base ../../../etc/passwd "UTC
+Environment=X=1" tzdata.zi zone.tab Europe; do
+  zone "$bad" && fail "it took $bad as a time zone"
+done
+[ ! -e "$tmp/etc/heron.service.d/timezone.conf" ] || fail "a refused time zone was saved"
+zone Europe/Berlin || fail "a real time zone was refused"
+grep -qx "Environment=TZ=Europe/Berlin" "$tmp/etc/heron.service.d/timezone.conf" || fail "the time zone is not saved"
+setup A=1 || fail "an update after choosing a time zone failed"
+grep -q "use the time zone Europe/Berlin" "$tmp/out" || fail "an update lost the time zone"
 echo "Server setup test: OK"

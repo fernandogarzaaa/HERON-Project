@@ -13,6 +13,9 @@
 - In quiet hours, notifications on the Mac arrive without a sound, except urgent ones. On iPhone, a step that was put aside for you is silent then too.
 - A job that keeps failing tells you the first time and then once a day, not at every run.
 - A step from a chat that waits in the Inbox names the chat, not a job called “user”.
+- Simple reminders ("remind me to call mum at 5") now arrive on time without using your AI model or subscription, also ones you saved earlier. Reminders that need something looked up or done still use the model.
+- A morning call set inside your quiet hours now comes when they end, and Settings says so next to the time. Before, a call more than 90 minutes before the end of quiet hours never came.
+- On a server, `sudo setup.sh timezone Europe/Berlin` sets the time zone for "every day at 8", the morning brief and quiet hours. The script says which zone is in use.
 - **Launch Heron at login** is now called **Keep schedules running after I quit**, which is what it does. Its text no longer contradicts the one above it.
 - Click the Mac's notification about a job that waits for your yes to open that step.
 - Agents can look things up at the same time. When a question splits into parts that only need reading or research, Heron sends out up to four agents or helpers at once and combines their reports. They can't change anything, they ask you one after another, and your spending limits hold. See [Agents and teams](docs/features/agent-teams.md#all-your-agents-in-one-chat).
