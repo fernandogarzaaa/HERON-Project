@@ -1739,9 +1739,9 @@ test('locked statements from the mail are opened with a password that is sent on
   const mail = { on: false, ready: true, looked_at: 0, note: '', waiting: [], left: [] };
   const page = (m, more) => ({ on: false, can_read_mail: true, days: 3, a_month: [], bills: [], statements: { accounts: [], in_chat: false, problem: null, mail: { ...mail, ...m } }, ...more });
   const waiting = [{ bank: 'GCash', files: 3, at: 1767200000 }], left = [{ id: 'f1', bank: 'BPI', at: 1767100000, why: 'Not a <b>statement.' }];
-  const routes = { 'GET /bills': page({}), 'POST /bills': page({ on: true, waiting, left }), 'POST /statement-mail': { error: 'That password opens none of these files.' }, 'DELETE /statement-mail/f1': page({ on: true, waiting }) };
+  const routes = { 'GET /apps': { apps: [], vault: true }, 'GET /plugins': { installed: [], offered: [], suggested: [] }, 'GET /bills': page({}), 'POST /bills': page({ on: true, waiting, left }), 'POST /statement-mail': { error: 'That password opens none of these files.' }, 'DELETE /statement-mail/f1': page({ on: true, waiting }) };
   const { show, get, sent } = await openApp(routes);
-  await show('bills');
+  await show('plugins');
   get('st-mail').checked = true;
   await get('st-mail').onchange({ target: get('st-mail') });
   assert.deepEqual(sent('POST /bills').at(-1), { statements_mail: true });
@@ -1756,6 +1756,11 @@ test('locked statements from the mail are opened with a password that is sent on
   assert.deepEqual(sent('POST /statement-mail').at(-1), { bank: 'GCash', password: 'delacruz0002' });
   assert.match(get('st-mail-note').textContent, /Opened 2 statements from GCash and added 28 payments\. 1 file needs another password\./);
   assert.equal(get('st-waiting').textContent, '');
+  routes['GET /bills'] = page({ on: true, waiting });
+  await show('bills');
+  assert.match(get('st-from').textContent, /3 statements need their password/);
+  get('st-open').onclick();
+  assert.equal(get('v-plugins').hidden, false);
 });
 const permission = setting => ({ name: 'shell', about: 'Run a command', setting, always_safe: false });
 
@@ -3529,7 +3534,7 @@ test('reopening the tour during a source load keeps the new topic in front until
   assert.equal(get('sheet').open, true);
   assert.equal(get('sheet-in').button('Close').focused, true);
   assert.equal(popups, 0);
-  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /plugins', 'GET /sources']);
+  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /bills', 'GET /plugins', 'GET /sources']);
 });
 
 test('Retry in Plugins keeps a keyboard destination after both failure and success', async () => {

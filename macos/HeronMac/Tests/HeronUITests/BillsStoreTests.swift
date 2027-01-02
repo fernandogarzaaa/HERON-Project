@@ -176,6 +176,7 @@ final class BillsStoreTests: XCTestCase {
         }
         await store.setStatementsFromMail(true)
         XCTAssertEqual(store.list.statements?.mail?.waiting.first?.files, 3)
+        XCTAssertEqual(store.list.statements?.mail?.lockedText, "3 statements need their password.")
         XCTAssertEqual(store.list.statements?.mail?.left.first?.bank, "BPI")
         store.filePasswords["GCash"] = "delacruz0002"
         await store.openStatements("GCash")

@@ -1,17 +1,17 @@
 # Statements
 
-See what came in and went out of your Philippine bank and e-wallet accounts, month by month. It is on the **Bills** page, under **Statements**.
+See what came in and went out of your Philippine bank and e-wallet accounts, month by month. Connect them under **Philippine banks and e-wallets**: on Mac in **Settings › Connections**, in the browser on the **Plugins** page. The accounts themselves are on the **Bills** page, under **Statements**.
 
 Banks tell you never to share your login, and GCash and Maya forbid robots. So Heron never signs in to your bank. It reads the statements they send you, from your mail or as a file you add.
 
 ## From your mail
 
-Turn on **Add statements from my mail**. It is off at first.
+Under **Philippine banks and e-wallets**, turn on **Add statements from my mail**. It is off at first.
 
 Every hour, Heron looks for PDF and CSV files that came from these banks and e-wallets, up to 13 months back: GCash, Maya, GrabPay, BDO, BPI, Metrobank, UnionBank, Landbank, GoTyme, MariBank, Security Bank, RCBC, PNB, China Bank, EastWest, PSBank, DBP, CIMB and Tonik.
 
 - A file that is not locked is added by itself.
-- A locked one waits. Heron tells you, and you type its password on the Bills page. One password opens all waiting files of that bank that it fits, up to 12 at a time. It is not kept, so Heron asks again for the next one.
+- A locked one waits. Heron tells you, and you type its password in the same place. One password opens all waiting files of that bank that it fits, up to 12 at a time. It is not kept, so Heron asks again for the next one.
 - A file Heron can't read as a statement is listed under **Files Heron did not add**, with the reason.
 
 Heron opens a file only when your mail server confirmed that the mail is from the bank. It can't change, send or delete mail. No AI sees these mails or files.

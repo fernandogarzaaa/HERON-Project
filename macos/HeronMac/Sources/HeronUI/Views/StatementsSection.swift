@@ -4,6 +4,7 @@ import HeronCore
 
 /// Money in and out of the owner's bank and e-wallet accounts, from statements they added.
 struct StatementsSection: View {
+    let model: AppModel
     @Bindable var store: BillsStore
     let list: StatementList
     @Environment(\.heronTheme) private var theme
@@ -18,11 +19,23 @@ struct StatementsSection: View {
         ForEach(list.accounts) { account in
             StatementCard(store: store, account: account) { removing = account }
         }
-        if let mail = list.mail { StatementMailCard(store: store, mail: mail) }
+        if let mail = list.mail { fromMail(mail) }
         adding
             .confirmationDialog("Remove \(removing?.name ?? "this account") and all its payments from Heron?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { account in
                 Button("Remove", role: .destructive) { Task { await store.removeStatements(account) } }
             }
+    }
+
+    /// The switch and the passwords are where the bank is connected.
+    private func fromMail(_ mail: StatementMail) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
+            Text(mail.lockedText ?? (mail.on ? "Heron adds the statements in your mail by itself." : "Heron can also find the statements in your mail."))
+                .foregroundStyle(mail.lockedText == nil ? theme.ink2 : theme.waiting).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(mail.lockedText == nil ? "Open Connectors" : "Enter passwords") { model.openSettings(.connections) }
+            .buttonStyle(HButtonStyle(.secondary)).accessibilityHint("Opens Philippine banks and e-wallets in Connectors")
+        }
+        .heronCard()
     }
 
     private var adding: some View {
@@ -54,76 +67,6 @@ struct StatementsSection: View {
 
     private func note(_ text: String) -> some View {
         Text(text).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// Statements that come by mail: the switch, what waits for a password, and what was left.
-private struct StatementMailCard: View {
-    @Bindable var store: BillsStore
-    let mail: StatementMail
-    @Environment(\.heronTheme) private var theme
-
-    private var status: String? {
-        if !mail.ready { return "Connect your mail in Settings › Connectors first. The Mail app alone is not enough, because Heron can’t see its attached files." }
-        if let note = store.mailNote { return note }
-        guard mail.on else { return nil }
-        if !mail.note.isEmpty { return mail.note }
-        return mail.lookedAt > 0 ? "Last looked \(sent(mail.lookedAt))." : "The first look starts within a few minutes."
-    }
-
-    private func sent(_ at: Int) -> String {
-        Date(timeIntervalSince1970: Double(at)).formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            HCheckbox(isOn: Binding(get: { mail.on }, set: { on in Task { await store.setStatementsFromMail(on) } }), label: "Add statements from my mail")
-                .disabled(store.saving || (!mail.on && !mail.ready))
-            note("Heron looks through the last 13 months for PDF and CSV files from banks and e-wallets such as GCash, Maya, BDO, BPI, Metrobank, UnionBank and Landbank. It opens one only when your mail server confirmed the sender. No AI sees these mails or files.")
-            if let status { Text(status).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true) }
-            ForEach(mail.waiting) { locked($0) }
-            if !mail.left.isEmpty {
-                DisclosureGroup("Files Heron did not add") {
-                    VStack(alignment: .leading, spacing: Spacing.s2) {
-                        ForEach(mail.left) { file in
-                            HStack(alignment: .firstTextBaseline, spacing: Spacing.s2) {
-                                note("\(file.bank), \(sent(file.at)): \(file.why)")
-                                Spacer(minLength: 0)
-                                Button("Hide") { Task { await store.dismissStatement(file) } }
-                                    .buttonStyle(HButtonStyle(.secondary)).disabled(store.saving).accessibilityLabel("Hide the file from \(file.bank)")
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading).heronCard()
-    }
-
-    private func locked(_ waiting: StatementsWaiting) -> some View {
-        let files = waiting.files == 1 ? "1 statement" : "\(waiting.files) statements"
-        let bank = waiting.bank
-        let opening = store.openingStatements == bank
-        return VStack(alignment: .leading, spacing: Spacing.s1) {
-            Text("\(bank): \(files) locked").font(HeronFont.body.weight(.semibold)).foregroundStyle(theme.ink)
-            note("The newest came on \(sent(waiting.at)). That mail says how the password is made.")
-            Text("Password of the file, not of your account").foregroundStyle(theme.ink2)
-            HStack(spacing: Spacing.s2) {
-                SecureField("", text: Binding(get: { store.filePasswords[bank] ?? "" }, set: { store.filePasswords[bank] = $0 }))
-                    .textFieldStyle(.roundedBorder).frame(maxWidth: 280).accessibilityLabel("Password of the \(bank) file")
-                    .onSubmit { Task { await store.openStatements(bank) } }
-                Button(opening ? "Opening…" : "Open") { Task { await store.openStatements(bank) } }
-                    .buttonStyle(HButtonStyle(.primary)).disabled(store.openingStatements != nil || (store.filePasswords[bank] ?? "").isEmpty)
-                    .accessibilityLabel("Open \(files) from \(bank)")
-            }
-            if let problem = store.fileProblems[bank] { Text(problem).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
-        }
-        .padding(.top, Spacing.s2)
     }
 }
 

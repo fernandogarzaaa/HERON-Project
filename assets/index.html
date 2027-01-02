@@ -915,12 +915,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <h3 class="part">Statements</h3>
     <p class="st">See what came in and went out of your Philippine bank and e-wallet accounts, such as GCash, Maya, BDO or BPI. Add the PDF or CSV they send you.</p>
     <div id="st-accounts"></div>
-    <div class="src">
-      <label class="pick"><input type="checkbox" id="st-mail"><div>Add statements from my mail<span>Heron looks through the last 13 months for PDF and CSV files from banks and e-wallets such as GCash, Maya, BDO, BPI, Metrobank, UnionBank and Landbank. It opens one only when your mail server confirmed the sender. No AI sees these mails or files.</span></div></label>
-      <p class="st" id="st-mail-note" role="status"></p>
-      <div id="st-waiting"></div>
-      <details id="st-left" hidden><summary>Files Heron did not add</summary><div id="st-left-list"></div></details>
-    </div>
+    <div class="src"><p class="st" id="st-from"></p><button type="button" class="btn quiet" id="st-open">Open Plugins</button></div>
     <div class="src">
       <label class="field"><span>Statement (PDF or CSV)</span><input type="file" id="st-file" accept=".pdf,.csv,.tsv,application/pdf,text/csv"></label>
       <label class="field"><span>Password, if the file is locked</span><input type="password" id="st-password" autocomplete="off"></label>
@@ -1128,6 +1123,16 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p>Connect the apps you use, and add ready-made ways of working. Every agent and team in Heron can then use them, and still asks you before it sends or changes anything.</p>
     <p class="note" id="p-vault" hidden></p>
     <div id="p-mine"></div>
+    <h3 id="st-banks">Philippine banks and e-wallets</h3>
+    <p class="note">GCash, Maya, BDO, BPI and 15 more, from the statements they mail you. <bdi data-assistant>Heron</bdi> never signs in to your bank.</p>
+    <div class="src">
+      <label class="pick"><input type="checkbox" id="st-mail"><div>Add statements from my mail<span>Heron looks through the last 13 months for PDF and CSV files from banks and e-wallets such as GCash, Maya, BDO, BPI, Metrobank, UnionBank and Landbank. It opens one only when your mail server confirmed the sender. No AI sees these mails or files.</span></div></label>
+      <p class="st" id="st-mail-note" role="status"></p>
+      <div id="st-waiting"></div>
+      <details id="st-left" hidden><summary>Files Heron did not add</summary><div id="st-left-list"></div></details>
+      <div class="fail" id="st-mail-err" role="alert" hidden></div>
+      <p class="st">Your accounts, with the money in and out of each month, are on the Bills page. You can add a file there yourself too.</p>
+    </div>
     <h3>Ways of working</h3>
     <div class="cards" id="p-offered"></div>
     <form class="inline" id="p-from"><input id="p-source" aria-label="Where the plugin is" placeholder="GitHub address, folder or zip file" autocomplete="off" spellcheck="false"><button class="btn quiet">Look at it</button></form>
@@ -2421,7 +2426,7 @@ $('#modes').onclick = e => {
 };
 
 // ----- views -----
-const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: openPlugins, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   if (name !== 'memory') closeMemory();
@@ -3546,7 +3551,9 @@ $('#fu-forget').onclick = () => { if (confirm('Remove all follow-ups found in yo
 $('#fu-wait').onchange = e => fu.save({ wait_days: Number(e.target.value) });
 
 // ----- bills -----
-const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget'), $('#st-chat'), $('#st-mail')], $('#bl-err'), drawBills);
+const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget'), $('#st-chat')], $('#bl-err'), drawBills);
+// The same answer, for the part among the connections. Each has its own place for a problem.
+const stMail = mailList('/bills', [$('#st-mail')], $('#st-mail-err'), d => drawStatementMail(d.statements?.mail));
 const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
 const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
 const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
@@ -3620,7 +3627,14 @@ function drawStatements(s) {
   $('#st-chat').checked = !!s.in_chat;
   $('#st-accounts').replaceChildren(...s.accounts.map(statementCard));
   if (s.problem) $('#st-accounts').append(el('p', 'blank', s.problem));
-  const m = s.mail || { waiting: [], left: [] };
+  const locked = (s.mail?.waiting || []).reduce((n, w) => n + w.files, 0);
+  $('#st-from').textContent = locked ? `${locked === 1 ? '1 statement needs its' : `${locked} statements need their`} password.` : s.mail?.on ? 'Heron adds the statements in your mail by itself.' : 'Heron can also find the statements in your mail.';
+  $('#st-open').textContent = locked ? 'Enter passwords' : 'Open Plugins';
+}
+let toBanks = false;
+$('#st-open').onclick = () => { toBanks = true; show('plugins'); };
+function drawStatementMail(mail) {
+  const m = mail || { waiting: [], left: [] };
   $('#st-mail').checked = !!m.on; $('#st-mail').disabled = !m.on && !m.ready;
   say($('#st-mail-note'), !m.ready ? CONNECT_MAIL + ' The Mail app alone is not enough, because Heron can’t see its attached files.' : !m.on ? '' : m.note || (m.looked_at ? `Last looked ${fmtTime(m.looked_at)}.` : 'The first look starts within a few minutes.'));
   $('#st-waiting').replaceChildren(...m.waiting.map(statementLock));
@@ -3636,7 +3650,7 @@ function statementLock(w) {
     e.preventDefault(); say(err, '');
     if (!pass.value) { say(err, 'Type the password first.'); return; }
     open.disabled = true; open.textContent = 'Opening…';
-    try { const all = await api('/statement-mail', { method: 'POST', body: { bank: w.bank, password: pass.value } }); pass.value = ''; bl.replace(all); say($('#st-mail-note'), statementsOpened(w.bank, all.opened)); }
+    try { const all = await api('/statement-mail', { method: 'POST', body: { bank: w.bank, password: pass.value } }); pass.value = ''; stMail.replace(all); say($('#st-mail-note'), statementsOpened(w.bank, all.opened)); }
     catch (x) { say(err, x.message); open.disabled = false; open.textContent = 'Open'; }
   };
   return box;
@@ -3651,7 +3665,7 @@ function statementsOpened(bank, o) {
 }
 function statementLeft(f) {
   const row = el('div', 'row'), hide = el('button', 'btn quiet', 'Hide'); hide.type = 'button'; hide.setAttribute('aria-label', `Hide the file from ${f.bank}`);
-  hide.onclick = async () => { hide.disabled = true; try { bl.replace(await api('/statement-mail/' + f.id, { method: 'DELETE' })); } catch (e) { say($('#bl-err'), e.message); hide.disabled = false; } };
+  hide.onclick = async () => { hide.disabled = true; try { stMail.replace(await api('/statement-mail/' + f.id, { method: 'DELETE' })); } catch (e) { say($('#st-mail-err'), e.message); hide.disabled = false; } };
   row.append(el('p', 'st', `${f.bank}, ${fmtTime(f.at)}: ${f.why}`), hide); return row;
 }
 function statementCard(a) {
@@ -3701,7 +3715,7 @@ $('#st-add').onclick = async () => {
   add.disabled = false;
 };
 $('#st-chat').onchange = e => bl.save({ statements: e.target.checked });
-$('#st-mail').onchange = e => bl.save({ statements_mail: e.target.checked });
+$('#st-mail').onchange = e => stMail.save({ statements_mail: e.target.checked });
 
 // ----- onboarding -----
 const SOURCES = {
@@ -4965,6 +4979,13 @@ for (const entry of ['#tour-open', '#intro-tour', '#settings-tour']) $(entry).on
 const appStates = { connected: ['Connected', 'now'], off: ['Switched off', ''], sign_in: ['Sign in again', 'due'] };
 
 let pluginRequest = 0;
+// The banks are read when the page is opened, not on coming back to the window: that would empty a password being typed.
+async function openPlugins() {
+  const banks = stMail.load().catch(e => say($('#st-mail-err'), e.message));
+  await loadPlugins(); await banks;
+  // Connected apps above it may have pushed it out of sight.
+  if (toBanks) { toBanks = false; $('#st-banks').scrollIntoView?.({ block: 'start' }); }
+}
 async function loadPlugins() {
   const request = ++pluginRequest;
   let a, p;
