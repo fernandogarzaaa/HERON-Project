@@ -181,12 +181,14 @@ async fn phase2_enforce_masks_outbound_restores_streaming_and_tool_calls_and_fai
     .unwrap();
 
     // 1. Outbound request to provider had ZERO raw PII.
-    let outbound = provider.seen_chats.lock().unwrap();
-    let outbound_text = outbound[0].messages[0].content.as_deref().unwrap();
-    assert!(!outbound_text.contains("maria.santos@example.ph"), "raw email leaked: {outbound_text}");
-    assert!(!outbound_text.contains("+63 917 555 0199"), "raw phone leaked: {outbound_text}");
-    assert!(outbound_text.contains("⟦EMAIL_1⟧"));
-    assert!(outbound_text.contains("⟦PHONE_1⟧"));
+    {
+        let outbound = provider.seen_chats.lock().unwrap();
+        let outbound_text = outbound[0].messages[0].content.as_deref().unwrap();
+        assert!(!outbound_text.contains("maria.santos@example.ph"), "raw email leaked: {outbound_text}");
+        assert!(!outbound_text.contains("+63 917 555 0199"), "raw phone leaked: {outbound_text}");
+        assert!(outbound_text.contains("⟦EMAIL_1⟧"));
+        assert!(outbound_text.contains("⟦PHONE_1⟧"));
+    }
 
     // 2. Streaming deltas restored split placeholders cleanly without minting unknown tokens.
     let streamed_text = streamed.lock().unwrap().clone();

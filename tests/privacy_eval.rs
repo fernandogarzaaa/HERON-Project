@@ -219,10 +219,12 @@ async fn shadow_mode_byte_identical_all_providers_and_no_raw_pii_in_audit() {
         let expected_tool_args = req.messages[1].tool_calls[0].function.arguments.clone();
 
         let _resp = wrapped.chat(req, &|_| {}).await.unwrap();
-        let seen = mock.seen_chats.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].messages[0].content, expected_user_text, "shadow mode must not alter prompt for {provider}");
-        assert_eq!(seen[0].messages[1].tool_calls[0].function.arguments, expected_tool_args, "shadow mode must not alter tool args for {provider}");
+        {
+            let seen = mock.seen_chats.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].messages[0].content, expected_user_text, "shadow mode must not alter prompt for {provider}");
+            assert_eq!(seen[0].messages[1].tool_calls[0].function.arguments, expected_tool_args, "shadow mode must not alter tool args for {provider}");
+        }
 
         // Also test embed() path
         let embed_in = vec![format!("Contact {secret_email}")];

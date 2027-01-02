@@ -302,7 +302,7 @@ pub fn luhn_valid(digits: &str) -> bool {
         sum += d;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn known_card_iin(digits: &str) -> bool {
@@ -384,7 +384,7 @@ pub fn abn_valid(digits: &str) -> bool {
     }
     nums[0] -= 1;
     let sum: u32 = nums.iter().zip(WEIGHTS.iter()).map(|(a, b)| a * b).sum();
-    sum % 89 == 0
+    sum.is_multiple_of(89)
 }
 
 fn ssn_valid(s: &str) -> bool {

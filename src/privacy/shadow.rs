@@ -217,7 +217,7 @@ fn tokenize_chat_request(
     map: &mut TokenMap,
     provider: &str,
     max_bytes: usize,
-) -> std::result::Result<ShadowSummary, (ShadowSummary, DetectorError)> {
+) -> std::result::Result<ShadowSummary, Box<(ShadowSummary, DetectorError)>> {
     let start = Instant::now();
     let mut counts: BTreeMap<PiiKind, usize> = BTreeMap::new();
     let mut scanned_fields = 0usize;
@@ -238,7 +238,7 @@ fn tokenize_chat_request(
             latency_us: start.elapsed().as_micros() as u64,
             detector_error: Some(err.to_string()),
         };
-        (summary, err)
+        Box::new((summary, err))
     };
 
     for msg in &mut req.messages {
@@ -444,7 +444,8 @@ impl Llm for PrivacyLlm {
                 let mut map = TokenMap::new();
                 let summary = match tokenize_chat_request(&mut req, &mut map, &provider, self.config.max_scan_bytes) {
                     Ok(summary) => summary,
-                    Err((summary, err)) => {
+                    Err(failure) => {
+                        let (summary, err) = *failure;
                         self.record_audit("privacy.enforce", "enforce_error", &summary);
                         let action = evaluate_phase2_policy::<()>(&Err(err), provider_is_local(&provider));
                         match action {
