@@ -119,8 +119,8 @@ impl SealedFtsIndex {
                 "INSERT INTO docs_fts(rowid, title, body, tags) VALUES (?1, '', ?2, ?3)",
             )?;
             for (id, content, tags) in rows {
-                let body = store.open_text(&content);
-                let tags = store.open_text(&tags);
+                let body = store.try_open_text(&content)?;
+                let tags = store.try_open_text(&tags)?;
                 stmt.execute(params![id, body, tags])?;
             }
         }

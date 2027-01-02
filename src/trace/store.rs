@@ -17,7 +17,7 @@ pub fn load(store: &Store, id: &str) -> Result<Option<RunTrace>> {
     match store.kv_read(&rec_key(id))? {
         None => Ok(None),
         Some(raw) => {
-            let text = store.open_text(&raw);
+            let text = store.try_open_text(&raw)?;
             Ok(Some(serde_json::from_str(&text)?))
         }
     }
@@ -74,7 +74,7 @@ pub fn list(store: &Store) -> Result<Vec<Value>> {
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(raw) = store.kv_read(&rec_key(&id))? else { continue };
-        let text = store.open_text(&raw);
+        let text = store.try_open_text(&raw)?;
         let summary: RunSummary = serde_json::from_str(&text).map_err(|_| anyhow!("Could not read a recorded run."))?;
         rows.push(serde_json::to_value(summary)?);
     }
@@ -91,10 +91,9 @@ pub fn abandoned(store: &Store, alive: impl Fn(&str) -> bool) -> Result<Vec<Stri
     let ids: Vec<String> = store.kv_read(INDEX)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default();
     let mut found = vec![];
     for id in ids {
-        let Some(Ok(run)) = store.kv_read(&rec_key(&id))?.map(|raw| {
-            let text = store.open_text(&raw);
-            serde_json::from_str::<Open>(&text)
-        }) else { continue };
+        let Some(raw) = store.kv_read(&rec_key(&id))? else { continue };
+        let text = store.try_open_text(&raw)?;
+        let Ok(run) = serde_json::from_str::<Open>(&text) else { continue };
         if run.ended_ms.is_none() && !run.proc.is_some_and(|p| alive(&p)) {
             found.push(id);
         }
@@ -116,14 +115,14 @@ pub fn begin(store: &Store, rec: &RunTrace) -> Result<bool> {
         let previous = read(&key)?;
         let fresh = previous.is_none();
         let encoded = if let Some(raw) = previous {
-            let text = store.open_text(&raw);
+            let text = store.try_open_text(&raw)?;
             let mut trace = serde_json::from_str(&text)?;
             resume(&mut trace, rec);
             serde_json::to_string(&trace)?
         } else {
             serde_json::to_string(rec)?
         };
-        let sealed = store.seal_text(&encoded)?;
+        let sealed = store.seal_private_in(&tx, &encoded)?;
         let mut ids: Vec<String> = read(INDEX)?.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default();
         ids.retain(|id| id != &rec.id);
         while ids.len() >= KEEP {
@@ -153,13 +152,13 @@ pub fn finish(store: &Store, id: &str, change: impl FnOnce(&mut RunTrace)) -> Re
 }
 
 pub fn update(store: &Store, id: &str, change: impl FnOnce(&mut RunTrace)) -> Result<()> {
-    store.try_kv_update(&rec_key(id), |old| {
+    store.try_kv_update_in(&rec_key(id), |db, old| {
         let raw = old.ok_or_else(|| anyhow::anyhow!("This trace is no longer available."))?;
-        let text = store.open_text(&raw);
+        let text = store.try_open_text(&raw)?;
         let mut rec: RunTrace = serde_json::from_str(&text)?;
         change(&mut rec);
         let encoded = serde_json::to_string(&rec)?;
-        store.seal_text(&encoded)
+        store.seal_private_in(db, &encoded)
     })?;
     Ok(())
 }

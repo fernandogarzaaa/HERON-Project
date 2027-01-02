@@ -208,7 +208,7 @@ impl TokenMap {
             bail!("privacy token map scope_id cannot be empty");
         }
         let plain = serde_json::to_string(self)?;
-        let sealed = store.seal_text(&plain)?;
+        let sealed = store.with_conn(|db| store.seal_private_in(db, &plain))?;
         if !crate::fieldcrypt::is_sealed(&sealed) {
             // Never persist an unsealed token map at rest.
             return Ok(false);

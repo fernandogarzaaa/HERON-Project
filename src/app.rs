@@ -733,6 +733,7 @@ pub fn restore_keeping_nevers(cfg: &Config, from: &std::path::Path) -> Result<Op
     let restored = (|| -> Result<Option<PathBuf>> {
         let work = work_dir.join("heron.db");
         Store::restore(&work, from)?;
+        crate::store::transfer_restored(&work, from, &cfg.home)?;
         let allow = rules_json(&current.permissions.allow);
         let written = write_current_into(&work, &current, &allow)?;
         #[cfg(test)]
@@ -4222,9 +4223,9 @@ mod tests {
             for (id, proc) in [("turn:cut", "gone"), ("turn:elsewhere", "other")] {
                 crate::trace::begin_run(&store, id);
                 store.try_kv_update(&format!("trace:{id}"), |old| {
-                    let mut trace: serde_json::Value = serde_json::from_str(&old.unwrap())?;
+                    let mut trace: serde_json::Value = serde_json::from_str(&store.try_open_text(&old.unwrap())?)?;
                     trace["proc"] = proc.into();
-                    Ok(trace.to_string())
+                    store.seal_text(&trace.to_string())
                 }).unwrap();
             }
         }

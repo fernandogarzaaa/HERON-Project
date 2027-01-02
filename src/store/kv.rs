@@ -204,12 +204,16 @@ impl Store {
     }
 
     pub(crate) fn try_kv_update(&self, k: &str, change: impl FnOnce(Option<String>) -> Result<String>) -> Result<String> {
+        self.try_kv_update_in(k, |_, old| change(old))
+    }
+
+    pub(crate) fn try_kv_update_in(&self, k: &str, change: impl FnOnce(&Connection, Option<String>) -> Result<String>) -> Result<String> {
         #[cfg(test)]
         crate::backup_file::tests::has_a_place(k);
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old: Option<String> = tx.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0)).optional()?;
-        let new = change(old)?;
+        let new = change(&tx, old)?;
         tx.execute("INSERT INTO kv(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", params![k, new])?;
         tx.commit()?;
         Ok(new)

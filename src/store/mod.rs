@@ -2,6 +2,8 @@
 //! schedules, inbox, audit log and file checkpoints. One file, fully local.
 
 mod migrations;
+mod private_text;
+pub(crate) use private_text::{has_encrypted_database, transfer_restored};
 mod pool;
 mod practice;
 mod messages;
@@ -457,6 +459,7 @@ impl Store {
                 migrate(&mut conn, STEPS)?;
             }
         }
+        private_text::reseal_on_open(&mut conn, path)?;
         let readers = open_file_readers(path, &conn);
         Ok(assemble(conn, Some(path.to_path_buf()), readers))
     }
@@ -854,19 +857,36 @@ impl Store {
 
     /// Open stored text. Sealed text that cannot be opened (the key cannot be read, or is not the
     /// key it was sealed with) is an error, so nothing is decided on text that was not read.
-    fn try_open_text(&self, text: &str) -> Result<String> {
+    pub(crate) fn try_open_text(&self, text: &str) -> Result<String> {
         if !crate::fieldcrypt::is_sealed(text) {
             return Ok(text.to_string());
         }
-        let sealer = self.sealer()?.ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
+        let sealer = match self.sealer.get() {
+            Some(ready) => Ok(ready),
+            None => {
+                let home = self.path.as_ref().and_then(|p| p.parent()).ok_or_else(|| anyhow::anyhow!("this text is encrypted and the database has no key"))?;
+                // Reading encrypted text must never mint a replacement for a missing key.
+                let key = crate::config::Config::existing_database_key(home)?;
+                crate::fieldcrypt::Sealer::new(&key).map(|made| self.sealer.get_or_init(|| made))
+            }
+        };
         sealer.and_then(|s| s.try_open(text)).map_err(|()| anyhow::anyhow!("this text was encrypted with a different database key"))
     }
 
     /// Whether this computer holds the key that conversation text in the database was encrypted with.
     /// True when there is none to read.
     pub fn conversations_open(&self) -> bool {
-        let sealed = self.read().query_row("SELECT json FROM messages WHERE json LIKE 'enc1:%' LIMIT 1", [], |r| r.get::<_, String>(0));
-        sealed.map_or(true, |text| self.try_open_text(&text).is_ok())
+        let db = self.read();
+        let queries = [
+            "SELECT json FROM messages WHERE json LIKE 'enc1:%' LIMIT 1",
+            "SELECT title FROM sessions WHERE title LIKE 'enc1:%' LIMIT 1",
+            "SELECT summary FROM sessions WHERE summary LIKE 'enc1:%' LIMIT 1",
+            "SELECT v FROM kv WHERE substr(k, 1, 6)='trace:' AND v LIKE 'enc1:%' LIMIT 1",
+        ];
+        queries.iter().all(|sql| {
+            let sealed = db.query_row(sql, [], |r| r.get::<_, String>(0));
+            sealed.map_or(true, |text| self.try_open_text(&text).is_ok())
+        })
     }
 
     /// Every stored mail row from `sender`, for telling copies of one mail apart.
@@ -1418,6 +1438,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod upgrade_tests {
     mod v0_4_1;
+    mod private_text;
 
     use super::*;
 

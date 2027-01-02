@@ -530,7 +530,10 @@ fn what_was_here_is_kept_beside_the_restored_data() {
     assert_eq!(std::fs::read_to_string(folder.join("skills/mine.md")).unwrap(), "# Mine");
     assert!(folder.join("config.toml").is_file());
     let db = kept.iter().find(|p| p.is_file()).expect("the data from before");
-    assert_eq!(crate::test_isolation::open_connection(db).unwrap().query_row("SELECT title FROM sessions", [], |r| r.get::<_, String>(0)).unwrap(), "Mine");
+    let title: String = crate::test_isolation::open_connection(db).unwrap().query_row("SELECT title FROM sessions", [], |r| r.get(0)).unwrap();
+    assert!(crate::fieldcrypt::is_sealed(&title));
+    let key = Config::database_key(&new.cfg.home).unwrap();
+    assert_eq!(crate::fieldcrypt::try_open(&key, &title).unwrap(), "Mine");
 }
 
 #[test]

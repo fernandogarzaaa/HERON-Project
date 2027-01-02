@@ -6,7 +6,7 @@
 pub mod diff;
 pub mod otel;
 pub mod redact;
-mod store;
+pub(crate) mod store;
 
 #[cfg(test)]
 mod listing_tests;

@@ -30,7 +30,10 @@ impl Store {
     pub(crate) fn open_intelligence<T: DeserializeOwned>(&self, stored: &str) -> Result<T> {
         let plain = if let Some(path) = &self.path {
             let home = path.parent().ok_or_else(|| anyhow!("database has no parent directory"))?;
-            let key = crate::config::Config::database_key(home)?;
+            if !crate::fieldcrypt::is_sealed(stored) {
+                return Ok(serde_json::from_str(stored)?);
+            }
+            let key = crate::config::Config::existing_database_key(home)?;
             crate::fieldcrypt::try_open(&key, stored).map_err(|_| anyhow!("cannot decrypt retained work"))?
         } else { stored.to_string() };
         Ok(serde_json::from_str(&plain)?)
@@ -47,7 +50,7 @@ impl Store {
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)", [task_id], |r| r.get::<_, bool>(0))? {
             bail!("the task was deleted, so its plan was not kept");
         }
-        tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Work plan',?,?,'automation')", params![execution.session_id,now,now])?;
+        tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,?,?,?,'automation')", params![execution.session_id,self.seal_private_in(&tx,"Work plan")?,now,now])?;
         let privacy = crate::model_policy::current();
         if privacy != crate::model_policy::ModelPolicy::Configured {
             Store::kv_set_in(&tx, &format!("session_model_policy:{}", execution.session_id), &serde_json::to_string(&privacy)?)?;
@@ -464,7 +467,7 @@ impl Store {
         let session_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let definition_hash = hash_fields(&[&serde_json::to_string(workflow)?, &serde_json::to_string(&inputs)?, &serde_json::to_string(criteria)?]);
         let execution = Execution { id, task_id, project_id: None, schedule_id: Some(trigger_id), session_id, phase: ExecutionPhase::Ready, workflow: workflow.clone(), inputs, criteria: criteria.to_vec(), definition_hash, created_at: now, updated_at: now };
-        tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,'Triggered work',?,?,'automation')", params![execution.session_id, now, now])?;
+        tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,origin) VALUES (?,?,?,?,'automation')", params![execution.session_id, self.seal_private_in(&tx,"Triggered work")?, now, now])?;
         tx.execute("INSERT INTO kv(k,v) SELECT ?, v FROM kv WHERE k=?", params![format!("session_model_policy:{}", execution.session_id), format!("job_model_policy:{trigger_id}")])?;
         // What set the trigger off is outside content: the run's conversation starts tainted.
         tx.execute("INSERT INTO kv(k,v) VALUES (?,'1') ON CONFLICT(k) DO UPDATE SET v=excluded.v", [format!("tainted:{}", execution.session_id)])?;
@@ -641,7 +644,9 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(user_version(&store.db()).unwrap(), super::super::SCHEMA_VERSION);
         let title: String = store.db().query_row("SELECT title FROM sessions WHERE id='old'", [], |r| r.get(0)).unwrap();
-        assert_eq!(title, "Kept");
+        assert!(crate::fieldcrypt::is_sealed(&title));
+        assert_eq!(store.try_open_text(&title).unwrap(), "Kept");
+        assert_eq!(store.session_title("old"), "Kept");
         let backups: Vec<_> = std::fs::read_dir(home.path().join("backups")).unwrap().map(|p| p.unwrap().path()).collect();
         assert_eq!(backups.len(), 1);
         let old = Connection::open(&backups[0]).unwrap();

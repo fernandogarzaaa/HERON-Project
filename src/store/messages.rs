@@ -42,8 +42,11 @@ impl Store {
     /// A new conversation. `origin` says where it came from: `user`, `telegram`, `schedule`,
     /// `automation`, `proactive`, or `talk` and `desk` for words heard at the desk.
     pub fn create_session(&self, title: &str, origin: &str) -> Result<String> {
-        let stored_title = self.seal_text(title)?;
-        Self::create_session_in(&self.db(), &stored_title, origin)
+        let db = self.db();
+        // An empty title holds no personal text and needs no key, as when the key is locked and
+        // the conversation must still open to report that its message could not be saved.
+        let stored_title = if title.is_empty() { String::new() } else { self.seal_private_in(&db, title)? };
+        Self::create_session_in(&db, &stored_title, origin)
     }
 
     pub(super) fn create_session_in(db: &Connection, title: &str, origin: &str) -> Result<String> {
@@ -263,7 +266,7 @@ impl Store {
             .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
             .collect::<rusqlite::Result<_>>()?;
         for s in &mut v {
-            s.title = self.open_text(&s.title);
+            s.title = self.try_open_text(&s.title)?;
         }
         Ok(v)
     }
@@ -290,7 +293,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         for (s, _) in &mut v {
-            s.title = self.open_text(&s.title);
+            s.title = self.try_open_text(&s.title)?;
         }
         Ok(v)
     }
@@ -307,15 +310,19 @@ impl Store {
 
 
     pub fn set_session_title(&self, id: &str, title: &str) -> Result<()> {
-        let stored = self.seal_text(title)?;
-        self.db().execute("UPDATE sessions SET title=? WHERE id=?", params![stored, id])?;
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.check_private_overwrite(&tx, id, "title")?;
+        let stored = self.seal_private_in(&tx, title)?;
+        tx.execute("UPDATE sessions SET title=? WHERE id=?", params![stored, id])?;
+        tx.commit()?;
         Ok(())
     }
 
 
     pub fn session_title(&self, id: &str) -> String {
         let raw: String = self.read().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default();
-        self.open_text(&raw)
+        self.try_open_text(&raw).unwrap_or_default()
     }
 
 
@@ -327,7 +334,7 @@ impl Store {
     pub fn session_summary(&self, id: &str) -> Option<String> {
         let db = self.read();
         let raw: String = db.query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok()?;
-        let summary = self.open_text(&raw);
+        let summary = self.try_open_text(&raw).ok()?;
         answer_context::mask(&db, id).ok()?.summary_visible(&summary).then_some(summary)
     }
 
@@ -350,8 +357,11 @@ impl Store {
                 break;
             }
             let (id, raw_title, raw_summary, tainted) = row?;
-            let title = self.open_text(&raw_title);
-            let summary = self.open_text(&raw_summary);
+            let title = self.try_open_text(&raw_title)?;
+            let summary = self.try_open_text(&raw_summary)?;
+            if summary.is_empty() {
+                continue;
+            }
             if !needle.is_empty() && !summary.to_lowercase().contains(&needle) {
                 continue;
             }
