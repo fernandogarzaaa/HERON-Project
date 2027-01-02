@@ -113,9 +113,58 @@ pub(super) async fn accept_provider_version(State(st): super::S, Path(id): Path<
     Ok(Json(json!({"id": id, "version_accepted": version})))
 }
 
+/// A provider whose sign-in Settings may start, and what that sign-in is filed under.
+fn signs_in(id: &str) -> std::result::Result<String, super::ApiError> {
+    if crate::cli_llm::spec_for(id).is_none() {
+        return Err(super::ApiError(StatusCode::NOT_FOUND, "Unknown provider.".into()));
+    }
+    if !crate::cli_login::IN_SETTINGS.contains(&id) {
+        return Err(super::accounts::login_refused(crate::cli_login::StartError::NoMethod));
+    }
+    Ok(crate::cli_login::settings_id(id))
+}
+
+/// Owner only. Starts the provider's own sign-in when its CLI says that nobody is signed in. A login
+/// that exists, or that the CLI can't tell about, stays as it is.
+async fn start_login(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> std::result::Result<(StatusCode, Json<Value>), super::ApiError> {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    let job = signs_in(&id)?;
+    let cfg = st.app.cfg();
+    if let Some(spec) = crate::cli_llm::spec_for(&id) {
+        let now = crate::cli_llm::probe_status(&cfg, &spec).await;
+        match now.logged_in {
+            _ if !now.installed => {}
+            Some(false) => {}
+            Some(true) => return Err(super::ApiError(StatusCode::CONFLICT, format!("{} is already signed in. Heron leaves that login as it is.", spec.display_name))),
+            None => return Err(super::ApiError(StatusCode::CONFLICT, format!("Heron can't tell if {} is signed in, so it leaves the login as it is. Run `{}` in Terminal to sign in.", spec.display_name, spec.login_command))),
+        }
+    }
+    st.logins.start_in_settings(cfg, &id).map_err(super::accounts::login_refused)?;
+    st.app.store.audit("providers", "provider.sign_in", &id, "user-local", "");
+    Ok((StatusCode::ACCEPTED, Json(json!(st.logins.status(&job)))))
+}
+
+async fn login_status(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    st.logins.status(&signs_in(&id)?).map(|s| Json(json!(s))).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "No sign-in for this provider.".into()))
+}
+
+async fn login_code(State(st): super::S, Path(id): Path<String>, headers: HeaderMap, Json(b): Json<super::accounts::CodeBody>) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    st.logins.submit(&signs_in(&id)?, &b.code).map_err(super::bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn cancel_login(State(st): super::S, Path(id): Path<String>, headers: HeaderMap) -> super::ApiResult {
+    super::connectors::local_connector_admin(&st, &headers)?;
+    Ok(Json(json!({"cancelled": st.logins.cancel(&signs_in(&id)?)})))
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new()
         .route("/providers", get(list_providers))
         .route("/providers/{id}/accept-version", post(accept_provider_version))
         .route("/providers/{id}/install", post(start_install).get(get_install).delete(cancel_install))
+        .route("/providers/{id}/login", post(start_login).get(login_status).delete(cancel_login))
+        .route("/providers/{id}/login/code", post(login_code))
 }

@@ -332,7 +332,8 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(folder.actions, [.chooseFolder])
         XCTAssertTrue(folder.text.contains("holds secrets"))
         let loggedOut = ChatErrorCard.from(message: "x", code: "cli_logged_out", provider: "Claude Code", version: nil, login: "claude auth login")
-        XCTAssertEqual(loggedOut.actions, [.copyCommand("claude auth login"), .tryAgain])
+        XCTAssertEqual(loggedOut.actions, [.modelSettings, .tryAgain], "Settings has the Sign in button")
+        XCTAssertFalse(loggedOut.text.contains("Terminal"))
         let other = ChatErrorCard.from(message: "The model timed out", code: nil, provider: nil, version: nil)
         XCTAssertEqual(other.title, "The model timed out", "never a generic 'Something went wrong'")
     }
@@ -1425,7 +1426,7 @@ final class ScreenStoreTests: XCTestCase {
         let client = try await makeClient()
         let list = try await client.providers()
         XCTAssertEqual(list[0].detailText, "Version 2.1.4 · tested")
-        XCTAssertEqual(list[1].detailText, "Codex is signed out. Run `codex login` in Terminal, then check again.")
+        XCTAssertEqual(list[1].detailText, "Codex is signed out. You sign in on ChatGPT's own page. Heron never sees your password.")
         XCTAssertEqual(list[2].detailText, "Version 0.9.2 hasn't been tested with Heron (tested: 0.6 to 0.8).")
         XCTAssertEqual(list[3].detailText, "Not installed on this Mac.")
         XCTAssertEqual(list.map(\.isSelectable), [true, false, true, false])

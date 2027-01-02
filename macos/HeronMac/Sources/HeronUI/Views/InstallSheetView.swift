@@ -5,6 +5,8 @@ import HeronCore
 /// The sheet behind Install on a missing CLI: the exact command, the third-party warning, the streamed output.
 struct InstallSheetView: View {
     let store: InstallStore
+    /// Where "Sign in" goes for an app whose sign-in Heron can start. Every other one gets its command.
+    var signIn: ProviderSignInStore?
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
@@ -45,6 +47,8 @@ struct InstallSheetView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private var canSignIn: Bool { signIn != nil && store.signInCommand != nil && store.provider?.signsInHere == true }
+
     private var output: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
@@ -66,7 +70,9 @@ struct InstallSheetView: View {
         case .finished(let installed):
             if installed {
                 Text("\(store.provider?.displayName ?? "It") is installed.").font(HeronFont.callout).foregroundStyle(theme.ink)
-                if let login = store.signInCommand {
+                if canSignIn {
+                    Text("Next, sign in. Its page opens in your browser.").font(HeronFont.callout).foregroundStyle(theme.ink2)
+                } else if let login = store.signInCommand {
                     Text("Next, sign in. Run `\(login)` in Terminal.").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }
             } else {
@@ -87,15 +93,24 @@ struct InstallSheetView: View {
         case .running:
             Button("Cancel") { Task { await store.cancel() } }.buttonStyle(HButtonStyle(.secondary))
         case .finished(let installed):
-            if let login = store.signInCommand {
+            if canSignIn, let provider = store.provider, let signIn {
+                Button("Done") { store.close() }.buttonStyle(HButtonStyle(.secondary))
                 Button("Sign in") {
+                    // The steps show on the app's row, which is behind this sheet.
+                    store.close()
+                    Task { await signIn.begin(provider.id) }
+                }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+            } else if let login = store.signInCommand {
+                Button("Copy sign-in command") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(login, forType: .string)
                 }.buttonStyle(HButtonStyle(.secondary)).help("Copies `\(login)`")
             } else if !installed {
                 Button("Check again") { Task { await store.checkAgain() } }.buttonStyle(HButtonStyle(.secondary))
             }
-            Button("Done") { store.close() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+            if !canSignIn {
+                Button("Done") { store.close() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+            }
         case .failed:
             Button("Close") { store.close() }.buttonStyle(HButtonStyle(.primary)).keyboardShortcut(.defaultAction)
         case .idle:

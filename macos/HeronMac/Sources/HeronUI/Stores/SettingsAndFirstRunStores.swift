@@ -267,6 +267,9 @@ public final class SettingsStore {
     /// Settings › Model: installing a CLI that is not on this Mac.
     @ObservationIgnored public private(set) var installer: InstallStore!
 
+    /// Settings › Model and the first-run guide: signing in to Claude Code or Codex.
+    @ObservationIgnored public private(set) var signIn: ProviderSignInStore!
+
     /// Settings › Voice: the voices that can be downloaded.
     @ObservationIgnored public private(set) var voicePacks: VoicePackStore!
 
@@ -279,6 +282,7 @@ public final class SettingsStore {
         self.localMail = localMail
         self.sleep = sleep
         self.installer = InstallStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.reloadProviders() })
+        self.signIn = ProviderSignInStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.reloadProviders() })
         self.voicePacks = VoicePackStore(client: client, sleep: sleep, onChange: { [weak self] in await self?.loadVoice() })
     }
 
@@ -1257,6 +1261,7 @@ public final class SettingsStore {
         if let fresh = try? await client.providers() {
             providers = fresh
             installer.noteProviders(fresh)
+            signIn.noteProviders(fresh)
         }
     }
 
@@ -1457,6 +1462,8 @@ public extension ProviderStatus {
         case .signedIn:
             if experimental { return "Version \(version ?? "unknown") · experimental, not tested yet" }
             return "Version \(version ?? "unknown")" + (inRange ? " · tested" : " · accepted")
+        case .signedOut where signsInHere:
+            return "\(displayName) is signed out. You sign in on \(id == "codex-cli" ? "ChatGPT" : "Claude")'s own page. Heron never sees your password."
         case .signedOut:
             return "\(displayName) is signed out. Run `\(loginCommand)` in Terminal, then check again."
         case .untested:
