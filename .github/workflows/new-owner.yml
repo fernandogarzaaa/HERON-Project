@@ -1,0 +1,85 @@
+# Installs a Heron download on a clean Mac and uses it as a new owner does (eval/new-owner/README.md).
+# Run it before a release is published, on the very file that will be published: a draft release works too.
+name: New owner
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release to try, a draft included"
+        required: true
+        default: v0.4.2
+      before:
+        description: "An older release to install and use first, then update (optional)"
+        default: ""
+      only:
+        description: "Only these steps, with commas between (optional)"
+        default: ""
+  push:
+    # The try-out itself changed: it must still find what is known to be wrong with 0.4.2.
+    paths: [eval/new-owner/**, .github/workflows/new-owner.yml]
+permissions:
+  contents: read
+concurrency:
+  # One Mac at a time: the tests of pull requests need them too.
+  group: new-owner
+  cancel-in-progress: false
+env:
+  TAG: ${{ inputs.tag || 'v0.4.2' }}
+  BEFORE: ${{ inputs.before }}
+  ONLY: ${{ inputs.only }}
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # A draft release can only be read with this.
+      contents: write
+    steps:
+      - name: Get the files an owner would get
+        run: |
+          mkdir files
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p Heron-macos-universal.dmg -O files/new.dmg
+          if [ -n "$BEFORE" ]; then gh release download "$BEFORE" -R "$GITHUB_REPOSITORY" -p Heron-macos-universal.dmg -O files/before.dmg; fi
+          sha256sum files/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files
+          path: files
+          retention-days: 1
+          compression-level: 0
+  try:
+    needs: download
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: files
+          path: files
+      - name: What this Mac is
+        run: sw_vers; csrutil status; system_profiler SPAudioDataType SPDisplaysDataType | head -40; command -v node || true
+      - name: The stand-in AI
+        run: bash eval/new-owner/setup.sh "$PWD/out"
+      - name: A microphone with a voice in it
+        run: |
+          speech=$(bash eval/new-owner/voice.sh "$PWD/out") || true
+          echo "TRYOUT_SPEECH=$speech" >> "$GITHUB_ENV"
+      - name: Use Heron as a new owner
+        run: |
+          args=(files/new.dmg out --only "$ONLY")
+          if [ -n "$BEFORE" ]; then args+=(--before files/before.dmg); fi
+          python3 -u eval/new-owner/owner.py "${args[@]}"
+      - name: The report
+        if: always()
+        run: |
+          sudo rm -rf out/secret out/ax out/hear
+          if [ -f out/report.md ]; then cat out/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: new-owner-${{ env.TAG }}
+          path: out
+          retention-days: 14
