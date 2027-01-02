@@ -11,6 +11,10 @@ on:
       before:
         description: "An older release to install and use first, then update (optional)"
         default: ""
+      button:
+        description: "With before: update with Heron's own button. The newest release must be public"
+        type: boolean
+        default: false
       ref:
         description: "A commit to build and try in place of a release (unsigned, 40 minutes more)"
         default: ""
@@ -107,6 +111,7 @@ jobs:
       BEFORE: ${{ matrix.try.before }}
       BUILT: ${{ matrix.try.built }}
       ONLY: ${{ inputs.only }}
+      BUTTON: ${{ inputs.button }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -138,6 +143,7 @@ jobs:
           args=("files/$TAG.dmg" out --only "$ONLY")
           if [ -d built ]; then args=(built/Heron-macos-universal.dmg out --only "$ONLY" --unsigned); fi
           if [ -n "$BEFORE" ]; then args+=(--before "files/$BEFORE.dmg"); fi
+          if [ "$BUTTON" = true ]; then args+=(--button); fi
           if [ "$TAG" = v0.4.2 ] && [ -z "$BEFORE$ONLY" ] && [ ! -d built ]; then args+=(--known eval/new-owner/known-v0.4.2.txt); fi
           python3 -u eval/new-owner/owner.py "${args[@]}"
       - name: The report
