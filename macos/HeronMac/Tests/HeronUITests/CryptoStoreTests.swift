@@ -36,7 +36,7 @@ final class CryptoStoreTests: XCTestCase {
     }
 
     func test_aTradeIsPlacedOnceAndOnlyAfterItWasShown() async {
-        let placed = Counter()
+        let placed = PlacedCount()
         let store = makeStore { request in
             switch request {
             case .prepare: return Data(#"{"id":"p","pretend":true,"text":"Total: at most 500 PHP"}"#.utf8)
@@ -97,7 +97,7 @@ final class CryptoStoreTests: XCTestCase {
     }
 }
 
-private actor Counter {
+private actor PlacedCount {
     private(set) var count = 0
     func add() { count += 1 }
 }
