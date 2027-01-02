@@ -75,7 +75,7 @@ struct MicrosoftSection: View {
             Text(store.titles(account)).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             Toggle("Use in conversations", isOn: Binding(get: { account.look }, set: { on in Task { await store.setLook(account, on) } }))
                 .disabled(busy).accessibilityLabel("Use \(account.label), \(account.kind), in conversations")
-            Text("Heron then looks things up here when you ask for something. It asks you before it sends or adds anything.")
+            Text("Heron then looks things up here when you ask for something. It asks before it sends or adds anything, unless you chose \"Always allow\" for that.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             if account.parts.contains("chats") {
                 Toggle("Tell me once a day about unread Teams chats", isOn: Binding(get: { account.notice }, set: { on in Task { await store.setNotice(account, on) } }))
