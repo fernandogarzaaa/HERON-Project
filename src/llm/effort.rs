@@ -153,6 +153,7 @@ mod tests {
     #[ignore]
     fn which_score_tasks_change() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/eval/score/tasks.md")).unwrap();
+        let text = format!("{}\n{}", text, std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/eval/score/hard/tasks.md")).unwrap());
         let mut id = String::new();
         for line in text.lines() {
             let line = line.trim();
