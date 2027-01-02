@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Words are larger everywhere in the Mac app, on the iPhone and in the browser, also the names in the office and on the lake. On the Mac, Settings › Appearance › Text size now changes every word; before, it changed only the replies. The iPhone keeps following the text size in iOS Settings.
+- Words are larger everywhere in the Mac app, on the iPhone and in the browser, also the names in the office and on the lake. On the Mac, Settings › Appearance › Text size now changes the words on every page; before, it changed only the replies. Menus and some buttons keep the size macOS gives them. The iPhone keeps following the text size in iOS Settings.
 
 ## 0.4.2 — 2027-01-01
 
