@@ -19,6 +19,16 @@ public final class BillsStore {
     /// Cancellations the owner has changed, by row.
     public var typed: [String: String] = [:]
 
+    /// A statement being chosen: its account and its password, until it is read.
+    public var statementAccount = ""
+    public var statementPassword = ""
+    public private(set) var addingStatement = false
+    public private(set) var statementNote: String?
+    public private(set) var statementError: String?
+    /// The payments of the months the owner opened, by account and month.
+    public private(set) var statementRows: [String: [StatementRow]] = [:]
+    public static let largestStatement = 15_000_000
+
     public init(client: any CoreClientProtocol) { self.client = client }
 
     /// What needs the owner, the soonest first.
@@ -55,6 +65,53 @@ public final class BillsStore {
     public func setOn(_ on: Bool) async { await save(.settings(on: on, days: nil)) }
     public func setDays(_ days: Int) async { await save(.settings(on: nil, days: days)) }
     public func forget() async { await save(.forget) }
+    public func setStatementsInChat(_ on: Bool) async { await save(.statementsInChat(on)) }
+
+    public func addStatement(_ file: URL) async {
+        guard !addingStatement else { return }
+        addingStatement = true
+        statementNote = nil
+        statementError = nil
+        defer { addingStatement = false }
+        do {
+            let about = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard about.isRegularFile == true else { throw CoreError.failed("Choose a PDF or a CSV file.") }
+            guard about.fileSize ?? 0 <= Self.largestStatement else { throw CoreError.failed("This file is too large. Choose a shorter period.") }
+            let data = try Data(contentsOf: file)
+            let added = try await client.addStatement(StatementFile(data: data, name: file.lastPathComponent, password: statementPassword, account: statementAccount))
+            statementNote = added.text
+            statementPassword = ""
+            statementAccount = ""
+            statementRows = [:]
+            _ = await refresh()
+        } catch {
+            statementError = describe(error)
+        }
+    }
+
+    public static func rowsKey(_ account: StatementAccount, _ month: StatementMonth) -> String { account.id + " " + month.month }
+
+    public func loadRows(_ account: StatementAccount, _ month: StatementMonth) async {
+        let key = Self.rowsKey(account, month)
+        guard statementRows[key] == nil else { return }
+        do {
+            statementRows[key] = try await client.statementRows(account.id, month: month.month)
+        } catch {
+            statementError = describe(error)
+        }
+    }
+
+    public func removeStatements(_ account: StatementAccount) async {
+        statementNote = nil
+        statementError = nil
+        do {
+            _ = try await client.bills(.removeStatements(account.id))
+            statementRows = [:]
+            _ = await refresh()
+        } catch {
+            statementError = describe(error)
+        }
+    }
 
     private func save(_ request: BillRequest) async {
         guard !saving else { return }

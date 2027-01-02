@@ -135,6 +135,48 @@ final class BillsStoreTests: XCTestCase {
         let requests = await sent.all
         XCTAssertEqual(requests, [.list, .mark("Alpha", .askedToCancel), .list, .draft("Alpha"), .list])
     }
+
+    private nonisolated static var withStatements: Data {
+        let account = #"{"id":"a1","name":"GCash","currency":"PHP","months":[{"month":"2026-05","money_in":4505000,"money_out":250000,"rows":14}],"from":"2026-05-01","to":"2026-05-27","unsure":1}"#
+        return Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":false,"looked_at":0,"note":"","statements":{"accounts":[\#(account)],"in_chat":false,"problem":null},"added":{"id":"a1","account":"GCash","added":14,"known":2,"skipped":0,"unsure":1,"adds_up":true}}"#.utf8)
+    }
+
+    func test_aStatementIsSentWithItsPasswordWhichIsThenForgotten() async throws {
+        let sent = BillsSent()
+        let store = makeStore { request in
+            await sent.add(request)
+            if case .statementRows = request { return Data(#"{"rows":[{"day":"2026-05-27","cents":-9900,"balance":100,"what":"Load","sure":true}]}"#.utf8) }
+            return Self.withStatements
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("statement-\(UUID().uuidString).pdf")
+        try Data("%PDF".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        store.statementPassword = "delacruz0002"
+        await store.addStatement(file)
+        XCTAssertNil(store.statementError)
+        XCTAssertEqual(store.statementPassword, "")
+        XCTAssertEqual(store.statementNote, "Added 14 payments to GCash. 2 were there already. The balances add up from start to end.")
+        let request = BillRequest.addStatement(StatementFile(data: Data("%PDF".utf8), name: file.lastPathComponent, password: "delacruz0002"))
+        let requests = await sent.all
+        XCTAssertEqual(requests, [request, .list])
+        XCTAssertFalse("\(request)".contains("delacruz"), "a printed request does not show the password")
+        let account = try XCTUnwrap(store.list.statements?.accounts.first)
+        await store.loadRows(account, account.months[0])
+        XCTAssertEqual(store.statementRows[BillsStore.rowsKey(account, account.months[0])]?.map(\.cents), [-9900])
+        XCTAssertEqual(BillRequest.statementRows("a/1", month: "2026-05").wire.path, "/statements/a%2F1/2026-05")
+    }
+
+    func test_aStatementThatIsRefusedKeepsWhatWasTyped() async throws {
+        let store = makeStore { _ in throw CoreError.failed("That password doesn't open this file.") }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("statement-\(UUID().uuidString).csv")
+        try Data("Date".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        store.statementAccount = "BDO savings"
+        await store.addStatement(file)
+        XCTAssertNotNil(store.statementError)
+        XCTAssertNil(store.statementNote)
+        XCTAssertEqual(store.statementAccount, "BDO savings")
+    }
 }
 
 private actor BillsSent {

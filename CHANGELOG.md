@@ -62,6 +62,10 @@
 ## Unreleased
 
 - **How well I know you**, in Memory on the Mac: Heron guesses how you answer its questions, without seeing your answer, and shows how often it is right compared with always guessing yes. It is off until you start it, keeps to a daily limit you choose, and a guess never sends, approves or pays anything. See [How well I know you](docs/features/how-well-i-know-you.md).
+## Unreleased
+
+- See what came in and went out of your Philippine bank and e-wallet accounts. Add a statement from GCash, Maya, BDO, BPI or another bank on the Bills page, as a PDF (also a locked one) or CSV. It is read on your computer without AI, and your password for the file is not kept. You choose whether conversations may use it. See [Statements](docs/features/statements.md).
+- Bills finds mail about an SOA, eSOA, eStatement or eBill, and reads amounts written like P1,234.50.
 
 ## 0.4.2 — 2027-01-01
 

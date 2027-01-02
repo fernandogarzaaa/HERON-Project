@@ -55,6 +55,21 @@ fn a_bill_the_owner_marked_as_theirs_is_not_pushed_out_by_newer_ones() {
 }
 
 #[test]
+fn a_philippine_bill_is_found_by_its_subject_and_its_peso_amount() {
+    for (subject, word) in [("Your BDO eSOA is here", "esoa"), ("Meralco eBill", "ebill"), ("SOA for May", "soa"), ("BPI eStatement", "estatement")] {
+        assert!(subject.to_lowercase().split(' ').any(|w| w == word) && super::read::SUBJECT_WORDS.contains(&word), "{subject}");
+    }
+    for written in ["P1,234.50", "P 1,234.50", "Php1,234.50", "PHP 1,234.50", "₱1,234.50"] {
+        let m = mail("Streamly eBill", &format!("Total amount due: {written}. Please pay by June 5, 2026."));
+        let m = Mail { at: noon("2026-05-20"), ..m };
+        assert!(about_money(&m), "{written}");
+        let reply = json!([{"item": "M1", "kind": "due", "name": "Streamly", "amount": written, "currency": "PHP", "day": "2026-06-05", "quote": "Please pay by June 5, 2026."}]).to_string();
+        let found = facts(&reply, &[m]).unwrap();
+        assert_eq!(found[0].fact.amount, Some(Money { cents: 123_450, currency: "PHP".into() }), "{written}");
+    }
+}
+
+#[test]
 fn only_amounts_and_days_that_stand_in_the_mail_count() {
     let mails = [
         mail("Your receipt", "Thanks for your payment. Streamly Premium, monthly. Total $12.99. Your plan renews on 1 January 2027."),
@@ -369,7 +384,7 @@ async fn rig(provider: Provider, replies: &[&str]) -> Rig {
     let account = crate::oauth::install(&app.cfg(), provider, "cid", &token, None).unwrap().account;
     let fake = FakeProvider::new();
     fake.token("refresh", 200, token);
-    save_settings(&app.store, &Settings { on: true, days: 3 }).unwrap();
+    save_settings(&app.store, &Settings { on: true, ..Settings::default() }).unwrap();
     Rig { _dir: dir, app: Arc::new(app), llm, fake, account }
 }
 
@@ -432,7 +447,7 @@ async fn nothing_is_read_while_it_is_off_and_forged_mail_never_reaches_the_model
     r.received("m1", "Your trial", &text, "dmarc=fail header.from=streamly.test", now_ts() - 3600);
     r.tick().await;
     assert_eq!((r.fake.token_request_count(), r.asked()), (0, 0));
-    save_settings(&r.app.store, &Settings { on: true, days: 3 }).unwrap();
+    save_settings(&r.app.store, &Settings { on: true, ..Settings::default() }).unwrap();
     r.tick().await;
     r.tick().await;
     assert_eq!((r.asked(), list(&r.app.store).len()), (0, 0));

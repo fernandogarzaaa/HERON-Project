@@ -6,6 +6,7 @@
 
 pub mod read;
 pub mod run;
+pub mod statement;
 pub mod tool;
 
 use crate::followups::read::unattended;
@@ -413,11 +414,13 @@ pub struct Settings {
     pub on: bool,
     /// Days before a day the owner is told.
     pub days: u8,
+    /// Conversations may look at the statements the owner added. What is found goes to the AI model.
+    pub statements: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: false, days: 3 }
+        Settings { on: false, days: 3, statements: false }
     }
 }
 

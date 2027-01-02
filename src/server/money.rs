@@ -2,7 +2,11 @@
 //! Nothing here pays, cancels or sends.
 
 use super::*;
+use crate::login_import::Hidden;
+use crate::money::statement::{self, Account};
 use crate::money::{self, Bill, Settings};
+use axum::body::Bytes;
+use base64::Engine;
 
 fn failed(e: anyhow::Error) -> super::ApiError {
     if e.downcast_ref::<crate::risk_notice::RiskNoticeNotAccepted>().is_some() {
@@ -42,7 +46,7 @@ async fn list(State(st): super::S) -> super::ApiResult {
     let shown: Vec<&Bill> = all.iter().filter(|b| b.counts()).collect();
     let can_read = cfg.sources.email.is_some() || store.kv_get("mail_local").is_some() || crate::oauth::Provider::ALL.into_iter().any(|p| crate::oauth::connected_accounts(&cfg, p).is_ok_and(|a| !a.is_empty()));
     let (looked_at, note) = money::run::status(store);
-    Ok(Json(json!({"bills": shown.iter().map(|b| row(b, now)).collect::<Vec<_>>(), "a_month": money::a_month(&all, now), "on": s.on, "days": s.days, "can_read_mail": can_read, "looked_at": looked_at, "note": note})))
+    Ok(Json(json!({"bills": shown.iter().map(|b| row(b, now)).collect::<Vec<_>>(), "a_month": money::a_month(&all, now), "on": s.on, "days": s.days, "can_read_mail": can_read, "looked_at": looked_at, "note": note, "statements": statements(&st).await})))
 }
 
 #[derive(Deserialize)]
@@ -52,12 +56,14 @@ struct Change {
     forget: bool,
     on: Option<bool>,
     days: Option<u8>,
+    /// Whether conversations may look at the statements.
+    statements: Option<bool>,
 }
 
 async fn set(State(st): super::S, Json(b): Json<Change>) -> super::ApiResult {
     let store = &st.app.store;
     let was = money::settings(store);
-    let now = Settings { on: b.on.unwrap_or(was.on), days: b.days.unwrap_or(was.days) };
+    let now = Settings { on: b.on.unwrap_or(was.on), days: b.days.unwrap_or(was.days), statements: b.statements.unwrap_or(was.statements) };
     if b.forget && now.on {
         return Err(super::bad("Turn off the mail switch first."));
     }
@@ -65,6 +71,9 @@ async fn set(State(st): super::S, Json(b): Json<Change>) -> super::ApiResult {
     if now.on != was.on {
         store.audit("bills", "bills.mail", if now.on { "on" } else { "off" }, "user-local", "");
         money::run::look_soon(store)?;
+    }
+    if now.statements != was.statements {
+        store.audit("bills", "statements.chat", if now.statements { "on" } else { "off" }, "user-local", "");
     }
     if b.forget {
         money::forget_all(store)?;
@@ -123,6 +132,67 @@ async fn draft(State(st): super::S, Path(id): Path<String>) -> super::ApiResult 
     Ok(Json(row(&st.app.draft_cancellation(&id).await.map_err(failed)?, crate::util::now_ts())))
 }
 
+/// The accounts with what came in and went out each month. Their rows are asked for one month at a time.
+async fn statements(st: &Arc<super::ServerState>) -> Value {
+    let (app, in_chat) = (st.app.clone(), money::settings(&st.app.store).statements);
+    let read = tokio::task::spawn_blocking(move || statement::list(&app.store, &app.cfg().home)).await;
+    let (accounts, problem) = match read {
+        Ok(Ok(all)) => (all, None),
+        _ => (vec![], Some("The statements on this computer could not be opened.")),
+    };
+    json!({"accounts": accounts.iter().map(account).collect::<Vec<_>>(), "in_chat": in_chat, "problem": problem})
+}
+
+fn account(a: &Account) -> Value {
+    let last = a.rows.last();
+    json!({
+        "id": a.id, "name": a.name, "currency": a.currency, "months": a.months(), "from": a.rows.first().map(|r| r.day), "to": last.map(|r| r.day),
+        "unsure": a.rows.iter().filter(|r| !r.sure).count(),
+    })
+}
+
+/// The body holds a statement and its password, so no error quotes it.
+#[derive(Deserialize)]
+struct NewStatement {
+    /// Base64.
+    data: String,
+    file: String,
+    #[serde(default)]
+    password: Hidden,
+    #[serde(default)]
+    account: String,
+}
+
+async fn add_statement(State(st): super::S, body: Bytes) -> super::ApiResult {
+    let new: NewStatement = serde_json::from_slice(&body).map_err(|_| super::bad("Choose a PDF or a CSV file."))?;
+    drop(body);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(&new.data).map_err(|_| super::bad("Choose a PDF or a CSV file."))?;
+    let app = st.app.clone();
+    let work = move || statement::add(&app.store, &app.cfg().home, &statement::File { bytes, name: &new.file, password: &new.password.0, account: &new.account });
+    let added = tokio::task::spawn_blocking(work).await.map_err(|_| super::bad("Heron couldn't read this file."))?.map_err(failed)?;
+    st.app.store.audit("bills", "statements.add", "", "user-local", "");
+    let mut all = list(State(st)).await?;
+    all.0["added"] = json!(added);
+    Ok(all)
+}
+
+async fn statement_rows(State(st): super::S, Path((id, month)): Path<(String, String)>) -> super::ApiResult {
+    let app = st.app.clone();
+    let all = tokio::task::spawn_blocking(move || statement::list(&app.store, &app.cfg().home)).await.map_err(|_| super::bad("The statements could not be opened."))?.map_err(failed)?;
+    let a = all.into_iter().find(|a| a.id == id).ok_or_else(|| super::ApiError(StatusCode::NOT_FOUND, "That account is gone.".into()))?;
+    let rows: Vec<&statement::Row> = a.rows.iter().rev().filter(|r| r.day.format("%Y-%m").to_string() == month).collect();
+    Ok(Json(json!({"rows": rows})))
+}
+
+async fn remove_statements(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
+    statement::remove(&st.app.store, &id).map_err(|_| super::ApiError(StatusCode::NOT_FOUND, "That account is gone.".into()))?;
+    st.app.store.audit("bills", "statements.remove", "", "user-local", "");
+    list(State(st)).await
+}
+
 pub(super) fn routes() -> Router<Arc<super::ServerState>> {
     Router::new().route("/bills", get(list).post(set)).route("/bills/{id}/mark", post(mark)).route("/bills/{id}/draft", post(draft))
+        .route("/statements", post(add_statement).layer(axum::extract::DefaultBodyLimit::max(statement::MAX_FILE / 3 * 4 + 8_192)))
+        .route("/statements/{id}", delete(remove_statements))
+        .route("/statements/{id}/{month}", get(statement_rows))
 }
