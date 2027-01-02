@@ -820,7 +820,7 @@ public enum CoreWire {
     /// `GET /api/oauth`: `{"providers": [one entry per provider]}`. An unknown provider is skipped.
     /// Every key of an entry is present (an empty optional is `null`); a missing one fails loudly.
     public static func oauthProviders(_ data: Data) throws -> [OAuthProviderStatus] {
-        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool; var mailProgress: String? }
+        struct Account: Decodable { var id: String; var label: String?; var connected: Bool; var needsSignIn: Bool; var signInReason: String?; var mailProgress: String? }
         struct Entry: Decodable {
             var provider: String; var clientConfigured: Bool; var readOnly: Bool; var connected: Bool
             var maxAccounts: Int; var upgradePending: Bool; var accounts: [Account]
@@ -832,7 +832,7 @@ public enum CoreWire {
             guard let provider = OAuthProviderID(rawValue: e.provider) else { return nil }
             return OAuthProviderStatus(provider: provider, clientConfigured: e.clientReady ?? e.clientConfigured, readOnly: e.readOnly, connected: e.connected,
                                        maxAccounts: e.maxAccounts, upgradePending: e.upgradePending,
-                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, mailProgress: $0.mailProgress) },
+                                       accounts: e.accounts.map { OAuthAccount(id: $0.id, label: $0.label, connected: $0.connected, needsSignIn: $0.needsSignIn, signInReason: $0.signInReason, mailProgress: $0.mailProgress) },
                                        ownClientID: e.ownClientId)
         }
     }

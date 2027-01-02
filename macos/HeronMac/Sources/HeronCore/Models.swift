@@ -1422,10 +1422,11 @@ public struct OAuthAccount: Sendable, Equatable, Identifiable {
     public var connected: Bool
     /// True when the provider stopped accepting the sign-in: the row is "Signed out" and offers Sign in again.
     public var needsSignIn: Bool
+    public var signInReason: String?
     public var mailProgress: String?
 
-    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false, mailProgress: String? = nil) {
-        self.mailProgress = mailProgress
+    public init(id: String, label: String? = nil, connected: Bool = true, needsSignIn: Bool = false, signInReason: String? = nil, mailProgress: String? = nil) {
+        self.signInReason = signInReason; self.mailProgress = mailProgress
         self.id = id; self.label = label; self.connected = connected; self.needsSignIn = needsSignIn
     }
 }
