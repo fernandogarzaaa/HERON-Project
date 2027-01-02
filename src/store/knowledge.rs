@@ -251,7 +251,10 @@ impl Store {
                    ts=excluded.ts,
                    digested=CASE WHEN knowledge.title=excluded.title
                      AND knowledge.body=excluded.body THEN knowledge.digested ELSE 0 END,
-                   title=excluded.title, body=excluded.body");
+                   title=excluded.title, body=excluded.body
+                 WHERE knowledge.title IS NOT excluded.title
+                    OR knowledge.body IS NOT excluded.body
+                    OR knowledge.ts IS NOT excluded.ts");
         let mut insert = tx.prepare(&insert)?;
         for (reference, title, body, ts) in records {
             insert.execute(params![source, reference, title, body, ts])?;
