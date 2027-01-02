@@ -80,6 +80,8 @@ final class PlacesTests: XCTestCase {
         XCTAssertEqual(friday?.due, "2027-01-08")
         XCTAssertEqual(Reminder.read("Remind me to water the plants"), Reminder(title: "water the plants", day: nil))
         XCTAssertNotNil(Reminder.read("remind me to call Mia tomorrow")?.day)
+        XCTAssertEqual(Reminder.read("remind me to call Mia tomorrow")?.hasTime, false)
+        XCTAssertEqual(Reminder.read("remind me to call Mia tomorrow at 5pm")?.hasTime, true)
         XCTAssertNil(Reminder.read("remind me to "))
         XCTAssertNil(Reminder.read("what should I be reminded of?"))
     }

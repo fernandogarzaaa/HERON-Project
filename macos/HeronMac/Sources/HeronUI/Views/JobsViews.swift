@@ -104,7 +104,7 @@ struct JobsView: View {
     }
 
     private func jobRow(_ row: SharedRow) -> some View {
-        HStack(alignment: .top, spacing: Spacing.s3) {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Spacing.s2) {
                     Text(row.job.name).foregroundStyle(theme.ink).lineLimit(2)

@@ -13,7 +13,7 @@ use anyhow::Result;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-const NO_FOLDERS: &str = "Choose folders in Connections under Your files to search them.";
+const NO_FOLDERS: &str = "Choose folders in Connectors under Your files to search them.";
 
 fn check_active() -> Result<()> {
     anyhow::ensure!(!super::cancelled(), "Search cancelled.");
@@ -111,23 +111,23 @@ impl SavedSources {
             .any(|(name, _, _)| *name == id || matches!(*name, "microsoft" | "google"));
         let (status, detail) = if excluded || failed || pending_mail || older {
             let detail = if excluded {
-                "Some saved items are excluded until their connection is verified. Refresh in Connections."
+                "Some saved items are excluded until their connection is verified. Refresh in Connectors."
             } else if failed {
                 "Sync is incomplete. Check Connections for details."
             } else if pending_mail {
-                "Saved inbox previews may be out of date. Refresh email in Connections."
+                "Saved inbox previews may be out of date. Refresh email in Connectors."
             } else {
                 "Only items in the latest verified sync are searchable. Older saved items are excluded."
             };
             (if enabled { "partial" } else { "unavailable" }, detail)
         } else if !enabled && kind == Source::Email {
-            ("off", "Email is off. Connect a mail account in Connections.")
+            ("off", "Email is off. Connect a mail account in Connectors.")
         } else if !enabled {
-            ("off", "Calendars are off. Add a calendar in Connections.")
+            ("off", "Calendars are off. Add a calendar in Connectors.")
         } else if count == 0 {
             (
                 "ready",
-                "No items are saved here yet. Refresh in Connections to check for new items.",
+                "No items are saved here yet. Refresh in Connectors to check for new items.",
             )
         } else if kind == Source::Email {
             (
@@ -169,7 +169,7 @@ fn apps(owner: &App) -> Result<(Vec<Status>, ApprovedLookups)> {
         } else if hub.is_signed_out(&app.id) {
             ("needs_sign_in", "Reconnect this app before looking anything up.")
         } else if hub.changed(&app.id).is_some() || app.pin.len() != 64 || !app.pin.bytes().all(|b| b.is_ascii_hexdigit()) {
-            ("unavailable", "Review this app’s changes in Connections first.")
+            ("unavailable", "Review this app’s changes in Connectors first.")
         } else if app.lookups && app.may_offer_lookups() && lookups.peek().is_some() {
             approved.pins.insert(app.id.clone(), app.pin.clone());
             approved.tools.extend(lookups.map(|tool| tool.full_name.clone()));
@@ -178,7 +178,7 @@ fn apps(owner: &App) -> Result<(Vec<Status>, ApprovedLookups)> {
                 "Local search sends nothing to this app. You can review a separate question in chat.",
             )
         } else {
-            ("unavailable", "No approved read-only lookup here. Review this app in Connections.")
+            ("unavailable", "No approved read-only lookup here. Review this app in Connectors.")
         };
         result.push(Status::new(
             &format!("app:{}", app.id),

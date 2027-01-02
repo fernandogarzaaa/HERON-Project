@@ -122,6 +122,7 @@ final class LakeScene {
 enum LakeGeometry {
     static let size = CGSize(width: 900, height: 220)
     static let waterline = 148.0
+    static let freeSky = 14.0
     static let feet = CGPoint(x: 655, y: 172)
     static let beakInWater = CGPoint(x: 588, y: 173)
 
@@ -129,7 +130,8 @@ enum LakeGeometry {
 
     static func origin(for view: CGSize) -> CGPoint {
         let s = scale(for: view)
-        return CGPoint(x: view.width - size.width * s, y: view.height - size.height * s)
+        // What doesn't fit goes from the water at the bottom: only this much of the sky is above the heron's head.
+        return CGPoint(x: view.width - size.width * s, y: -min(size.height * s - view.height, freeSky * s))
     }
 
     /// A point in the view, as a point in the scene.

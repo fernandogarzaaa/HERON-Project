@@ -78,6 +78,7 @@ struct HomeView: View {
                         }
                         VStack(alignment: .leading, spacing: Spacing.s5) { work; day }
                     }
+                    SetupLeftoversPanel(model: model)
                 }
                 .frame(maxWidth: 1080)
                 .padding(.horizontal, Spacing.s6).padding(.top, Spacing.s5).padding(.bottom, Spacing.s6)
@@ -122,10 +123,9 @@ struct HomeView: View {
         }
     }
 
-    /// What comes only now and then: a recap, setup steps that are left, news about mail and the calendar.
+    /// What comes only now and then: a recap, news about mail and the calendar.
     @ViewBuilder private var notices: some View {
         RecapRow(model: model)
-        SetupLeftoversPanel(model: model)
         if let progress = today.summary?.mailProgress, !progress.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 SectionLabel("Mail summary pending")
@@ -469,8 +469,8 @@ struct HomeAskBar: View {
 
     var body: some View {
         HStack(spacing: Spacing.s3) {
-            TextField("What do you want done?", text: $words)
-                .textFieldStyle(.plain).font(HeronFont.title3).foregroundStyle(theme.ink)
+            TextField("What do you want done?", text: $words, prompt: Text("What do you want done?").foregroundStyle(theme.ink2))
+                .textFieldStyle(.plain).font(HeronFont.title3.weight(.regular)).foregroundStyle(theme.ink)
                 .onSubmit(ask)
                 .accessibilityLabel("What do you want done?")
             Button {

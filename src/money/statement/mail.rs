@@ -26,8 +26,8 @@ const STATUS: &str = "money:found_status";
 const EVERY: i64 = 60 * 60;
 /// Mails in one pass, and files in one press of the button.
 const ROOM: usize = 12;
-const TOO_LARGE: &str = "This file is too large to fetch. Add it on the Bills page yourself.";
-const UNCHECKED: &str = "Heron could not check who sent this mail, so it opened nothing. If it is from your bank, add the file on the Bills page yourself.";
+const TOO_LARGE: &str = "This file is too large to fetch. Add it under Statements yourself.";
+const UNCHECKED: &str = "Heron could not check who sent this mail, so it opened nothing. If it is from your bank, add the file under Statements yourself.";
 static ONE: Mutex<()> = Mutex::new(());
 
 /// Where each one's mail comes from. An address below one of these counts as well.

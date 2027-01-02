@@ -5,7 +5,7 @@ Press **⌃⌥H** in any Mac app and a small panel opens over it, with the text 
 ## What Heron sees
 
 - Only the text you had selected, only at the moment you press the keys. Never the rest of the window.
-- Nothing from password fields, password apps, or apps listed under **Settings › Connections › Apps to leave out**. A password shown as plain text in any other app can't be told from other text.
+- Nothing from password fields, password apps, or apps listed under **Settings › Connectors › Apps to leave out**. A password shown as plain text in any other app can't be told from other text.
 - The panel shows the text before anything is sent. Take it off with ✕. Nothing leaves the Mac until you press a button or Return.
 - At most the first 20,000 characters.
 

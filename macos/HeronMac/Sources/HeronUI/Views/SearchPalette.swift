@@ -48,7 +48,7 @@ struct SearchPalette: View {
         HStack(spacing: Spacing.s3) {
             Image(systemName: "magnifyingglass").font(HeronFont.title3).foregroundStyle(theme.ink2).accessibilityHidden(true)
             TextField("Search, or say what you want done", text: Bindable(search).query)
-                .textFieldStyle(.plain).font(HeronFont.title2).foregroundStyle(theme.ink)
+                .textFieldStyle(.plain).font(HeronFont.title2.weight(.regular)).foregroundStyle(theme.ink)
                 .focused($isTyping)
                 .onSubmit { search.chooseMarked() }
                 .onKeyPress(.downArrow) { search.move(1); return .handled }

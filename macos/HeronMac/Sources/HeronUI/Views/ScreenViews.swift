@@ -1136,6 +1136,7 @@ struct RunsView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(run.title.isEmpty ? "Untitled run" : run.title), \(state.label)")
                     }
+                    .scrollContentBackground(.hidden)
                     .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

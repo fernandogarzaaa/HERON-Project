@@ -359,7 +359,7 @@ pub(crate) async fn extra(ctx: &crate::tools::ToolCtx, text: &str, source: Optio
         Ok(Some(search::for_chat(page)))
     })
     .await
-    .map_err(|_| anyhow::anyhow!("Mac search could not finish. Check access in Connections and try again."))?;
+    .map_err(|_| anyhow::anyhow!("Mac search could not finish. Check access in Connectors and try again."))?;
     ensure!(
         found.is_none() || desktop_chat(ctx).is_some_and(|(_, current)| current == audience),
         "This conversation can no longer use Mac search."

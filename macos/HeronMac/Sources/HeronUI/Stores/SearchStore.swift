@@ -38,15 +38,18 @@ private struct SearchEntry {
 struct Reminder: Equatable {
     var title: String
     var day: Date?
+    /// The words named an hour too, which a to-do can't hold: Heron sets that reminder.
+    var hasTime = false
 
     static func read(_ words: String) -> Reminder? {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let start = ["remind me to ", "remind me about ", "add a to-do to ", "add a task to ", "to-do: ", "todo: "].first(where: { text.lowercased().hasPrefix($0) }) else { return nil }
         var title = String(text.dropFirst(start.count)).trimmingCharacters(in: .whitespaces)
-        var day: Date?
+        var day: Date?, hasTime = false
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
            let match = detector.matches(in: title, range: NSRange(title.startIndex..., in: title)).last, let range = Range(match.range, in: title) {
             day = match.date
+            hasTime = title[range].range(of: #"\d\s?(am|pm|a\.m|p\.m)\b|\d:\d\d|\bat \d|noon|midnight|o['’]clock|morning|afternoon|evening|tonight|\d+ (minute|hour)"#, options: [.regularExpression, .caseInsensitive]) != nil
             title = String(title[..<range.lowerBound]) + String(title[range.upperBound...])
             title = title.trimmingCharacters(in: .whitespaces)
             // The word that led to the day goes with it.
@@ -54,7 +57,7 @@ struct Reminder: Equatable {
             while title.contains("  ") { title = title.replacingOccurrences(of: "  ", with: " ") }
         }
         title = title.trimmingCharacters(in: CharacterSet(charactersIn: " .,"))
-        return title.isEmpty ? nil : Reminder(title: title, day: day)
+        return title.isEmpty ? nil : Reminder(title: title, day: day, hasTime: hasTime)
     }
 
     /// The day as the core keeps it.
@@ -208,6 +211,12 @@ final class SearchStore {
     }
 
     private func commands(_ words: String) -> [SearchItem] {
+        if let reminder = Reminder.read(query), reminder.hasTime, let day = reminder.day {
+            let asked = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [command("remind", "Remind me to \(reminder.title)", "\(model.agentName) sets it for \(Fmt.format("EEEE, MMMM d", day)) at \(Fmt.time(day))", "bell") { model in
+                Task { await model.ask(asked) }
+            }]
+        }
         if let reminder = Reminder.read(query) {
             let when = reminder.day.map { "To-do, due \(Fmt.format("EEEE, MMMM d", $0))" } ?? "To-do, without a day"
             return [command("remind", "Remind me to \(reminder.title)", when, "bell") { model in

@@ -27,6 +27,7 @@ struct StatementsConnector: View {
             Button(mail?.on == true ? "Open…" : "Connect…") { isOpen = true }
                 .buttonStyle(HButtonStyle(.secondary)).accessibilityLabel(mail?.on == true ? "Open Philippine banks and e-wallets" : "Connect Philippine banks and e-wallets")
         }
+        .heronCard()
         .task { await model.bills.load() }
         // A password that was typed does not stay behind in a closed sheet.
         .sheet(isPresented: $isOpen, onDismiss: { model.bills.filePasswords = [:] }) { StatementsConnectorSheet(store: model.bills) }

@@ -395,7 +395,7 @@ async fn search_knowledge(args: &Value, ctx: &ToolCtx) -> Result<String> {
             return Ok(items);
         }
         if matches!(source,Some("mac"|"history")){
-            return Ok("No matching items available in this chat. Check Search across this Mac in Connections.".into());
+            return Ok("No matching items available in this chat. Check Search across this Mac in Connectors.".into());
         }
         return crate::sources::search(&ctx.store,&query,source,limit);
     }
@@ -953,7 +953,7 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "search_knowledge",
-            description: "Search connected sources by keyword. Email and calendar cover synced items only. For older mail, the user can review a separate lookup in Connections under Mac Mail. For selected folders (documents), cite the supplied mark such as [f3] after each passage you use. When Search across this Mac is on, a direct Mac chat can also locate paths and readable text (mac) or find allowed AI sessions in other tools (history). Use a short phrase from the session, title or project. Give the returned location without inventing a citation. Read-only.",
+            description: "Search connected sources by keyword. Email and calendar cover synced items only. For older mail, the user can review a separate lookup in Connectors under Mac Mail. For selected folders (documents), cite the supplied mark such as [f3] after each passage you use. When Search across this Mac is on, a direct Mac chat can also locate paths and readable text (mac) or find allowed AI sessions in other tools (history). Use a short phrase from the session, title or project. Give the returned location without inventing a citation. Read-only.",
             parameters: schema(json!({"query": {"type": "string"}, "source": {"type": "string", "enum": ["all", "email", "calendar", "documents", "mac", "history", "about", "computer"]}, "limit": {"type": "integer"}}), &["query"]),
             summary: |a| field("query")(a),
             risk: safe,

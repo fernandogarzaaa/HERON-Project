@@ -39,7 +39,7 @@ struct SettingsTabContent: View {
             }
             .padding(Spacing.s6)
         }
-        .background(theme.surface)
+        .background(theme.window)
     }
 }
 

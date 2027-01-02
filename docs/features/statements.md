@@ -1,6 +1,6 @@
 # Statements
 
-See what came in and went out of your Philippine bank and e-wallet accounts, month by month. Connect them under **Philippine banks and e-wallets**: on Mac in **Settings › Connections**, in the browser on the **Plugins** page. The accounts themselves are on the **Bills** page, under **Statements**.
+See what came in and went out of your Philippine bank and e-wallet accounts, month by month. Connect them under **Philippine banks and e-wallets**: on Mac in **Settings › Connectors**, in the browser on the **Plugins** page. The accounts themselves are on the **Bills** page, under **Statements**.
 
 Banks tell you never to share your login, and GCash and Maya forbid robots. So Heron never signs in to your bank. It reads the statements they send you, from your mail or as a file you add.
 

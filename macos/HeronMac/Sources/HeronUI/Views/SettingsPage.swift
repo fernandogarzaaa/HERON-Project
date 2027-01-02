@@ -20,7 +20,7 @@ struct SettingsPage: View {
                 SimpleSettings(model: model).modifier(Arriving())
             } else if advanced {
                 HStack(spacing: 0) {
-                    SettingsList(model: model).frame(width: HeronText.room(200))
+                    SettingsList(model: model).frame(width: HeronText.room(224))
                     content
                 }
             } else {
@@ -267,7 +267,10 @@ struct SimpleSettings: View {
 
     private var voice: String {
         let chosen = settings.settings?.voiceID ?? ""
-        let name = settings.voiceListing?.voices.first { $0.id == chosen }?.name
+        // "af_heart" is a code. People know that voice as Heart.
+        let name = (settings.voiceListing?.voices.first { $0.id == chosen }?.name).map { name in
+            name.contains("_") ? (name.split(separator: "_").last.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? name) : name
+        }
         return [name, "Talk with \(TalkHotKey.label)"].compactMap { $0 }.joined(separator: ". ")
     }
 

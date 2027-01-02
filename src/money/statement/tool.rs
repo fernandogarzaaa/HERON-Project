@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 /// Rows one answer shows. The sums count all of them.
 const SHOWN: usize = 60;
 const OFF: &str = "The user has not allowed conversations to look at their statements. They can turn that on under Bills, in Statements. Don't ask for the figures here.";
-const NONE: &str = "There are no statements yet. The user can add a PDF or CSV from their bank or e-wallet under Bills, in Statements, or let Heron find them in their mail under Philippine banks and e-wallets, in Connections. Heron never signs in to a bank, and never needs its password or codes.";
+const NONE: &str = "There are no statements yet. The user can add a PDF or CSV from their bank or e-wallet under Bills, in Statements, or let Heron find them in their mail under Philippine banks and e-wallets, in Connectors. Heron never signs in to a bank, and never needs its password or codes.";
 
 fn money(cents: i64, currency: &str) -> String {
     Money { cents, currency: currency.into() }.text()

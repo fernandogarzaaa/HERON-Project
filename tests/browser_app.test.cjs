@@ -3212,7 +3212,7 @@ test('removing a folder explains that separate Mac-wide search can still find it
   await documents.button('Folders and files').onclick();
   get('sheet-in').button('Remove').onclick();
   assert.equal(prompts.length, 2);
-  for (const text of prompts) assert.match(text, /Mac-wide search.*still find.*Connections/);
+  for (const text of prompts) assert.match(text, /Mac-wide search.*still find.*Connectors/);
   assert.equal(requests().includes('POST /files/folders/remove'), false);
   assert.equal(requests().includes('DELETE /sources/documents'), false);
 });
@@ -3265,7 +3265,7 @@ test('meeting tour keeps OAuth apart from a mailbox and calendar link, even when
   tour.button('Open Getting to know you').onclick();
   await settle();
   const box = get('ob-sources');
-  assert.match(box.textContent, /Google.*Connections/);
+  assert.match(box.textContent, /Google.*Connectors/);
   assert.doesNotMatch(box.textContent, /Disconnect and forget|Learn from it|81 recent messages|52 events/);
   assert.ok(box.button('Connect email'));
   assert.ok(box.button('Connect calendar'));
@@ -3420,7 +3420,7 @@ test('signed out providers keep separate mailbox removal unavailable until the l
   const box = get('ob-sources');
   await show('onboarding');
   assert.doesNotMatch(box.textContent, /Disconnect and forget|Google connected/);
-  assert.match(box.textContent, /signed out.*Connections/i);
+  assert.match(box.textContent, /signed out.*Connectors/i);
   delete info.oauth_accounts_listed;
   await show('onboarding');
   assert.doesNotMatch(box.textContent, /Disconnect and forget/);
@@ -4019,7 +4019,7 @@ for (const [view, note, data] of [['followups', 'fu-note', { open: [], closed: [
     const path = view === 'followups' ? 'follow-ups' : 'bills';
     const { get, show } = await openApp({ ['GET /' + path]: data });
     await show(view);
-    assert.match(get(note).textContent, /Google or Microsoft.*Settings › Connections on your Mac/);
+    assert.match(get(note).textContent, /Google or Microsoft.*Settings › Connectors on your Mac/);
     assert.match(get(note).textContent, /mailbox.*Getting to know you/);
   });
 }
