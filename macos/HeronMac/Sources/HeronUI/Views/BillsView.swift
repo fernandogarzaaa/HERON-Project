@@ -34,6 +34,8 @@ struct BillsView: View {
                 }
                 SectionLabel("Mail")
                 mail
+                CryptoSection(store: model.crypto)
+                CryptoConnectorSection(store: model.crypto)
             }
         }
         .task { await store.load() }

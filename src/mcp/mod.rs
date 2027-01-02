@@ -619,11 +619,11 @@ pub(crate) fn is_financial_order_action(tool_name: &str) -> bool {
 
 /// Whether an MCP wire name is a high-risk financial order/transfer tool.
 /// Classification comes from the original `(server, tool)` names stored at registration.
-/// An `mcp__*` name with no registration record is treated as financial.
+/// An `mcp__*` name with no registration record is treated as financial. So is Heron's own tool for trades.
 pub fn is_financial_order_tool(full_name: &str) -> bool {
     match mcp_tool_meta(full_name) {
         Some(meta) => meta.financial,
-        None => full_name.starts_with("mcp__"),
+        None => full_name.starts_with("mcp__") || full_name == crate::crypto::trade::PLACE,
     }
 }
 

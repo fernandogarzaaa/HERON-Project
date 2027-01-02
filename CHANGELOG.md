@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Crypto on the **Bills** page, on Mac and in the browser. Connect Coins.ph, Binance, Kraken, Coinbase, OKX or Bybit with a key that can't withdraw, or a wallet such as Phantom by its public address. See what you have, get price alerts, and ask how a coin has done. Trade at Coins.ph and Binance with practice money first, then with your yes to each trade, limits for a trade and a day, and a switch that stops everything. Heron also prepares swaps on decentralized exchanges, which you sign in your own wallet. See [Crypto](docs/features/crypto.md).
+
 ## 0.4.3 — 2027-01-02
 
 - On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.

@@ -3479,7 +3479,7 @@ test('reopening the tour during a source load keeps the new topic in front until
   assert.equal(get('sheet').open, true);
   assert.equal(get('sheet-in').button('Close').focused, true);
   assert.equal(popups, 0);
-  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /plugins', 'GET /sources']);
+  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /crypto', 'GET /plugins', 'GET /sources']);
 });
 
 test('Retry in Plugins keeps a keyboard destination after both failure and success', async () => {
@@ -4343,4 +4343,45 @@ test('two characters with the same look move apart once each is told whose it is
   assert.equal(alike(), 600);
   assert.equal(alike(undefined, ''), 600);
   assert.ok(alike('planner', 'reviewer') < 60);
+});
+
+const crypto_page = more => ({ accounts: [{ id: 'a', name: 'Binance', kind: 'Binance', wallet: false, standing: 'Not licensed in the Philippines.', can_trade: true, pretend: false, live: false, usd: '12.5', unknown_tokens: 0, at: 1, problem: '', holdings: [{ coin: 'BTC', amount: '0.1', usd: '12.50' }] }],
+  platforms: [{ id: 'okx', name: 'OKX', trades: false, passphrase: true, standing: 'Not licensed.' }], chains: [{ id: 'solana', name: 'Solana' }], alerts: [], trades: [], practice: [{ coin: 'PHP', amount: '100000' }], practised: false, spent_today: '0.00',
+  can_keep_keys: true, in_chat: false, tell_changes: false, stopped: false, per_trade: '20', per_day: '50', ...more });
+
+test('a crypto trade shows its total and is placed only by the button under it, once', async () => {
+  const routes = { 'GET /bills': { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }, 'GET /crypto': crypto_page(), 'POST /crypto/trades': { id: 'p1', pretend: true, text: 'Practice trade. No real money moves.\nTotal: at most 500 PHP' }, 'POST /crypto/trades/p1/place': { text: 'Practice trade done.' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('bills');
+  assert.ok(get('cr-accounts').querySelector('input').disabled, 'real trades wait for a practice trade');
+  get('cr-side').value = 'buy'; get('cr-coin').value = 'BTC'; get('cr-much').value = '1,500';
+  await get('cr-trade').onsubmit(submit);
+  assert.equal(sent('POST /crypto/trades')[0].money, '1500');
+  assert.match(get('cr-card').textContent, /Total: at most 500 PHP/);
+  assert.equal(sent('POST /crypto/trades/p1/place').length, 0);
+  await get('cr-card').button('Make the practice trade').onclick();
+  assert.equal(sent('POST /crypto/trades/p1/place').length, 1);
+  assert.match(get('cr-card').textContent, /done/);
+});
+
+test('a crypto key leaves the page once it is connected and stays when it is refused', async () => {
+  const routes = { 'GET /apps': { apps: [], vault: true }, 'GET /plugins': { installed: [], offered: [], suggested: [] }, 'DELETE /crypto/accounts/a': crypto_page({ accounts: [] }), 'GET /bills': { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }, 'GET /crypto': crypto_page({ accounts: [] }), 'POST /crypto/accounts': { error: 'This key can move coins out of your account.' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('bills');
+  await get('cr-open').onclick();
+  await settle();
+  assert.ok(!get('v-plugins').hidden && get('cr-add').open);
+  get('cr-where').value = 'okx'; get('cr-where').onchange();
+  assert.ok(get('cr-by-address').hidden && !get('cr-pass-row').hidden);
+  get('cr-key').value = 'k'; get('cr-secret').value = 's'; get('cr-pass').value = 'p';
+  await get('cr-connect').onsubmit(submit);
+  assert.match(get('cr-add-err').textContent, /move coins out/);
+  assert.equal(get('cr-secret').value, 's');
+  routes['POST /crypto/accounts'] = crypto_page();
+  await get('cr-connect').onsubmit(submit);
+  assert.equal(get('cr-secret').value, '');
+  assert.deepEqual(sent('POST /crypto/accounts')[1], { exchange: { platform: 'okx', key: 'k', secret: 's', passphrase: 'p' } });
+  await get('cr-mine').button('Remove').onclick();
+  assert.equal(sent('DELETE /crypto/accounts/a').length, 1);
+  assert.equal(get('cr-mine').hidden, true);
 });

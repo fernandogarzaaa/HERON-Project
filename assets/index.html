@@ -854,6 +854,50 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
       <button type="button" class="btn quiet" id="bl-forget" hidden>Remove all bills</button>
       <div class="fail" id="bl-err" role="alert" hidden></div>
     </div>
+    <h3 class="part">Crypto</h3>
+    <p class="st">See what you have at exchanges and in wallets, hear about prices, and trade with your yes to each trade. Practice money comes first. Prices can fall fast and trades can’t be undone.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px"><button type="button" class="btn quiet" id="cr-look">Look again</button><button type="button" class="btn" id="cr-stop">Stop all trading</button></div>
+    <p class="st due" id="cr-stopped" role="status" hidden>All trading is stopped.</p>
+    <div class="fail" id="cr-err" role="alert" hidden></div>
+    <div id="cr-accounts"></div>
+    <button type="button" class="btn quiet" id="cr-open">Connect an account</button>
+    <h4>Trade</h4>
+    <form class="src" id="cr-trade">
+      <div class="grid2">
+        <label class="field"><span>With</span><select id="cr-with"></select></label>
+        <label class="field"><span>Side</span><select id="cr-side"><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
+        <label class="field"><span>Coin</span><input id="cr-coin" placeholder="BTC" maxlength="12" autocomplete="off"></label>
+        <label class="field"><span>Paid in</span><select id="cr-quote"></select></label>
+        <label class="field"><span id="cr-much-name">How much to spend</span><input id="cr-much" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      <p class="st" id="cr-purse"></p>
+      <button class="btn">Show the total</button>
+      <div id="cr-card"></div>
+      <div class="fail" id="cr-trade-err" role="alert" hidden></div>
+    </form>
+    <details id="cr-past"><summary>Trades from Heron</summary><div id="cr-trades"></div></details>
+    <h4>Price alerts</h4>
+    <form class="src" id="cr-alert">
+      <div id="cr-alerts"></div>
+      <div class="grid2">
+        <label class="field"><span>Coin</span><input id="cr-a-coin" placeholder="BTC" maxlength="12" autocomplete="off"></label>
+        <label class="field"><span>Tell me when it is</span><select id="cr-a-side"><option value="above">above</option><option value="below">below</option></select></label>
+        <label class="field"><span>US dollars</span><input id="cr-a-price" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      <button class="btn">Add the alert</button>
+      <div class="fail" id="cr-alert-err" role="alert" hidden></div>
+    </form>
+    <h4>Limits and privacy</h4>
+    <div class="src">
+      <div class="grid2">
+        <label class="field"><span>Most for one trade, in US dollars</span><input id="cr-per-trade" inputmode="decimal" autocomplete="off"></label>
+        <label class="field"><span>Most in 24 hours, in US dollars</span><input id="cr-per-day" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      <button type="button" class="btn quiet" id="cr-limits">Save the limits</button>
+      <p class="st" id="cr-spent"></p>
+      <label class="pick"><input type="checkbox" id="cr-chat"><div>Let conversations use my crypto accounts<span>Then you can ask “What is my crypto worth?” or “Buy BTC for 500 pesos”. The amounts go to your AI model. It never sees your keys, and every trade still asks you.</span></div></label>
+      <label class="pick"><input type="checkbox" id="cr-tell"><div>Tell me when an amount changes<span>Heron looks about every 15 minutes while it runs. Changes under half a dollar are left out.</span></div></label>
+    </div>
   </div></section>
 
   <section class="view page" id="v-calls" hidden><div class="col">
@@ -1042,6 +1086,28 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p>Connect the apps you use, and add ready-made ways of working. Every agent and team in Heron can then use them, and still asks you before it sends or changes anything.</p>
     <p class="note" id="p-vault" hidden></p>
     <div id="p-mine"></div>
+    <h3 id="cr-place" style="scroll-margin-top:70px">Crypto accounts and wallets</h3>
+    <p class="note">Binance, Coins.ph, Phantom and others, by a key that can’t withdraw or a public address. What is in them is under Crypto on the Bills page.</p>
+    <div class="src" id="cr-mine" hidden></div>
+    <div class="fail" id="cr-mine-err" role="alert" hidden></div>
+    <details id="cr-add"><summary>Connect an account</summary><form class="src" id="cr-connect">
+      <label class="field"><span>Where</span><select id="cr-where"></select></label>
+      <p class="st" id="cr-standing"></p>
+      <div id="cr-by-key">
+        <p class="st">Make an API key in your account there. Switch on reading, and spot trading only if you want to trade from Heron. Never switch on withdrawals: Heron refuses such a key. The key stays in this computer’s password store.</p>
+        <label class="field"><span>API key</span><input id="cr-key" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Secret</span><input id="cr-secret" type="password" autocomplete="off"></label>
+        <label class="field" id="cr-pass-row"><span>Passphrase of this key</span><input id="cr-pass" type="password" autocomplete="off"></label>
+      </div>
+      <div id="cr-by-address">
+        <p class="st">Paste the public address, the one you give to people who send you coins. Heron can look at it and can’t spend from it. Never type your recovery phrase or private key anywhere, here included.</p>
+        <label class="field"><span>Public address</span><input id="cr-address" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Network</span><select id="cr-chain"></select></label>
+        <label class="field"><span>Name</span><input id="cr-name" maxlength="40" placeholder="Phantom" autocomplete="off"></label>
+      </div>
+      <button class="btn">Connect</button>
+      <div class="fail" id="cr-add-err" role="alert" hidden></div>
+    </form></details>
     <h3>Ways of working</h3>
     <div class="cards" id="p-offered"></div>
     <form class="inline" id="p-from"><input id="p-source" aria-label="Where the plugin is" placeholder="GitHub address, folder or zip file" autocomplete="off" spellcheck="false"><button class="btn quiet">Look at it</button></form>
@@ -2299,7 +2365,7 @@ $('#modes').onclick = e => {
 };
 
 // ----- views -----
-const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: openConnections, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   if (name !== 'memory') closeMemory();
@@ -3020,7 +3086,7 @@ const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget')], $('
 const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
 const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
 const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
-function loadBills() { return bl.load(); }
+function loadBills() { loadCrypto(); return bl.load(); }
 function drawBills(d) {
   // What someone may only have made up stands apart until the owner says it is theirs.
   const live = d.bills.filter(b => !b.ended && !b.is_new), near = d.bills.filter(b => b.events.length && !b.is_new), rest = live.filter(b => !b.events.length);
@@ -3082,6 +3148,115 @@ function bill(b) {
 $('#bl-on').onchange = e => bl.save({ on: e.target.checked });
 $('#bl-days').onchange = e => bl.save({ days: Number(e.target.value) });
 $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscriptions found in your mail?')) bl.save({ forget: true }); };
+
+// ----- crypto -----
+let cr = null;
+const crNum = s => s.replace(/[,\s]/g, '');
+const crUsd = s => s == null ? '' : blMoney({ cents: Math.round(Number(s) * 100), currency: 'USD' });
+async function loadCrypto() { try { drawCrypto(await api('/crypto')); say($('#cr-err'), ''); say($('#cr-mine-err'), ''); } catch (e) { say($('#cr-err'), e.message); say($('#cr-mine-err'), e.message); } }
+// One change at a time. The form stays as it was when the change is refused.
+async function crDo(button, err, fn) {
+  if (button) button.disabled = true;
+  say(err, '');
+  try { await fn(); return true; } catch (e) { say(err, e.message); if (cr) drawCrypto(cr); return false; } finally { if (button) button.disabled = false; }
+}
+const crSave = body => async () => drawCrypto(await api('/crypto', { method: 'POST', body }));
+function drawCrypto(d) {
+  const first = !cr; cr = d;
+  $('#cr-look').hidden = !d.accounts.length; $('#cr-stopped').hidden = !d.stopped;
+  $('#cr-stop').textContent = d.stopped ? 'Allow trading again' : 'Stop all trading';
+  $('#cr-accounts').replaceChildren(...d.accounts.map(cryptoCard));
+  $('#cr-mine').hidden = !d.accounts.length; $('#cr-mine').replaceChildren(...d.accounts.map(cryptoMine));
+  const keep = (sel, rows) => { const was = sel.value; sel.replaceChildren(...rows.map(([v, t]) => option(v, t, was || rows[0]?.[0]))); };
+  keep($('#cr-where'), [['wallet', 'A wallet, such as Phantom'], ...d.platforms.map(p => [p.id, p.name])]);
+  keep($('#cr-chain'), [['', 'Find out from the address'], ...d.chains.map(c => [c.id, c.name])]);
+  keep($('#cr-with'), [['practice', 'Practice money'], ...d.accounts.filter(a => a.can_trade && (a.live || a.pretend)).map(a => [a.id, a.name])]);
+  $('#cr-purse').textContent = `Practice money: ${d.practice.map(p => `${p.amount} ${p.coin}`).join(', ') || 'none left'}.`;
+  $('#cr-trades').replaceChildren(...(d.trades.length ? d.trades.map(t => el('p', 'st', `${fmtTime(t.at)}, ${t.account}: ${t.text}`)) : [el('p', 'blank', 'None yet.')]));
+  $('#cr-alerts').replaceChildren(...d.alerts.map(a => {
+    const row = el('div', 'row'), x = el('button', 'btn quiet', 'Remove'); x.type = 'button'; x.setAttribute('aria-label', `Remove the alert for ${a.coin}`);
+    x.onclick = () => crDo(x, $('#cr-alert-err'), async () => drawCrypto(await api('/crypto/alerts/' + a.id, { method: 'DELETE' })));
+    row.append(el('span', '', `${a.coin} ${a.above ? 'above' : 'below'} $${a.price}`), x); return row;
+  }));
+  if (first) { $('#cr-per-trade').value = d.per_trade; $('#cr-per-day').value = d.per_day; }
+  $('#cr-spent').textContent = `Real trades in the last 24 hours: ${crUsd(d.spent_today)} of ${crUsd(d.per_day)}.`;
+  $('#cr-chat').checked = d.in_chat; $('#cr-tell').checked = d.tell_changes;
+  crWhere(); crWith();
+}
+function crWhere() {
+  const p = cr.platforms.find(x => x.id === $('#cr-where').value);
+  $('#cr-by-key').hidden = !p; $('#cr-by-address').hidden = !!p; $('#cr-pass-row').hidden = !p?.passphrase;
+  $('#cr-standing').textContent = p ? p.standing + (p.trades ? '' : ' Heron only looks at it.') + (cr.can_keep_keys ? '' : ' This computer has no password store, so Heron can’t keep a key here.') : '';
+}
+function crWith() {
+  const a = cr.accounts.find(x => x.id === $('#cr-with').value), coins = a && a.kind !== 'Coins.ph' ? ['USDT', 'USDC'] : ['PHP', 'USDT'], was = $('#cr-quote').value;
+  $('#cr-quote').replaceChildren(...coins.map(c => option(c, c, coins.includes(was) ? was : coins[0])));
+  $('#cr-much-name').textContent = $('#cr-side').value === 'buy' ? 'How much to spend' : 'How much of the coin';
+  $('#cr-purse').hidden = !!a;
+}
+function cryptoCard(a) {
+  const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), at = '/crypto/accounts/' + a.id;
+  err.hidden = true; err.setAttribute('role', 'alert'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', a.name);
+  box.append(el('h4', '', `${a.name}: ${crUsd(a.usd)}`), el('p', 'st', `${a.wallet ? `Wallet on ${a.kind}. ${a.address}` : a.standing} Read ${fmtTime(a.at)}.`));
+  if (a.problem) box.append(el('p', 'st due', a.problem));
+  for (const h of a.holdings.slice(0, 30)) box.append(el('p', '', `${h.amount} ${h.coin}${h.usd == null ? ', no price found' : `, ${crUsd(h.usd)}`}`));
+  if (!a.holdings.length) box.append(el('p', 'blank', 'Nothing in it.'));
+  if (a.unknown_tokens) box.append(el('p', 'st', `${a.unknown_tokens} unknown ${a.unknown_tokens === 1 ? 'token' : 'tokens'} left out. Such tokens are often bait, so don’t open links in them.`));
+  if (a.can_trade && !a.pretend) {
+    const l = el('label', 'pick'), c = el('input'), t = el('div', '', 'Allow real trades here'); c.type = 'checkbox'; c.checked = a.live;
+    t.append(el('span', '', cr.practised ? 'Each one shows you the total and asks first.' : 'Make one practice trade first.')); c.disabled = !a.live && !cr.practised;
+    c.onchange = () => { if (c.checked && !confirm(`Allow real trades at ${a.name}? ${a.standing} Each trade still asks you.`)) { c.checked = false; return; } return crDo(c, $('#cr-err'), crSave({ live: { account: a.id, on: c.checked } })); };
+    l.append(c, t); box.append(l);
+  }
+  if (a.wallet) { const go = el('a', 'btn quiet', 'All transactions'); go.href = a.explorer; go.target = '_blank'; go.rel = 'noopener noreferrer'; row.append(go); } else {
+    const past = el('button', 'btn quiet', 'Past trades'), rows = el('div'); past.type = 'button';
+    past.onclick = () => crDo(past, err, async () => { const h = (await api(at + '/history')).history; rows.replaceChildren(...(h.length ? h.map(t => el('p', 'st', `${fmtTime(t.at)}: ${t.buy ? 'bought' : 'sold'} ${t.amount} ${t.pair} at ${t.price}${t.fee ? `, fee ${t.fee}` : ''}`)) : [el('p', 'blank', 'No past trades found.')])); });
+    box.append(rows); row.append(past);
+  }
+  box.append(row, err); return box;
+}
+// Connecting and removing accounts is on the Plugins page, with the other connections.
+function cryptoMine(a) {
+  const row = el('div', 'row'), gone = el('button', 'btn quiet', 'Remove'); gone.type = 'button'; gone.setAttribute('aria-label', `Remove ${a.name}`);
+  gone.onclick = () => confirm(`Remove ${a.name} from Heron?${a.wallet ? '' : ' Its key is deleted here. Delete it at the exchange too.'}`) && crDo(gone, $('#cr-mine-err'), async () => drawCrypto(await api('/crypto/accounts/' + a.id, { method: 'DELETE' })));
+  row.append(el('span', '', a.name === a.kind ? a.name : `${a.name}, ${a.wallet ? `wallet on ${a.kind}` : a.kind}`), gone); return row;
+}
+let toCrypto = false;
+$('#cr-open').onclick = () => { toCrypto = true; show('plugins'); };
+// Read when the page is opened, not on coming back to the window.
+async function openConnections() {
+  const crypto = loadCrypto();
+  await loadPlugins(); await crypto;
+  // Connected apps above it may have pushed it out of sight.
+  if (toCrypto) { toCrypto = false; $('#cr-add').open = true; $('#cr-place').scrollIntoView?.({ block: 'start' }); }
+}
+$('#cr-where').onchange = crWhere; $('#cr-with').onchange = $('#cr-side').onchange = () => { $('#cr-card').replaceChildren(); crWith(); };
+$('#cr-look').onclick = e => crDo(e.target, $('#cr-err'), async () => drawCrypto(await api('/crypto/refresh', { method: 'POST', body: {} })));
+$('#cr-stop').onclick = e => crDo(e.target, $('#cr-err'), crSave({ stopped: !cr.stopped }));
+$('#cr-chat').onchange = e => crDo(e.target, $('#cr-err'), crSave({ in_chat: e.target.checked }));
+$('#cr-tell').onchange = e => crDo(e.target, $('#cr-err'), crSave({ tell_changes: e.target.checked }));
+$('#cr-limits').onclick = e => crDo(e.target, $('#cr-err'), crSave({ per_trade: crNum($('#cr-per-trade').value), per_day: crNum($('#cr-per-day').value) }));
+$('#cr-connect').onsubmit = async e => {
+  e.preventDefault();
+  const where = $('#cr-where').value, fields = ['#cr-key', '#cr-secret', '#cr-pass', '#cr-address', '#cr-name'];
+  const body = where === 'wallet' ? { wallet: { address: $('#cr-address').value, chain: $('#cr-chain').value || null, name: $('#cr-name').value } } : { exchange: { platform: where, key: $('#cr-key').value, secret: $('#cr-secret').value, passphrase: $('#cr-pass').value } };
+  if (await crDo(e.submitter, $('#cr-add-err'), async () => drawCrypto(await api('/crypto/accounts', { method: 'POST', body })))) { fields.forEach(f => { $(f).value = ''; }); $('#cr-add').open = false; }
+};
+$('#cr-alert').onsubmit = async e => {
+  e.preventDefault();
+  if (await crDo(e.submitter, $('#cr-alert-err'), async () => drawCrypto(await api('/crypto/alerts', { method: 'POST', body: { coin: $('#cr-a-coin').value, above: $('#cr-a-side').value === 'above', price: crNum($('#cr-a-price').value) } })))) $('#cr-a-coin').value = $('#cr-a-price').value = '';
+};
+$('#cr-trade').onsubmit = async e => {
+  e.preventDefault();
+  const buy = $('#cr-side').value === 'buy', much = crNum($('#cr-much').value), card = $('#cr-card'); card.replaceChildren();
+  await crDo(e.submitter, $('#cr-trade-err'), async () => {
+    const p = await api('/crypto/trades', { method: 'POST', body: { account: $('#cr-with').value, buy, coin: $('#cr-coin').value, quote: $('#cr-quote').value, [buy ? 'money' : 'amount']: much } });
+    const row = el('div', 'row'), yes = el('button', 'btn', p.pretend ? 'Make the practice trade' : buy ? 'Buy with real money' : 'Sell for real money'), no = el('button', 'btn quiet', 'Don’t'); yes.type = no.type = 'button';
+    yes.onclick = () => crDo(yes, $('#cr-trade-err'), async () => { no.disabled = true; try { const t = await api(`/crypto/trades/${p.id}/place`, { method: 'POST', body: {} }); card.replaceChildren(el('p', '', t.text)); } catch (x) { card.replaceChildren(); throw x; } finally { await loadCrypto(); } });
+    no.onclick = () => card.replaceChildren();
+    row.append(yes, no); card.append(...p.text.split('\n').map(t => el('p', '', t)), row);
+  });
+};
 
 // ----- onboarding -----
 const SOURCES = {
