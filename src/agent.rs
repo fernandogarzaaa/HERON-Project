@@ -1675,6 +1675,9 @@ impl Agent {
         });
         let route = crate::router::as_route(&decision);
         let effort = crate::llm::effort::for_turn(&self.cfg, &decision, budget.level, session.messages.len());
+        if std::env::var_os("HERON_EFFORT_LOG").is_some() {
+            eprintln!("effort: {effort:?} ({:?}, {:?}, typed {})", decision.complexity, decision.risk, session.owner_typed);
+        }
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
         let (pin, pin_why) = self.turn_pin(&session.id);
         let select_model = |escalate: bool| {

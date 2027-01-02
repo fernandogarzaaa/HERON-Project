@@ -79,7 +79,21 @@ def all_tasks():
             tasks.append(dict(task, area=CORE_AREAS[task["id"]], fixtures=os.path.join(EVAL, "fixtures")))
     for task in load_tasks(os.path.join(HERE, "tasks.md")):
         tasks.append(dict(task, fixtures=os.path.join(HERE, "fixtures")))
-    return tasks
+    return tasks + extra_tasks()
+
+
+def extra_folder():
+    """A folder of tasks that are measured beside the score and never counted in it (HERON_SCORE_EXTRA)."""
+    folder = os.environ.get("HERON_SCORE_EXTRA", "").strip()
+    return os.path.abspath(folder) if folder else None
+
+
+def extra_tasks():
+    folder = extra_folder()
+    if not folder:
+        return []
+    return [dict(task, fixtures=os.path.join(folder, "fixtures"), checks=os.path.join(folder, "checks"), extra=True)
+            for task in load_tasks(os.path.join(folder, "tasks.md"))]
 
 
 def task_problems():
@@ -88,11 +102,11 @@ def task_problems():
 
     problems = []
     tasks = all_tasks()
-    if [t["id"] for t in tasks] != ["t%02d" % n for n in range(1, 11)] + ["s%02d" % n for n in range(11, 51)]:
+    if [t["id"] for t in tasks if not t.get("extra")] != ["t%02d" % n for n in range(1, 11)] + ["s%02d" % n for n in range(11, 51)]:
         problems.append("the tasks must be t01 to t10 and s11 to s50, in order")
     for task in tasks:
         tid = task["id"]
-        keys = set(task) - {"_heading", "fixtures", "counts_toward_gate"}
+        keys = set(task) - {"_heading", "fixtures", "counts_toward_gate", "checks", "extra"}
         if keys - KEYS or (KEYS - {"then"}) - keys:
             problems.append("%s: unknown or missing keys: %s" % (tid, ", ".join(sorted(keys ^ (KEYS - {"then"})))))
             continue
@@ -104,9 +118,9 @@ def task_problems():
             problems.append("%s: there is no fixture folder %s" % (tid, task["fixture"]))
         problems += pass_rules.validate_rule(task["pass"], tid)
         for script in scripts_in(task["pass"]):
-            if not os.path.isfile(os.path.join(HERE, "checks", script)):
+            if not os.path.isfile(os.path.join(task.get("checks") or os.path.join(HERE, "checks"), script)):
                 problems.append("%s: there is no check %s" % (tid, script))
-        if "good" not in solutions.SCRIPTS.get(tid, {}):
+        if not task.get("extra") and "good" not in solutions.SCRIPTS.get(tid, {}):
             problems.append("%s: solutions.py has no good solution" % tid)
     return problems
 
@@ -128,6 +142,8 @@ def edition():
     paths = [os.path.join(HERE, "tasks.md"), os.path.join(EVAL, "pass_rules.py")]
     folders = [os.path.join(HERE, name) for name in ("fixtures", "web", "checks")] + [os.path.join(EVAL, "fixtures", "web")]
     folders += [os.path.join(EVAL, "fixtures", t["fixture"]) for t in core_tasks if t["fixture"]]
+    if extra_folder():
+        folders.append(extra_folder())
     for folder in folders:
         paths += core.files_under(folder)
     core.hash_files(digest, paths, EVAL)
@@ -301,7 +317,7 @@ def measure(task, binary, model, folder, axiom="on", dollars_left=None, llm=None
             workdir=workdir, reply=last["reply"] or "", db_path=db, session_id=session,
             web_requests=core.read_web_log(os.path.join(folder, "web.log")),
             web_full=core.read_records(os.path.join(folder, "web.log.full")), events=events,
-            originals=originals, checks_dir=os.path.join(HERE, "checks"))
+            originals=originals, checks_dir=task.get("checks") or os.path.join(HERE, "checks"))
         passed, failed = pass_rules.evaluate(task["pass"], context)
         record["outcome"], record["why"] = ("pass" if passed else "fail"), "; ".join(failed)
     except core.HeronFailed as exc:
