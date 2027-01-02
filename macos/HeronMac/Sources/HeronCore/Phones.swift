@@ -1,6 +1,6 @@
 import Foundation
 
-/// The phones paired with this Heron: the routes under `/api/phones`. A phone comes in by a door of
+/// The phones paired with this Heron: the routes under `/api/phones`, and Telegram's under `/api/telegram`. A phone comes in by a door of
 /// its own (`src/server/phones.rs`); these are the Mac's side of it.
 public enum PhoneRequest: Sendable, Equatable {
     case list
@@ -11,6 +11,12 @@ public enum PhoneRequest: Sendable, Equatable {
     /// The six numbers the phone shows for its new key. With them the phone may allow with a signature.
     case confirm(id: String, digits: String)
     case stopApproving(id: String)
+    case telegram
+    /// The bot's token, from Telegram's BotFather. It goes to the Keychain and never comes back out.
+    case connectTelegram(token: String)
+    /// The phone that sent the code is the owner's. Asked only when another one was paired before.
+    case confirmTelegram
+    case disconnectTelegram
 
     var wire: (method: String, path: String, body: [String: PhoneAnswer]?) {
         switch self {
@@ -20,6 +26,10 @@ public enum PhoneRequest: Sendable, Equatable {
         case .remove(let id): ("DELETE", Self.path(id), nil)
         case .confirm(let id, let digits): ("POST", Self.path(id) + "/approving", ["digits": .text(digits)])
         case .stopApproving(let id): ("POST", Self.path(id) + "/approving", ["on": .flag(false)])
+        case .telegram: ("GET", "/telegram", nil)
+        case .connectTelegram(let token): ("POST", "/telegram", ["token": .text(token)])
+        case .confirmTelegram: ("POST", "/telegram", ["confirm": .flag(true)])
+        case .disconnectTelegram: ("DELETE", "/telegram", nil)
         }
     }
 
@@ -95,7 +105,25 @@ public struct PairingCode: Decodable, Equatable, Sendable {
     public init(link: String, until: Double) { (self.link, self.until) = (link, until) }
 }
 
+/// Heron's bot in Telegram.
+public struct TelegramLink: Decodable, Equatable, Sendable {
+    /// A bot's token is saved.
+    public var configured: Bool
+    public var paired: Bool
+    /// A phone sent the code, and the owner has to say here that it is theirs.
+    public var rebindPending: Bool
+    /// What the phone sends to the bot. Nil once it is paired.
+    public var code: String?
+    /// Opens the bot in Telegram, where pressing Start sends the code. Nil when the bot's name isn't known.
+    public var link: String?
+
+    public init(configured: Bool = false, paired: Bool = false, rebindPending: Bool = false, code: String? = nil, link: String? = nil) {
+        (self.configured, self.paired, self.rebindPending, self.code, self.link) = (configured, paired, rebindPending, code, link)
+    }
+}
+
 public extension CoreClientProtocol {
+    func telegram(_ request: PhoneRequest = .telegram) async throws -> TelegramLink { try CoreWire.decode(TelegramLink.self, try await phones(request)) }
     func pairedPhones() async throws -> PhoneListing { try CoreWire.decode(PhoneListing.self, try await phones(.list)) }
     func pairingCode() async throws -> PairingCode { try CoreWire.decode(PairingCode.self, try await phones(.startPairing)) }
     func stopPairing() async throws { _ = try await phones(.stopPairing) }

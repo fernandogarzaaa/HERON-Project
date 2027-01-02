@@ -223,15 +223,20 @@ public struct FirstRunView: View {
                          onAcceptUntested: { p in Task { await model.settings.acceptVersion(p); await store.checkAgain() } },
                          installer: model.settings.installer)
         }
+        LocalModelsSection(store: model.localModels, saysHow: false) {
+            store.useModelOnThisMac()
+            await model.settings.load()
+            await model.refreshState()
+        }
         HStack {
             Button("Use an API key instead") { store.useAPIKeyInstead() }.buttonStyle(HButtonStyle(.link))
             Button("Check again") { Task { await store.checkAgain() } }.buttonStyle(HButtonStyle(.link))
             Spacer()
-            if store.selectedProviderID == nil {
+            if !store.canContinueFromModel {
                 Button("Set up later") { Task { await store.continueToNext() } }.buttonStyle(HButtonStyle(.link))
             }
             Button("Continue") { Task { await store.continueFromModel() } }
-                .buttonStyle(HButtonStyle(.primary)).disabled(store.selectedProviderID == nil).keyboardShortcut(.defaultAction)
+                .buttonStyle(HButtonStyle(.primary)).disabled(!store.canContinueFromModel).keyboardShortcut(.defaultAction)
         }
     }
 

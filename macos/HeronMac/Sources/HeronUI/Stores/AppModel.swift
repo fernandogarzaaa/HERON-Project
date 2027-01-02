@@ -174,6 +174,12 @@ public final class AppModel {
     /// Settings › General › Crash reports.
     public let crashReports: CrashReportsStore
     public let phones: PhonesStore
+    /// Settings › Phone: Heron's bot in Telegram.
+    public let telegram: TelegramStore
+    /// Settings › Model and the first-run guide: models that run on this Mac.
+    public let localModels: LocalModelsStore
+    /// Settings › General: what Heron says without being asked.
+    public let headsUps: HeadsUpsStore
     /// Calls from Heron to the owner.
     public let incoming: IncomingCallStore
     /// "Always ask" rules, opened from the Activity screen.
@@ -343,6 +349,9 @@ public final class AppModel {
         moveBackup = MoveBackupStore(client: client)
         crashReports = CrashReportsStore(client: client)
         phones = PhonesStore(client: client)
+        telegram = TelegramStore(client: client)
+        localModels = LocalModelsStore(client: client)
+        headsUps = HeadsUpsStore(client: client)
         incoming = IncomingCallStore(client: client, desk: callDesk ?? OpenDesk())
         askRules = AskRulesStore(client: client)
         memoryReview = MemoryReviewStore(client: client)

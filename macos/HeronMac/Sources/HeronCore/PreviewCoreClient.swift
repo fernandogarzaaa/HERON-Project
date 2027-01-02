@@ -620,6 +620,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case .accounts: return Data(#"{"accounts":[],"presets":[],"clis":[]}"#.utf8)
         case let .offeredModels(_, baseURL, _):
             return Data((baseURL.contains("anthropic") ? #"{"models":["claude-opus-5-6","claude-sonnet-5-6"]}"# : #"{"models":["gpt-6.2-sol","gpt-5.5"]}"#).utf8)
+        case .localModels: return Data(#"{"servers":[]}"#.utf8)
         case .opinion(.all): return Data(#"{"opinions":[]}"#.utf8)
         case let .chooseMain(account, model):
             return try JSONEncoder().encode(IntelligenceJSON.object(["account": account.isEmpty ? .null : .string(account), "name": .string("Preview"), "model": .string(model)]))
@@ -686,6 +687,7 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
 
     public func phones(_ request: PhoneRequest) async throws -> Data {
         if let hook = lock.withLock({ phonesHook }), let data = try await hook(request) { return data }
+        if request == .telegram { return Data(#"{"configured":false,"paired":false,"rebind_pending":false,"code":null,"link":null}"#.utf8) }
         guard request == .list else { throw CoreError.failed("The preview can't pair a phone.") }
         return Data(#"{"on":false,"port":null,"fingerprint":null,"hosts":[],"pairing":false,"problem":null,"phones":[]}"#.utf8)
     }
@@ -693,9 +695,9 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     public func incomingCalls(_ request: IncomingCallRequest) async throws -> Data {
         if let hook = lock.withLock({ incomingCallsHook }), let data = try await hook(request) { return data }
         switch request {
-        case .settings: return Data(#"{"call_morning":false,"call_morning_at":"08:00","call_weekends":false,"call_waiting":false,"call_mail":false}"#.utf8)
+        case .settings: return Data(#"{"call_morning":false,"call_morning_at":"08:00","call_weekends":false,"call_waiting":false,"call_mail":false,"morning_brief":false,"morning_brief_at":"08:00","watch_next_meeting":false,"watch_calendar_conflicts":false,"watch_urgent_mail":false,"quiet_hours":""}"#.utf8)
         case .ringing: return Data("null".utf8)
-        case .change, .busy: return Data("{}".utf8)
+        case .change, .headsUp, .busy: return Data("{}".utf8)
         case .now, .end: throw CoreError.failed("The preview can't call.")
         }
     }

@@ -52,6 +52,13 @@
 - Heron can change its own code when you ask for something it can't do. The Evolution page on the Mac has a place to choose the folder with its code. Each change starts from the newest published code, in a separate copy, and has to pass Heron's security tests. You see every line before it goes anywhere. See [Heron changes its own code](docs/features/own-code.md).
 - Heron refuses a change to itself that touches its permissions, its sandbox, its security tests or how it is released.
 - The Evolution page is shorter: what Heron is changing, what it couldn't do, and what waits for you. Everything else is under Details.
+## Unreleased
+
+- Connect Telegram in the Mac app: paste your bot's token in Settings › Phone, scan one code and press Start. See [Telegram, models on your Mac, and heads-ups](docs/features/easy-setup.md).
+- Use a model that runs on your Mac. Heron finds Ollama and LM Studio by itself, in Settings › Model and when you first set it up, and gives the model enough room for its instructions.
+- Settings › General has switches for the morning brief, meetings, urgent email and quiet hours. Turning on Agent Link for the first time turns the first three on, as its page says.
+- The "Phone connection" line in Settings is gone. It only ever meant Telegram, and said "Not connected" with an iPhone paired.
+- The button about schedules under "Keep working while I'm away" opens the page that has the switch.
 
 ## 0.4.2 — 2027-01-01
 

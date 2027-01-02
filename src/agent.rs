@@ -2772,7 +2772,7 @@ impl Agent {
     pub async fn compact_if_needed(&self, session: &mut Session, sink: &EventSink) {
         let before = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
         self.protect_taint(session, before);
-        let budget = self.cfg.agent.context_tokens;
+        let budget = crate::local_models::conversation_budget(&self.store, &self.cfg);
         if session.tokens() <= budget {
             self.protect_taint(session, before);
             return;
