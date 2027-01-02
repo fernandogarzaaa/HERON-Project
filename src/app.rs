@@ -2340,10 +2340,41 @@ impl App {
         policy.with_ask(&ask).with_review(cfg.agent.local_reviewer)
     }
 
+    /// What a job tells the owner without the model: the message of a plain reminder, or the words of a
+    /// request that only reminds, when it would otherwise wait for the model instead of arriving on time.
+    fn reminder_text(&self, job: &crate::store::Schedule, set_off: bool, attended: bool) -> Option<String> {
+        let opts = crate::job_opts::JobOpts::from_stored(&job.workflow);
+        if opts.remind && !crate::job_opts::runs_as_automation(&job.workflow) {
+            return Some(job.prompt.clone());
+        }
+        if set_off || !job.workflow.is_empty() || !self.blocks_unattended_model(attended) {
+            return None;
+        }
+        crate::job_opts::reminder_by_words(&job.prompt)
+    }
+
+    /// Put a reminder in the inbox and notify the owner. Nothing is sent to a model.
+    fn deliver_reminder(&self, job: &crate::store::Schedule, text: &str) -> RunStatus {
+        // A reminder named after its own message would say it twice.
+        let named = job.name.trim_end_matches('…').to_lowercase();
+        let title = if text.to_lowercase().starts_with(&named) { "Reminder" } else { &job.name };
+        let saved = self.store.add_inbox(title, text);
+        self.notify_other(&self.cfg(), title, text);
+        let result = match &saved {
+            Ok(_) => preview(text, 500),
+            Err(e) => format!("You were notified, but the reminder could not be saved in the Inbox: {e:#}"),
+        };
+        let _ = self.store.record_schedule_run(job.id, &result, 0);
+        if saved.is_ok() { RunStatus::Ok } else { RunStatus::Failed }
+    }
+
     async fn job_work(&self, job: &crate::store::Schedule, run: Option<i64>, event: Option<String>, attended: bool) -> RunStatus {
         // Checked before anything is written: no session row, no run record.
         if self.refuse_before_notice(job) {
             return RunStatus::RiskNoticeNotAccepted;
+        }
+        if let Some(text) = self.reminder_text(job, event.is_some(), attended) {
+            return self.deliver_reminder(job, &text);
         }
         let policy = self.job_policy(job);
         let approver = crate::permissions::ParkingApprover::new(self.store.clone(), job.name.clone(), Some(self.events.clone()));
@@ -6124,7 +6155,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (app, llm) = subscription_app(dir.path(), vec![Message::assistant("Stretch now."), Message::assistant("A summary.")]).await;
         // A plain scheduled job, and an automation whose first step needs no model and whose second does.
-        let reminder = app.store.add_schedule("stretch", "", "remind me to stretch", 1, "").unwrap();
+        let reminder = app.store.add_schedule("stretch", "", "suggest a stretch", 1, "").unwrap();
         let steps = json!([
             {"id": "todo", "do": "tool", "tool": "task_add", "args": {"title": "Review the notes"}},
             {"id": "sum", "do": "ask", "prompt": "Summarize the notes"},
@@ -6160,7 +6191,7 @@ mod tests {
             l.cli_subscription.insert("claude-cli".into(), false);
         });
         assert!(!app.model_held(false));
-        app.store.add_schedule("stretch again", "", "remind me to stretch", 1, "").unwrap();
+        app.store.add_schedule("stretch again", "", "suggest a stretch", 1, "").unwrap();
         assert_eq!(app.run_due_schedules().await, 1);
         assert_eq!(llm.requests.lock().unwrap().len(), 1);
         assert_eq!(app.store.job_runs(10).unwrap().iter().find(|r| r.0 == "stretch again").map(|r| r.4.clone()), Some("ok".into()));
@@ -6217,8 +6248,8 @@ mod tests {
         let (app, _) = subscription_app(dir.path(), vec![Message::assistant("Call mom.")]).await;
         app.attach_native_app();
         let mut bus = app.events.subscribe(None);
-        let once = app.store.add_schedule("call mom", "", "remind me to call mom", 1, "").unwrap();
-        let daily = app.store.add_schedule("stretch", "0 9 * * *", "remind me to stretch", 1, "").unwrap();
+        let once = app.store.add_schedule("call mom", "", "find mom's number and remind me", 1, "").unwrap();
+        let daily = app.store.add_schedule("stretch", "0 9 * * *", "suggest a stretch", 1, "").unwrap();
         assert_eq!(app.run_due_schedules().await, 2);
         let told = notifications(&mut bus).await;
         assert_eq!(told.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["call mom", "stretch"]);
@@ -6236,6 +6267,28 @@ mod tests {
         app.store.advance_schedule(daily, Some(1)).unwrap();
         app.run_due_schedules().await;
         assert_eq!(notifications(&mut bus).await.len(), 1, "told again after it had run");
+    }
+
+    #[tokio::test]
+    async fn a_plain_reminder_arrives_on_time_without_the_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = subscription_app(dir.path(), vec![]).await;
+        app.attach_native_app();
+        let mut bus = app.events.subscribe(None);
+        // One made as a reminder, and one the owner typed as a request.
+        let made = app.store.add_schedule("Call mum", "", "Call mum", 1, "").unwrap();
+        app.store.set_schedule_workflow(made, crate::job_opts::REMINDER).unwrap();
+        let typed = app.store.add_schedule("Pill", "0 9 * * *", "Remind me to take the pill.", 1, "").unwrap();
+        assert_eq!(app.run_due_schedules().await, 2);
+        let told = notifications(&mut bus).await;
+        let told: Vec<_> = told.iter().map(|n| (n.0.as_str(), n.1.as_str())).collect();
+        assert_eq!(told, [("Reminder", "Call mum"), ("Pill", "Take the pill")]);
+        let (made, typed) = (app.store.get_schedule(made).unwrap(), app.store.get_schedule(typed).unwrap());
+        assert!(!made.enabled && typed.enabled && typed.next_run.unwrap() > crate::util::now_ts(), "{made:?} {typed:?}");
+        assert_eq!((made.last_result.as_deref(), made.last_tokens), (Some("Call mum"), 0));
+        // What an event set off is outside content: its request still waits for the model.
+        app.run_job(&typed, None, Some("a file arrived".into()), false).await;
+        assert!(notifications(&mut bus).await[0].1.starts_with("Waiting for you"));
     }
 
     #[tokio::test]

@@ -274,11 +274,22 @@ async fn task_update(args: &Value, ctx: &ToolCtx) -> Result<String> {
 
 async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let when_text = arg_str(args, "when")?;
-    let prompt = arg_str(args, "prompt")?;
+    let given = |key| opt_str(args, key).map(str::trim).filter(|text| !text.is_empty());
+    let trigger = crate::schedule::parse_trigger(when_text);
+    let (message, prompt) = (given("message"), given("prompt"));
+    if message.is_some() && prompt.is_some() {
+        bail!("Give `message` for a plain reminder or `prompt` for work to do, not both.");
+    }
+    if message.is_some() && trigger.is_some() {
+        bail!("`message` needs a time. For an event, say in `prompt` what to do when it happens.");
+    }
+    let Some(prompt) = message.or(prompt) else {
+        bail!("Give `message` for a plain reminder, or `prompt` for work to do.");
+    };
     let name = opt_str(args, "name").map(|s| s.to_string()).unwrap_or_else(|| crate::util::preview(prompt, 40));
     let quiet = crate::tools::opt_bool(args, "only_if_needed");
     // Jobs created by the agent never carry extra permissions: only the user can grant those (in the app).
-    if let Some(trigger) = crate::schedule::parse_trigger(when_text) {
+    if let Some(trigger) = trigger {
         if let Some(why) = crate::sources::trigger_problem(&ctx.cfg, &ctx.store, &trigger) {
             anyhow::bail!("this job would never start. {why}");
         }
@@ -301,13 +312,16 @@ async fn schedule_add(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     let when = parse_when(when_text, chrono::Local::now())?;
     let id = ctx.store.add_schedule(&name, &when.cron, prompt, when.next_run, "")?;
+    if message.is_some() {
+        ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_workflow(id, crate::job_opts::REMINDER))?;
+    }
     ctx.store.finish_or_remove_schedule(id, ctx.store.set_schedule_quiet(id, quiet))?;
     changes::note_row(&ctx.store, RowTable::Schedules, id, None);
     Ok(format!(
         "scheduled #{id} '{name}' — {} at {}. It runs when `heron serve` or `heron daemon` is running.{}",
         if when.cron.is_empty() { "one time".to_string() } else { format!("recurring ({})", when.cron) },
         fmt_ts(when.next_run),
-        will_wait(ctx)
+        if message.is_some() { " The message is delivered as written, without using the AI model.".to_string() } else { will_wait(ctx) }
     ))
 }
 
@@ -880,14 +894,19 @@ pub fn tools() -> Vec<FnTool> {
         },
         FnTool {
             name: "schedule_add",
-            description: "Schedule a reminder or a recurring job. At the scheduled time, `prompt` is given to you as a new task and the result is delivered to the user's inbox. `when` accepts a time ('in 30m', 'tomorrow 9:00', 'daily 08:00', 'weekdays 9:00', 'every monday at 8am', 'every 2h', '2026-12-01 14:00', or a 5-field cron expression) or an event ('when notes/*.md changes', 'when a file changes in Drafts', 'when an email arrives from Maria', 'when https://... changes', 'when https://... says sold out', 'when the price at https://... drops below $50, every 30 minutes'). For standing watches ('keep an eye on...') set only_if_needed so the user hears from you only when something needs them. Write `prompt` so it is fully self-contained.",
-            parameters: schema(json!({"when": {"type": "string"}, "prompt": {"type": "string"}, "name": {"type": "string"}, "only_if_needed": {"type": "boolean", "description": "Stay silent when there is nothing worth the user's attention"}}), &["when", "prompt"]),
-            summary: |a| format!("{} — {}", field("when")(a), field("prompt")(a)),
+            description: "Schedule a reminder or a recurring job. When the user only wants to be reminded of something at a time, give `message`: the words to show them, which always arrive on time because no AI model is used. When something must be looked up, written or done then, give `prompt` instead: at the scheduled time it is given to you as a new task and the result is delivered to the user's inbox. `when` accepts a time ('in 30m', 'tomorrow 9:00', 'daily 08:00', 'weekdays 9:00', 'every monday at 8am', 'every 2h', '2026-12-01 14:00', or a 5-field cron expression) or an event ('when notes/*.md changes', 'when a file changes in Drafts', 'when an email arrives from Maria', 'when https://... changes', 'when https://... says sold out', 'when the price at https://... drops below $50, every 30 minutes'). For standing watches ('keep an eye on...') set only_if_needed so the user hears from you only when something needs them. Write `prompt` so it is fully self-contained.",
+            parameters: schema(json!({"when": {"type": "string"}, "message": {"type": "string", "description": "A plain reminder, in words for the user, e.g. 'Call mum'. Only with a time"}, "prompt": {"type": "string", "description": "Work for you to do then. Not together with message"}, "name": {"type": "string"}, "only_if_needed": {"type": "boolean", "description": "Stay silent when there is nothing worth the user's attention"}}), &["when"]),
+            summary: |a| format!("{} — {}", field("when")(a), opt_str(a, "message").map(String::from).unwrap_or_else(|| field("prompt")(a))),
             risk: schedule_effect,
             detail: Some(|a, _| {
                 let name = opt_str(a, "name").map(|n| format!("{}\n", super::card::field("name", &json!(n)))).unwrap_or_default();
                 let quiet = if super::opt_bool(a, "only_if_needed") { "It tells you only when something needs you.\n" } else { "" };
-                format!("Later, by itself: {}\n{name}{quiet}{}", field("when")(a), super::card::field("It will be asked", &json!(field("prompt")(a))))
+                format!("Later, by itself: {}\n{name}{quiet}{}", field("when")(a), match opt_str(a, "message") {
+                    // Both are shown: the call is refused, but the card must not hide either.
+                    Some(text) if a.get("prompt").is_none_or(Value::is_null) => super::card::field("It will remind you", &json!(text)),
+                    Some(text) => format!("{}\n{}", super::card::field("It will remind you", &json!(text)), super::card::field("It will be asked", &json!(field("prompt")(a)))),
+                    None => super::card::field("It will be asked", &json!(field("prompt")(a))),
+                })
             }),
             untrusted: false,
             target: None,
@@ -1121,6 +1140,31 @@ mod tests {
         let tainted = test_ctx(true);
         tainted.seen_urls.note("https://shop.example/lamp");
         assert_eq!(decide(&tainted), Verdict::Ask);
+    }
+
+    #[tokio::test]
+    async fn a_plain_reminder_is_saved_as_the_words_to_show() {
+        use crate::tools::Tool as _;
+        let store = Store::in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.llm.provider = "claude-cli".into();
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
+        let tool = tools().into_iter().find(|t| t.name == "schedule_add").unwrap();
+        let args = json!({"when": "tomorrow 9:00", "message": "Call mum"});
+        assert!(tool.detail(&args, &ctx).contains("It will remind you") && tool.summary(&args).ends_with("Call mum"));
+        let said = schedule_add(&args, &ctx).await.unwrap();
+        assert!(said.contains("without using the AI model") && !said.contains("will wait"), "{said}");
+        let saved = store.list_schedules().unwrap().pop().unwrap();
+        assert_eq!((saved.prompt.as_str(), saved.workflow.as_str()), ("Call mum", crate::job_opts::REMINDER));
+        // Work still goes to the model, and says that it will wait for a subscription login.
+        let said = schedule_add(&json!({"when": "tomorrow 9:00", "prompt": "Write the report"}), &ctx).await.unwrap();
+        assert!(said.contains("will wait"), "{said}");
+        for bad in [json!({"when": "tomorrow 9:00"}), json!({"when": "tomorrow 9:00", "message": " "}), json!({"when": "tomorrow 9:00", "message": "a", "prompt": "b"}), json!({"when": "when an email arrives from Maria", "message": "a"})] {
+            assert!(schedule_add(&bad, &ctx).await.is_err(), "{bad}");
+        }
+        let both = tool.detail(&json!({"when": "tomorrow 9:00", "message": "a", "prompt": "delete it all"}), &ctx);
+        assert!(both.contains("delete it all"), "{both}");
+        assert_eq!(store.list_schedules().unwrap().len(), 2, "a refused call saves nothing");
     }
 
     #[test]
