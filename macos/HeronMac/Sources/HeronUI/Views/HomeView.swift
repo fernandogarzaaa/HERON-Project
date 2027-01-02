@@ -101,6 +101,7 @@ struct HomeView: View {
     private func keepFresh() async {
         await model.followUps.load()
         await model.bills.load()
+        await model.crypto.load()
         repeat {
             await runs.load()
             if !runs.running.isEmpty || waiting > 0 { await model.office.load() }
@@ -351,12 +352,13 @@ struct HomeView: View {
 
     private var money: some View {
         let account = model.bills.list.statements?.accounts.first { !$0.months.isEmpty }
+        let coins = model.crypto.total
         let next = model.bills.near.first.flatMap { HomeWords.bill($0, hidesAmounts: hides) }
         return VStack(alignment: .leading, spacing: Spacing.s2) {
             HStack {
                 SectionLabel("Money")
                 Spacer()
-                if account != nil || next != nil {
+                if account != nil || next != nil || coins != nil {
                     Button { model.preferences.hidesAmounts.toggle() } label: {
                         Image(systemName: hides ? "eye.slash" : "eye").foregroundStyle(theme.ink2).contentTransition(.symbolEffect(.replace)).contentShape(Rectangle())
                     }
@@ -372,8 +374,16 @@ struct HomeView: View {
                                 .contentTransition(.numericText())
                             if !hides { Text("\(account.text(month.moneyIn)) in").font(HeronFont.callout).monospacedDigit().foregroundStyle(theme.ink2) }
                         }
+                        if let coins {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("Crypto").foregroundStyle(theme.ink2)
+                                Spacer(minLength: Spacing.s2)
+                                Text(hides ? "••••••" : coins.formatted(.currency(code: "USD"))).monospacedDigit().foregroundStyle(theme.ink).contentTransition(.numericText())
+                            }
+                            .font(HeronFont.callout)
+                        }
                         if let next { Text(next).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading) }
-                        if account == nil && next == nil { Text("Bills, subscriptions and statements").foregroundStyle(theme.ink) }
+                        if account == nil && next == nil && coins == nil { Text("Bills, subscriptions, statements and crypto").foregroundStyle(theme.ink) }
                     }
                     Spacer(minLength: Spacing.s2)
                     Image(systemName: "chevron.right").font(HeronFont.sub).foregroundStyle(theme.ink3).accessibilityHidden(true)

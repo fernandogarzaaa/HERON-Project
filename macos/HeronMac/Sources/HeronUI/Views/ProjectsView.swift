@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import HeronAvatar
 import HeronCore
+import HeronText
 
 /// Projects: everything that belongs together in one place. The cards, or the one that is open.
 struct ProjectsView: View {

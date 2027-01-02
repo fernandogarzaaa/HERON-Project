@@ -115,6 +115,7 @@ public final class AppModel {
     public let standIn: StandInStore
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
+    public let crypto: CryptoStore
     public let office: OfficeStore
     public let lake: LakeStore
     /// "While you were away", and the year in numbers.
@@ -311,6 +312,7 @@ public final class AppModel {
         followUps = FollowUpsStore(client: client)
         standIn = StandInStore(client: client)
         bills = BillsStore(client: client)
+        crypto = CryptoStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)

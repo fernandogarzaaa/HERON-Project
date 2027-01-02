@@ -36,6 +36,7 @@ struct BillsView: View {
                 if let statements = store.list.statements { StatementsSection(model: model, store: store, list: statements) }
                 SectionLabel("Mail")
                 mail
+                CryptoSection(store: model.crypto) { model.openSettings(.connections) }
             }
         }
         .task { await store.load() }

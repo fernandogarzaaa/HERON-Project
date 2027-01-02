@@ -584,6 +584,7 @@ private struct ConnectionsTab: View {
             AppConnections(model: model)
             ConnectionsPanel(store: store)
             StatementsConnector(model: model)
+            CryptoConnectorSection(store: model.crypto).frame(maxWidth: .infinity, alignment: .leading).heronCard()
             LibrarySection(model: model)
             OffersSettings(model: model)
             WatchSettingsView(watch: model.watch)

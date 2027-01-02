@@ -1863,6 +1863,31 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn crypto_trades_from_the_page_need_practice_first_and_no_key_comes_back() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        crate::crypto::tests::stand_in(&h.app.cfg());
+        let list = h.json("POST", "/crypto/accounts", json!({"exchange": {"platform": "binance", "key": "public-part", "secret": "hidden-part"}})).await;
+        assert!(!list.to_string().contains("hidden-part") && !list.to_string().contains("public-part"));
+        let id = list["accounts"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!((&list["accounts"][0]["usd"], &list["accounts"][0]["live"], &list["in_chat"]), (&json!("36100.00"), &json!(false), &json!(false)));
+        let live = json!({"live": {"account": id, "on": true}});
+        assert_eq!(h.send("POST", "/crypto", live.clone()).await.status, 400, "practice comes first");
+        let p = h.json("POST", "/crypto/trades", json!({"account": "practice", "buy": true, "coin": "BTC", "money": "1000"})).await;
+        assert!(p["pretend"] == json!(true) && p["text"].as_str().unwrap().contains("Total: at most"));
+        let place = format!("/crypto/trades/{}/place", p["id"].as_str().unwrap());
+        assert_eq!(h.json("POST", &place, json!({})).await["state"], "done");
+        assert_eq!(h.send("POST", &place, json!({})).await.status, 400, "once");
+        assert_eq!(h.json("POST", "/crypto", live).await["accounts"][0]["live"], true);
+        assert_eq!(h.send("POST", "/crypto", json!({"per_trade": "60"})).await.status, 400, "above the day's limit");
+        assert_eq!(h.json("POST", "/crypto", json!({"stopped": true})).await["stopped"], true);
+        assert_eq!(h.send("POST", "/crypto/trades", json!({"account": id, "buy": true, "coin": "BTC", "money": "10"})).await.status, 400);
+        let alerts = h.json("POST", "/crypto/alerts", json!({"coin": "btc", "above": true, "price": "70000"})).await;
+        assert_eq!((&alerts["alerts"][0]["coin"], &alerts["alerts"][0]["price"]), (&json!("BTC"), &json!("70000")));
+        assert_eq!(h.json("DELETE", &format!("/crypto/accounts/{id}"), Value::Null).await["accounts"], json!([]));
+        assert_eq!(h.send("GET", &format!("/crypto/accounts/{id}/history"), Value::Null).await.status, 404);
+    }
+
+    #[tokio::test]
     async fn calls_never_give_the_meeting_servers_key_back() {
         let h = harness(scripted(vec![]), true, |_| {}).await;
         let empty = h.json("GET", "/calls", Value::Null).await;

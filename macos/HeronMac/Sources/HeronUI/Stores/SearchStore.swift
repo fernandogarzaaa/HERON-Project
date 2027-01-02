@@ -282,7 +282,7 @@ final class SearchStore {
         let agent = model.agentName
         var all = Destination.allCases.filter { $0 != .settings }.map { page in
             SearchEntry(title: page.title, detail: page == page.place.front ? page.purpose : "\(page.place.title) · \(page.purpose)", symbol: page.symbol,
-                        words: [page.formerName, page == .inbox ? "needs you, approvals" : page == .plugins ? "extensions, mcp" : page == .activity ? "undo, history, log" : nil].compactMap { $0 }.joined(separator: ", ")) { $0.go(page) }
+                        words: [page.formerName, page == .inbox ? "needs you, approvals" : page == .plugins ? "extensions, mcp" : page == .activity ? "undo, history, log" : page == .bills ? "crypto, coins, trade, bank, statements, subscriptions, spending" : nil].compactMap { $0 }.joined(separator: ", ")) { $0.go(page) }
         }
         all.append(SearchEntry(title: "Settings", detail: "How \(agent) works for you", symbol: "gearshape", words: "preferences, options") { $0.openSettingsList() })
         let tabs: [(SettingsTab, String)] = [
