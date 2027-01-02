@@ -41,7 +41,7 @@ const SHORT_CONVERSATION: usize = 4;
 /// The effort for one turn, or None for the model's default. A pure function of what the router
 /// decided, the allowance and the length of the conversation.
 pub fn for_turn(cfg: &Config, decision: &Decision, level: Level, messages: usize) -> Option<Effort> {
-    if cfg.agent.routing.eq_ignore_ascii_case("off") {
+    if cfg.agent.routing.eq_ignore_ascii_case("off") || std::env::var("HERON_EFFORT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
         return None;
     }
     if level >= Level::Minimal {
@@ -146,5 +146,21 @@ mod tests {
         assert_eq!(current(), None);
         assert_eq!(with(Some(Effort::High), async { current() }).await, Some(Effort::High));
         assert_eq!(current(), None);
+    }
+
+    /// Not a check: prints which score tasks the router calls hard or quick.
+    #[test]
+    #[ignore]
+    fn which_score_tasks_change() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/eval/score/tasks.md")).unwrap();
+        let mut id = String::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("\"id\": \"") { id = rest.trim_end_matches("\",").into(); }
+            if let Some(rest) = line.strip_prefix("\"prompt\": ") {
+                let prompt: String = serde_json::from_str(rest.trim_end_matches(',')).unwrap();
+                if let Some(e) = turn(&prompt, true, false, Level::Normal, 1, "auto") { println!("{id} {e:?}"); }
+            }
+        }
     }
 }
