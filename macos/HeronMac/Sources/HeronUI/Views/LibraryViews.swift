@@ -221,7 +221,7 @@ struct LibraryPanel: View {
                 VStack(alignment: .leading, spacing: Spacing.s1) {
                     Text("\(countPhrase(status.files, "file")) · \(countPhrase(status.folders, "folder"))")
                         .foregroundStyle(theme.ink).monospacedDigit()
-                    Text("Text indexed in \(status.content) of \(countPhrase(status.files, "file")). Some paths may be excluded.")
+                    Text("Text indexed in \(status.content.formatted()) of \(countPhrase(status.files, "file")). Some paths may be excluded.")
                         .font(HeronFont.callout).foregroundStyle(theme.ink2).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                 }

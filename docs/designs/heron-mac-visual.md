@@ -465,7 +465,7 @@ Every state says what belongs here or what went wrong, and offers one action. Er
 
 | Case | Signal | Title | Text | Actions |
 |---|---|---|---|---|
-| CLI logged out (CUJ 5) | `error`, provider logged out | Claude Code is logged out | Run `claude auth login` in Terminal, then send your message again. | Copy command; Try again |
+| CLI logged out (CUJ 5) | `error`, provider logged out | Claude Code is logged out | Press Sign in next to it in Settings › AI accounts, then send your message again. (Other CLIs: run the login command in Terminal.) | Model settings; Try again |
 | Untested CLI version | `cli_version_untested` | Untested version 3.0.1 of Claude Code | Heron is tested with 2.0 to 2.1. Nothing ran. Continue with 3.0.1, or go back to a tested version. | Continue with 3.0.1; Model settings |
 | Core stopped twice | `CoreProcess` gave up | Heron's core stopped | It stopped again within a minute of restarting, so Heron isn't trying again on its own. Your conversations and settings are safe. | Restart Heron's core; Copy details |
 | Core restarted once | `CoreProcess` restarted | (banner) Heron restarted its core. If a reply was cut off, send it again. | | Dismiss |

@@ -129,7 +129,7 @@ static SETTINGS: &[Setting] = &[
 
 /// What only the owner changes, and where: words that point at it, and the sentence that says so.
 const KEPT: &[(&[&str], &str)] = &[
-    (&["key", "keys", "api", "provider", "url", "endpoint", "login", "signin", "subscription", "account"], "Connecting an AI provider, its key or its sign-in: Settings › Model. A key is never typed into a chat."),
+    (&["key", "keys", "api", "provider", "url", "endpoint", "login", "signin", "subscription", "account"], "Connecting an AI provider, its key or its sign-in: Settings › AI accounts. A key is never typed into a chat."),
     (&["unrestricted", "unbounded", "unlimited"], "Unrestricted mode: Settings › Permissions on this computer. Only the user turns it on."),
     (&["network", "egress", "sandbox", "outside_sandbox", "hosts", "ports"], "Where commands may connect, and the sandbox: Settings › Permissions."),
     (&["work_folders", "folders"], "Other folders I may work in: Settings › Permissions."),
@@ -267,7 +267,7 @@ fn read_value(s: &Setting, value: &Value, now: &Now) -> Result<Value> {
             let all = accounts::list(now.store)?;
             let Some(account) = all.iter().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted)) else {
                 let names: Vec<String> = all.iter().map(|a| preview(&a.name, 60)).collect();
-                bail!("No connected model account is called \"{}\". {} The user connects one in Settings › Model.", preview(wanted, 60), if names.is_empty() { "None is connected yet.".into() } else { format!("Connected: {}.", names.join(", ")) });
+                bail!("No connected model account is called \"{}\". {} The user connects one in Settings › AI accounts.", preview(wanted, 60), if names.is_empty() { "None is connected yet.".into() } else { format!("Connected: {}.", names.join(", ")) });
             };
             if let Some(why) = accounts::blocker(account) {
                 bail!("{why}");
@@ -480,7 +480,7 @@ pub async fn refusal(args: &Value, ctx: &ToolCtx) -> Option<String> {
             return Some(e.to_string());
         }
         if crate::llm::is_demo(&cfg) {
-            return Some("No AI provider is connected yet, so there is no model to choose. The user connects one in Settings › Model.".into());
+            return Some("No AI provider is connected yet, so there is no model to choose. The user connects one in Settings › AI accounts.".into());
         }
         // A name may carry a variant of the provider's own after a colon.
         let listed = |known: &[String]| known.iter().any(|m| m == wanted || Some(m.as_str()) == wanted.rsplit_once(':').map(|(m, _)| m));

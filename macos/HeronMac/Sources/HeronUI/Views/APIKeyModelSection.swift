@@ -84,10 +84,10 @@ struct APIKeyModelSection: View {
 
     private var keyLine: String {
         switch store.keyStatus {
-        case .saved: "Saved in Heron's secret store. It's never shown again; type a new one to replace it."
+        case .saved: "Saved in this Mac's Keychain. It's never shown again; type a new one to replace it."
         case .environment: "Heron is using a key from its environment, which wins over a saved one."
         case .savedForOtherEndpoint: "The saved key is for another endpoint. Saving one here replaces it."
-        case .notSet: "Paste a key from your \(store.provider.title) account. Heron keeps it in its secret store, and tools can't read it."
+        case .notSet: "Paste a key from your \(store.provider.title) account. Heron keeps it in this Mac's Keychain, and tools can't read it."
         }
     }
 }

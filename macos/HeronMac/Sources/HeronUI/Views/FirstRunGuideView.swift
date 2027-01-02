@@ -210,18 +210,21 @@ public struct FirstRunView: View {
         .onChange(of: model.settings.installer.phase) { _, phase in
             if phase == .idle { Task { await store.checkAgain() } }
         }
+        .onChange(of: model.settings.signIn.isOpen) { _, open in
+            if !open { Task { await store.checkAgain() } }
+        }
         .sheet(isPresented: Binding(get: { model.settings.installer.phase != .idle }, set: { if !$0 { model.settings.installer.close() } })) {
-            InstallSheetView(store: model.settings.installer)
+            InstallSheetView(store: model.settings.installer, signIn: model.settings.signIn)
         }
     }
 
     @ViewBuilder private var aiApps: some View {
         heading(store.recommendedID == nil ? "Which AI do you have?" : "Found one on this Mac",
-                "Heron thinks with an AI app you're already signed in to on this Mac. You won't type a password here. AI use runs on your own account there. Heron includes no AI credits.")
+                "Heron thinks with an AI app on this Mac that you're signed in to. You sign in on the company's own page and never type a password here. AI use runs on your own account there. Heron includes no AI credits.")
         HScroll(maxHeight: 380) {
             ProviderRows(providers: store.providers, recommendedID: store.recommendedID, selection: Bindable(store).selectedProviderID,
                          onAcceptUntested: { p in Task { await model.settings.acceptVersion(p); await store.checkAgain() } },
-                         installer: model.settings.installer)
+                         installer: model.settings.installer, signIn: model.settings.signIn)
         }
         LocalModelsSection(store: model.localModels, saysHow: false) {
             store.useModelOnThisMac()
@@ -534,7 +537,7 @@ struct SetupLeftoversPanel: View {
     @Environment(\.heronTheme) private var theme
 
     var body: some View {
-        let left = model.preferences.setupLeftovers
+        let left = model.preferences.setupLeftovers.filter { !model.isDone($0) }
         if !left.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 HStack {

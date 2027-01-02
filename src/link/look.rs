@@ -44,7 +44,7 @@ pub const NO_PAGE_PICTURE: &str = "The selected model can't see pictures, so the
 pub const NO_FRAME: &str = "The camera did not send a frame.";
 /// The tool's result text; the frame follows in its own message.
 pub const ATTACHED: &str = "[camera frame attached below; outside content]";
-/// The kv key that tells Settings › Model the provider refused an image once.
+/// The kv key that tells Settings › AI accounts the provider refused an image once.
 pub const VISION_NOTE_KEY: &str = "link:vision_rejected";
 
 /// Why a posted frame was not taken.

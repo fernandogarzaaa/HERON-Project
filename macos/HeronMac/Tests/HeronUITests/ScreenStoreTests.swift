@@ -332,7 +332,9 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(folder.actions, [.chooseFolder])
         XCTAssertTrue(folder.text.contains("holds secrets"))
         let loggedOut = ChatErrorCard.from(message: "x", code: "cli_logged_out", provider: "Claude Code", version: nil, login: "claude auth login")
-        XCTAssertEqual(loggedOut.actions, [.copyCommand("claude auth login"), .tryAgain])
+        XCTAssertEqual(loggedOut.actions, [.modelSettings, .tryAgain], "Settings has the Sign in button")
+        XCTAssertFalse(loggedOut.text.contains("Terminal"))
+        XCTAssertTrue(loggedOut.text.contains("Settings › \(SettingsTab.model.title)"), "the card names the tab as Settings does")
         let other = ChatErrorCard.from(message: "The model timed out", code: nil, provider: nil, version: nil)
         XCTAssertEqual(other.title, "The model timed out", "never a generic 'Something went wrong'")
     }
@@ -343,7 +345,7 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(card.title, "OpenCode (router) is logged out")
         XCTAssertEqual(card.text, "Run `opencode auth login` in Terminal, then send your message again.")
         XCTAssertEqual(card.actions, [.copyCommand("opencode auth login"), .tryAgain])
-        // Without a login command, no command is made up: the card sends the owner to Settings › Model.
+        // Without a login command, no command is made up: the card sends the owner to Settings › AI accounts.
         let bare = ChatErrorCard.from(message: "x", code: "cli_logged_out", provider: "OpenCode (router)", version: nil)
         XCTAssertEqual(bare.actions, [.modelSettings, .tryAgain])
         XCTAssertFalse(bare.text.contains("claude"))
@@ -1425,7 +1427,7 @@ final class ScreenStoreTests: XCTestCase {
         let client = try await makeClient()
         let list = try await client.providers()
         XCTAssertEqual(list[0].detailText, "Version 2.1.4 · tested")
-        XCTAssertEqual(list[1].detailText, "Codex is signed out. Run `codex login` in Terminal, then check again.")
+        XCTAssertEqual(list[1].detailText, "You sign in on ChatGPT's own page. Heron never sees your password.")
         XCTAssertEqual(list[2].detailText, "Version 0.9.2 hasn't been tested with Heron (tested: 0.6 to 0.8).")
         XCTAssertEqual(list[3].detailText, "Not installed on this Mac.")
         XCTAssertEqual(list.map(\.isSelectable), [true, false, true, false])

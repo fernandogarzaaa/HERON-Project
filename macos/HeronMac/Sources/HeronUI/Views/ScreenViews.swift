@@ -183,24 +183,24 @@ struct InboxView: View {
             } else {
                 if inbox.showsWaiting && (inbox.approvals.waitingCount > 0 || !inbox.waitingWork.isEmpty) {
                     Section {
-                        ForEach(inbox.approvals.live) { entryRow(.live($0)).tag(InboxStore.Selection.live($0.id)) }
-                        ForEach(inbox.approvals.parked) { entryRow(.parked($0)).tag(InboxStore.Selection.parked($0.id)) }
-                        ForEach(inbox.waitingWork) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        rows(inbox.approvals.live.map(InboxEntry.live))
+                        rows(inbox.approvals.parked.map(InboxEntry.parked))
+                        rows(inbox.waitingWork.map(InboxEntry.suggestion))
                     } header: { SectionLabel("Waiting for you") }
                 }
                 if inbox.showsDelivered && !inbox.habits.isEmpty {
                     Section {
-                        ForEach(inbox.habits) { entryRow(.habit($0)).tag(InboxStore.Selection.habit($0.id)) }
+                        rows(inbox.habits.map(InboxEntry.habit))
                     } header: { SectionLabel("Schedule suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.offers.isEmpty {
                     Section {
-                        ForEach(inbox.offers) { entryRow(.suggestion($0)).tag(InboxStore.Selection.suggestion($0.id)) }
+                        rows(inbox.offers.map(InboxEntry.suggestion))
                     } header: { SectionLabel("Suggestions") }
                 }
                 if inbox.showsDelivered && !inbox.items.isEmpty {
                     Section {
-                        ForEach(inbox.items) { entryRow(.delivered($0)).tag(InboxStore.Selection.delivered($0.id)) }
+                        rows(inbox.items.map(InboxEntry.delivered))
                     } header: { SectionLabel("Delivered") }
                 }
             }
@@ -208,20 +208,26 @@ struct InboxView: View {
         .listStyle(.inset).scrollContentBackground(.hidden)
     }
 
+    /// Each row goes by its kind and number. Steps, suggestions and results are all numbered from 1, and with the number
+    /// alone a list this long drew the waiting step again where a result with the same number belonged.
+    private func rows(_ entries: [InboxEntry]) -> some View {
+        ForEach(entries) { entryRow($0).tag($0.id) }
+    }
+
     private func entryRow(_ entry: InboxEntry) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             switch entry {
             case .live(let r):
-                row(title: r.summary, summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
+                row(title: PlainLine.command(r.summary), summary: r.reason ?? r.detail, time: nil, dot: theme.waitingMark, tainted: r.tainted)
             case .parked(let p):
-                row(title: p.summary, summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
+                row(title: PlainLine.command(p.summary), summary: ParkedCopy.from(p), time: Fmt.relative(p.timestamp), dot: theme.waitingMark, tainted: p.tainted)
             case .suggestion(let s):
                 row(title: s.title, summary: s.isWaiting ? "A step needs your approval" : s.why, time: Fmt.relative(s.timestamp),
                     dot: s.isWaiting ? theme.waitingMark : s.status == "new" ? theme.accent : nil)
             case .habit(let proposal):
                 row(title: proposal.title, summary: proposal.prompt, time: nil, dot: theme.accent)
             case .delivered(let i):
-                row(title: i.title, summary: i.body, time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
+                row(title: PlainLine.markdown(i.title), summary: PlainLine.markdown(i.body), time: Fmt.relative(i.timestamp), dot: i.read ? nil : theme.accent)
             case .followUp(let f):
                 row(title: f.what, summary: f.who, time: f.dueText, dot: f.isDue ? theme.accent : nil, tainted: true)
             }
@@ -269,8 +275,8 @@ struct InboxView: View {
             if let i = inbox.items.first(where: { $0.id == id }) {
                 HScroll {
                     VStack(alignment: .leading, spacing: Spacing.s3) {
-                        Text(i.title).font(HeronFont.title2).foregroundStyle(theme.ink)
-                        Text(i.body).foregroundStyle(theme.ink)
+                        Text(PlainLine.markdown(i.title)).font(HeronFont.title2).foregroundStyle(theme.ink)
+                        MarkdownText(markdown: i.body).foregroundStyle(theme.ink)
                     }.padding(Spacing.s6).textSelection(.enabled)
                 }
             } else { placeholder }

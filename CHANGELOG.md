@@ -14,6 +14,13 @@
 - On the Mac, buttons, menus, pop-ups and the run list now follow Settings › Look › Text size as well. Up to size M they look as before. Only pop-ups on macOS 14 stay as they were.
 - On iPhone, the largest text sizes no longer push signs out of their buttons. The catch book gives its pages and notes more room, and a question's buttons stay within reach.
 - Crypto on **Money** on the Mac and on the **Bills** page in the browser. Connect Coins.ph, Binance, Kraken, Coinbase, OKX or Bybit with a key that can't withdraw, or a wallet such as Phantom by its public address. See what you have, get price alerts, and ask how a coin has done. Trade at Coins.ph and Binance with practice money first, then with your yes to each trade, limits for a trade and a day, and a switch that stops everything. Heron also prepares swaps on decentralized exchanges, which you sign in your own wallet. See [Crypto](docs/features/crypto.md).
+- Sign in to Claude Code or Codex from Heron: press **Sign in** next to it in Settings › AI accounts or when you first set Heron
+  up. Its own page opens in your browser, and Heron never sees your password.
+- In your Inbox and on Home, results read as plain words instead of raw formatting. Steps that wait for you name the command first and its folder after it, so several from one folder can be told apart.
+- The Inbox no longer shows a waiting step again in place of a suggestion or a result.
+- **Schedules** say when a job runs in words, such as “Weekdays at 08:30”, where they showed a code before.
+- **Improving itself** says what its buttons do: **Tidy memories**, **Suggest skills** or **Do both**.
+- The Window menu opens the main window (⌘0), and the offer to pair your iPhone goes away once one is paired.
 
 ## 0.4.4 — 2027-01-02
 
