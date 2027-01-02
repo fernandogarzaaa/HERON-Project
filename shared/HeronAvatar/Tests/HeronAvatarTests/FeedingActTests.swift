@@ -38,6 +38,23 @@ final class FeedingActTests: XCTestCase {
         XCTAssertLessThan(simd_distance(try XCTUnwrap(slow.food()).place, try XCTUnwrap(fast.food()).place), 0.002)
     }
 
+    func testTheLastPieceGoesIntoTheMouthAndNotPastIt() throws {
+        for treat in AvatarTreat.allCases {
+            var act = self.act(treat, at: 3.0), seen = 0
+            while let food = act.food() {
+                let near = food.place + food.turn.act([treat.cuts[2], 0, 0]) * food.scale
+                let far = food.place + food.turn.act([treat.length, 0, 0]) * food.scale
+                XCTAssertGreaterThan(near.x, -0.03, "\(treat) at \(act.time)")
+                if act.time > 3.25 {
+                    XCTAssertLessThan(far.x, 0.05, "\(treat) at \(act.time)")
+                    seen += 1
+                }
+                _ = act.step(1 / 120)
+            }
+            XCTAssertGreaterThan(seen, 0)
+        }
+    }
+
     func testItSwallowsOnceAndGivesTheBodyBack() {
         var act = FeedingAct(.berryTart), swallowed = 0
         for _ in 0..<400 where !act.isOver { if act.step(1 / 60) { swallowed += 1 } }
