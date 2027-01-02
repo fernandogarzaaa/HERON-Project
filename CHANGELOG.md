@@ -5,6 +5,8 @@
 - On Mac, **Projects** in the sidebar keeps what belongs together in one place: what waits for you, the chats, what was made in them, and notes every chat there should know. Start new work from its page, or add chats you already have. **Put it together** writes one page from everything in the project. See [Projects](docs/features/projects.md).
 - Heron makes projects by itself from your sessions in Claude Code, Codex and other AI tools, once AI sessions may find them. Sessions in the same repository or folder come together, and one click removes a project without touching the sessions. If you allow it, Heron's AI names them, joins what is clearly one project and asks when it is not sure.
 - Philippine banks and e-wallets are connected where your other accounts are: on Mac in Settings › Connectors, in the browser on the Plugins page. The switch for statements from your mail, the passwords of locked files and the files Heron did not add moved there. The accounts stay on the Bills page.
+- On the Mac, buttons, menus, pop-ups and the run list now follow Settings › Appearance › Text size as well. Up to size M they look as before.
+- On iPhone, the largest text sizes no longer push signs out of their buttons. The catch book gives its pages and notes more room, and a question's buttons stay within reach.
 
 ## 0.4.4 — 2027-01-02
 

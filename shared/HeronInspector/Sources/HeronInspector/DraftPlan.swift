@@ -45,7 +45,7 @@ struct DraftPlan: View {
                 }
             }
             let text = NoteDraft.plan(drafts)
-            Button("Save reviewed steps as text…") {
+            Button(words: "Save reviewed steps as text…") {
                 if let text {
                     copy = PlanDocument(text)
                     exporting = true
@@ -95,9 +95,9 @@ private struct DraftStep: View {
                 .accessibilityLabel("Draft for row \(draft.id)")
             if let date = draft.due {
                 DatePicker("Due", selection: Binding(get: { date }, set: { draft.due = $0 }), displayedComponents: .date)
-                Button("Remove date") { draft.due = nil }
+                Button(words: "Remove date") { draft.due = nil }
             } else {
-                Button("Add a date") { draft.due = .now }
+                Button(words: "Add a date") { draft.due = .now }
             }
             Toggle("Reviewed · Include in plan", isOn: $draft.included)
                 .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

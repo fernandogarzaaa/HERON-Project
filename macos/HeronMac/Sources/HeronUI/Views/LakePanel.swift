@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Under the lake: why it looks the way it does, Focus together, and the owner's choices. It says in words everything the
@@ -45,7 +46,7 @@ struct LakePanel: View {
             VStack(alignment: .leading, spacing: Spacing.s2) {
                 HStack(spacing: Spacing.s3) {
                     Button("Focus with \(agentName)") { Task { await store.send(.focus(minutes: minutes)) } }.buttonStyle(HButtonStyle(.secondary))
-                    Picker("How long", selection: $minutes) {
+                    HPicker("How long", selection: $minutes) {
                         ForEach(FocusWords.lengths, id: \.self) { Text("\($0) minutes").tag($0) }
                     }
                     .labelsHidden()
@@ -72,7 +73,7 @@ struct LakePanel: View {
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
-            Picker("Seasons", selection: Binding(get: { day.choices.place ?? "" }, set: { new in change(.place(new.isEmpty ? nil : new)) })) {
+            HPicker("Seasons", selection: Binding(get: { day.choices.place ?? "" }, set: { new in change(.place(new.isEmpty ? nil : new)) })) {
                 Text(ownPlace).tag("")
                 ForEach(Self.places, id: \.0) { Text($0.1).tag($0.0) }
             }

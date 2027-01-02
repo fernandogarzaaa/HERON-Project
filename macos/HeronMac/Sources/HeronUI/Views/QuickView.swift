@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// What is inside the Quick Heron panel. The panel itself is transparent and taller than this, so the card can grow
@@ -151,7 +152,7 @@ struct QuickCard: View {
             ForEach(QuickAction.buttons, id: \.title) { action in
                 Button(action.title) { Task { await quick.ask(action) } }.buttonStyle(HButtonStyle(.secondary))
             }
-            Menu("Translate") {
+            Menu(words: "Translate") {
                 ForEach(QuickAction.languages(), id: \.self) { language in
                     Button(language) { Task { await quick.ask(.translate(to: language)) } }
                 }
@@ -261,7 +262,7 @@ struct QuickSettings: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Quick Heron")
             Toggle("Open Quick Ask from any app", isOn: Binding(get: { quick.hotKeyEnabled }, set: { quick.setHotKeyEnabled($0) }))
-            Picker("Open from any app with", selection: Binding(get: { quick.shortcut }, set: { quick.choose($0) })) {
+            HPicker("Open from any app with", selection: Binding(get: { quick.shortcut }, set: { quick.choose($0) })) {
                 ForEach(QuickShortcut.allCases) { Text($0.label).tag($0) }
             }
             .frame(maxWidth: 320)

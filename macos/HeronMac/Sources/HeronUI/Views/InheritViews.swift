@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 
@@ -247,7 +248,7 @@ struct InheritView: View {
                     Button(account.name) { Task { await model.continueInherited(session, account: account.id) } }
                         .disabled(account.blocked != nil)
                 }
-            } label: { Text("More…") }
+            } label: { Text("More…").nativeWords() }
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("More ways to continue \(session.title)")
         }

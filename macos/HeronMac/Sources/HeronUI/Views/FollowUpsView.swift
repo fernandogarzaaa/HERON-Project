@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Who owes the owner an answer, what the owner promised, and whether Heron looks in the mail for it.
@@ -53,7 +54,7 @@ struct FollowUpsView: View {
                 .disabled(!list.mail && !list.canReadMail)
             Text("Heron reads the mail you sent, and mail from people you wrote to, up to 14 days back. The text goes to your AI model, which picks out questions and promises. Heron keeps the sentence and the subject, not the mail.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
-            Picker("Remind me when nobody has answered for", selection: Binding(get: { list.waitDays }, set: { days in Task { await store.setWaitDays(days) } })) {
+            HPicker("Remind me when nobody has answered for", selection: Binding(get: { list.waitDays }, set: { days in Task { await store.setWaitDays(days) } })) {
                 ForEach(Set([1, 2, 3, 5, 7, 14, list.waitDays]).sorted(), id: \.self) { Text($0 == 1 ? "1 day" : "\($0) days").tag($0) }
             }
             .fixedSize()
@@ -130,7 +131,7 @@ struct FollowUpCard: View {
                 }
                 Button("Done") { Task { await store.done(item) } }.buttonStyle(HButtonStyle(.secondary))
                 Button("In a week") { Task { await store.later(item, days: 7) } }.buttonStyle(HButtonStyle(.secondary))
-                Menu("More") {
+                Menu(words: "More") {
                     Button(item.kind == "reply" ? "No answer needed" : "Not a promise") { Task { await store.drop(item) } }
                     if item.call != nil && !item.maybeMe {
                         Button(item.isMine ? "That wasn't me" : "That was me") { Task { await store.setMe(item, !item.isMine) } }

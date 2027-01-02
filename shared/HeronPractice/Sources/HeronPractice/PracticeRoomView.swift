@@ -25,7 +25,7 @@ public struct PracticeRoomView<Stage: View>: View {
                     Label("Checking your words", systemImage: "mic.fill").font(HeronText.headline)
                     Text(store.hearing.isEmpty ? "Say a name or phrase." : store.hearing)
                         .privacySensitive()
-                    Button("Stop listening") { store.finishCheck() }
+                    Button(words: "Stop listening") { store.finishCheck() }
                 } else if store.isActive {
                     PracticeConversation(store: store, stage: stage)
                 } else if let practice = store.shown {
@@ -56,7 +56,7 @@ public struct PracticeRoomView<Stage: View>: View {
     }
 
     @ViewBuilder private var draftChooser: some View {
-        Button { store.close() } label: { Label("All practices", systemImage: "chevron.left") }
+        Button { store.close() } label: { Label("All practices", systemImage: "chevron.left").nativeWords() }
         Text("Open an unfinished practice").font(HeronText.title2.bold()).accessibilityAddTraits(.isHeader)
         if store.isReadOnly {
             Text("The microphone stays off. You can read saved practices on this phone.").foregroundStyle(.secondary)
@@ -83,7 +83,7 @@ public struct PracticeRoomView<Stage: View>: View {
             if store.isLoading {
                 ProgressView("Loading the practice room…")
             } else {
-                Button("Reload practice room") { Task { await store.load() } }
+                Button(words: "Reload practice room") { Task { await store.load() } }
             }
         } else {
             if store.isReadOnly {
@@ -141,7 +141,7 @@ private struct PracticeChoices<Stage: View>: View {
     }
 
     private var scenarios: some View {
-        Picker("What to practice", selection: $store.kindID) {
+        HPicker("What to practice", selection: $store.kindID) {
             ForEach(store.room.kinds) { Text($0.title).tag($0.id) }
         }
     }
@@ -222,11 +222,11 @@ struct PracticeModes: View {
 
     @ViewBuilder private var choices: some View {
         Button { Task { await begin(.text) } } label: {
-            Label(resuming ? "Resume in text" : "Use text", systemImage: "text.bubble")
+            Label(resuming ? "Resume in text" : "Use text", systemImage: "text.bubble").nativeWords()
         }
         .buttonStyle(.borderedProminent)
         Button { Task { await begin(.voice) } } label: {
-            Label(resuming ? "Resume by voice" : "Use voice", systemImage: "mic")
+            Label(resuming ? "Resume by voice" : "Use voice", systemImage: "mic").nativeWords()
         }
         .buttonStyle(.bordered)
     }

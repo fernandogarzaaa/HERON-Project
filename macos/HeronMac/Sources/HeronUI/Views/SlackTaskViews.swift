@@ -1,5 +1,6 @@
 import HeronCore
 import SwiftUI
+import HeronText
 
 struct SlackTaskComposer: View {
     let tasks: TasksStore
@@ -23,8 +24,8 @@ struct SlackTaskComposer: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
-                Button(saving ? "Checking Slack…" : "Add task") { Task { await create() } }
+                Button(words: "Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button(words: saving ? "Checking Slack…" : "Add task") { Task { await create() } }
                     .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

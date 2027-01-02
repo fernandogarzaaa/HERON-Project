@@ -139,12 +139,14 @@ struct HSegmentBar<Option: Hashable>: View {
     let title: (Option) -> String
     let isOn: (Option) -> Bool
     let pick: (Option) -> Void
+    var vertical = false
     @Environment(\.heronTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var mark
 
     var body: some View {
-        HStack(spacing: 2) {
+        let row = vertical ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+        row {
             ForEach(options, id: \.self) { option in
                 let on = isOn(option)
                 Button { pick(option) } label: {
@@ -169,6 +171,39 @@ struct HSegmentBar<Option: Hashable>: View {
         .background(RoundedRectangle(cornerRadius: Radius.control + 2, style: .continuous).fill(theme.raised))
         .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: options.first(where: isOn))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Choices side by side on every page, drawn as the switch in a place's header. Inside this app it stands in for the shared
+/// `HSegments`, which the iPhone keeps.
+struct HSegments<Value: Hashable>: View {
+    private let title: String
+    @Binding private var selection: Value
+    private let values: [Value]
+    private let showsTitle: Bool
+    private let name: (Value) -> String
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ title: String, selection: Binding<Value>, _ values: [Value], showsTitle: Bool = false, name: @escaping (Value) -> String) {
+        self.title = title
+        _selection = selection
+        self.values = values
+        self.showsTitle = showsTitle
+        self.name = name
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.s2) {
+            if showsTitle { Text(title).font(HeronFont.body).accessibilityHidden(true) }
+            // Below each other where the words don't fit beside each other.
+            ViewThatFits(in: .horizontal) { bar(vertical: false); bar(vertical: true) }
+        }
+        .opacity(enabled ? 1 : 0.5)
+        .accessibilityElement(children: .contain).accessibilityLabel(title)
+    }
+
+    private func bar(vertical: Bool) -> some View {
+        HSegmentBar(options: values, title: name, isOn: { $0 == selection }, pick: { selection = $0 }, vertical: vertical)
     }
 }
 

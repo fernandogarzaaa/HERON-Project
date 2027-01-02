@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 import HeronInspector
@@ -224,14 +225,14 @@ struct ChatView: View {
                                 Text("Paused · \(offer.model). Earlier text counts as new input. Heron will reserve \(TextRequestReview.usd(offer.reservedUsd)) against your cap.")
                                     .font(HeronFont.callout).fixedSize(horizontal: false, vertical: true)
                                 Spacer()
-                                Button("Continue") { Task { await chat.confirmTextRequest(offer) } }
+                                Button(words: "Continue") { Task { await chat.confirmTextRequest(offer) } }
                             }
                         } else {
                             Text("The time to continue this answer has expired.").font(HeronFont.callout)
                         }
                     }.frame(maxWidth: Spacing.chatColumn, alignment: .leading)
                 } else if chat.textModel != nil && chat.canSend {
-                    Button("Review a text-only answer with Continue…") { Task { await chat.reviewTextRequest() } }
+                    Button(words: "Review a text-only answer with Continue…") { Task { await chat.reviewTextRequest() } }
                         .help("Check the price for a Claude API answer that can resume if it stops early.")
                         .frame(maxWidth: Spacing.chatColumn, alignment: .leading)
                 }
@@ -411,7 +412,7 @@ struct ChatView: View {
                 } else {
                     Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
                 }
-                Text(chat.selectedAgentName).lineLimit(1).frame(maxWidth: 150, alignment: .leading)
+                Text(chat.selectedAgentName).font(HeronFont.callout).lineLimit(1).frame(maxWidth: 150, alignment: .leading)
             }
             .font(HeronFont.callout)
             .foregroundStyle(theme.ink)
@@ -717,11 +718,11 @@ private struct TextRequestReview: View {
             Text("Heron will reserve \(Self.usd(offer.reservedUsd)) against your cap for up to \(offer.outputLimit) output tokens and the input. The final estimate uses reported tokens.")
             Text("Claude’s storage rules for your model and account apply. Continue makes a separate paid request if the answer pauses. The option expires within 24 hours or when the core restarts.").foregroundStyle(.secondary)
             HStack {
-                Button("Cancel") { chat.dismissTextReview() }.keyboardShortcut(.cancelAction)
+                Button(words: "Cancel") { chat.dismissTextReview() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 TimelineView(.periodic(from: .now, by: 1)) { clock in
                     let expired = clock.date.timeIntervalSince1970 >= offer.expires
-                    Button(expired ? "Estimate expired" : "Send to Claude") { Task { await chat.confirmTextRequest(offer) } }
+                    Button(words: expired ? "Estimate expired" : "Send to Claude") { Task { await chat.confirmTextRequest(offer) } }
                         .disabled(expired || !chat.acceptsTextRequest)
                 }
             }

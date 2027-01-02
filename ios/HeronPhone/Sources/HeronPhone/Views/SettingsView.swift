@@ -192,7 +192,7 @@ struct Around: ViewModifier {
                 if let problem = model.problem {
                     HStack(alignment: .top, spacing: 10) {
                         Text(problem).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                        Button { model.problem = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close").padding(-12)
+                        Button { model.problem = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44).fixedPlace() }.accessibilityLabel("Close").padding(-12)
                     }
                     .foregroundStyle(Look.ink)
                     .padding(16)

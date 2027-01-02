@@ -49,6 +49,9 @@ extension DynamicTypeSize {
         default: self
         }
     }
+
+    /// From here on, words no longer fit beside each other as they do at the usual sizes.
+    var isLarge: Bool { self >= .xxxLarge }
 }
 
 extension UIContentSizeCategory {
@@ -71,6 +74,23 @@ private struct ComfortableText: ViewModifier {
 extension View {
     /// Once, around everything a window shows. Twice would make the words two steps larger.
     func comfortableText() -> some View { modifier(ComfortableText()) }
+
+    /// For a sign inside a button or tile of a fixed size. It grows with the words until it would leave its place.
+    func fixedPlace() -> some View { dynamicTypeSize(...DynamicTypeSize.xxxLarge) }
+
+    /// As many lines as a list has room for. Large words need more of them to say the same.
+    func lines(_ most: Int) -> some View { modifier(Lines(most: most)) }
+}
+
+extension EnvironmentValues {
+    /// Whether a wide button grows to the height of the one beside it.
+    @Entry var fillsHeight = false
+}
+
+private struct Lines: ViewModifier {
+    let most: Int
+    @Environment(\.dynamicTypeSize) private var size
+    func body(content: Content) -> some View { content.lineLimit(size.isLarge ? most * 3 : most) }
 }
 
 /// The app's name as the owner sees it. It is set once, in Signing.xcconfig.
@@ -103,13 +123,14 @@ struct Face: View {
 #endif
 struct WideButton: ButtonStyle {
     var quiet = false
+    @Environment(\.fillsHeight) private var fillsHeight
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold)).multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 38, maxHeight: fillsHeight ? .infinity : nil)
+            .padding(.horizontal, 12).padding(.vertical, 6)
             .foregroundStyle(quiet ? Look.ink : Look.onAccent)
             .background(quiet ? Look.window : Look.accent, in: .rect(cornerRadius: 14))
             .overlay { if quiet { RoundedRectangle(cornerRadius: 14).stroke(Look.hairline) } }

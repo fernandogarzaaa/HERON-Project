@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 struct WatchSettingsView: View {
@@ -18,7 +19,7 @@ struct WatchSettingsView: View {
             }
             if let error = watch.error {
                 Text(error).font(HeronFont.callout).foregroundStyle(theme.danger)
-                Button("Reload") { Task { await watch.load() } }.disabled(watch.saving)
+                Button(words: "Reload") { Task { await watch.load() } }.disabled(watch.saving)
             }
             Button("Forget earlier activity…") { confirmsForget = true }
                 .buttonStyle(HButtonStyle(.danger)).disabled(watch.saving)

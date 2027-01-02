@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Gives a sheet its own store, created once when the sheet opens.
@@ -28,25 +29,25 @@ struct IntelligenceExecutionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack { Text("Plans and evidence").font(HeronFont.plain(.title2)); Spacer(); Button("Done") { dismiss() } }
+            HStack { Text("Plans and evidence").font(HeronFont.plain(.title2)); Spacer(); Button(words: "Done") { dismiss() } }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let taskID {
                         Text("Prepare a plan, review every step and check, then choose Run. Asking for a proposal starts no work.").foregroundStyle(.secondary)
-                        Picker("Project", selection: $store.selectedProject) {
+                        HPicker("Project", selection: $store.selectedProject) {
                             Text("No project").tag(nil as Int?)
                             ForEach(store.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
                         }
                         TextField("Describe the proposed work", text: $instruction, axis: .vertical).lineLimit(2...4)
-                        Button("Propose plan") { Task { await store.propose(task: taskID, instruction: instruction) } }.disabled(instruction.isEmpty)
+                        Button(words: "Propose plan") { Task { await store.propose(task: taskID, instruction: instruction) } }.disabled(instruction.isEmpty)
                         DisclosureGroup("Create a manual draft") {
                             draftFields
-                            Button("Create draft") { Task { await store.createDraft(task: taskID, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
+                            Button(words: "Create draft") { Task { await store.createDraft(task: taskID, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
                         }
                     }
                     ForEach(store.executions.filter { taskID == nil || $0.task_id == taskID }) { execution in
                         Button { Task { await store.openExecution(id: execution.id) } } label: {
-                            HStack { Text("Task \(execution.task_id)"); Spacer(); Text(execution.phase.title) }
+                            HStack { Text("Task \(execution.task_id)"); Spacer(); Text(execution.phase.title) }.nativeWords()
                         }
                     }
                     if let detail = store.detail { executionDetail(detail) }
@@ -116,27 +117,27 @@ struct IntelligenceExecutionView: View {
                     Text(result.evidence_ref ?? "Evidence reference unavailable").font(HeronFont.caption).foregroundStyle(.secondary)
                 } else { Text("Not checked yet · Evidence unavailable").font(HeronFont.caption).foregroundStyle(.secondary) }
                 if check.requiresOwnerConfirmation && execution.phase != .draft {
-                    Button("Confirm this check myself") { Task { await store.executionAction(.confirm(execution.id, check.id)) } }
+                    Button(words: "Confirm this check myself") { Task { await store.executionAction(.confirm(execution.id, check.id)) } }
                 }
             }
         }
         if execution.phase.canEdit {
             DisclosureGroup("Edit draft and checks", isExpanded: $editing) {
                 draftFields
-                Button("Replace draft with these fields") { Task { await store.editDraft(id: execution.id, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
+                Button(words: "Replace draft with these fields") { Task { await store.editDraft(id: execution.id, body: plan.body(project: store.selectedProject)) } }.disabled(plan.problem != nil)
                 DisclosureGroup("Advanced workflow, inputs and checks") {
                     TextEditor(text: $advanced).font(HeronFont.caption.monospaced()).frame(minHeight: 130)
-                    Button("Load draft JSON") { advanced = IntelligenceJSON.object(["workflow": execution.workflow, "inputs": execution.inputs, "criteria": (try? JSONDecoder().decode(IntelligenceJSON.self, from: JSONEncoder().encode(execution.criteria))) ?? .array([])]).formatted }
-                    Button("Save advanced draft") { Task { await store.editDraftJSON(id: execution.id, text: advanced) } }.disabled(advanced.isEmpty)
+                    Button(words: "Load draft JSON") { advanced = IntelligenceJSON.object(["workflow": execution.workflow, "inputs": execution.inputs, "criteria": (try? JSONDecoder().decode(IntelligenceJSON.self, from: JSONEncoder().encode(execution.criteria))) ?? .array([])]).formatted }
+                    Button(words: "Save advanced draft") { Task { await store.editDraftJSON(id: execution.id, text: advanced) } }.disabled(advanced.isEmpty)
                 }
             }
-            Button("Run reviewed plan") { Task { await store.executionAction(.start(execution.id)) } }.disabled(store.busy)
+            Button(words: "Run reviewed plan") { Task { await store.executionAction(.start(execution.id)) } }.disabled(store.busy)
         }
         if execution.phase == .interrupted || execution.phase == .waiting_approval || execution.phase == .failed {
-            Button("Resume") { Task { await store.executionAction(.resume(execution.id)) } }.disabled(detail.hasUncertainEffects || detail.steps.contains { $0.phase == .failed } || store.busy)
+            Button(words: "Resume") { Task { await store.executionAction(.resume(execution.id)) } }.disabled(detail.hasUncertainEffects || detail.steps.contains { $0.phase == .failed } || store.busy)
         }
         if ![ExecutionPhase.verified, .completed, .cancelled, .failed].contains(execution.phase) {
-            Button("Cancel execution", role: .destructive) { Task { await store.executionAction(.cancel(execution.id)) } }
+            Button(words: "Cancel execution", role: .destructive) { Task { await store.executionAction(.cancel(execution.id)) } }
         }
         Text("Actual progress").font(HeronFont.headline)
         if detail.steps.isEmpty { Text("No step has run.").foregroundStyle(.secondary) }
@@ -147,7 +148,7 @@ struct IntelligenceExecutionView: View {
                 Text(step.evidence_ref ?? "Evidence reference unavailable").font(HeronFont.caption).foregroundStyle(.secondary)
                 if step.phase == .uncertain || step.phase == .failed {
                     Text(step.phase == .uncertain ? "Effect unknown. Resume is blocked." : "This step failed. Resume is blocked until you retry it.").foregroundStyle(.orange)
-                    Button("Review retry…") { retryAddress = step.address; showsRetry = true }
+                    Button(words: "Review retry…") { retryAddress = step.address; showsRetry = true }
                 }
                 if step.phase == .waiting { Text("Waiting for a decision. Check the Inbox for the actual approval request.").foregroundStyle(.secondary) }
             }
@@ -156,7 +157,7 @@ struct IntelligenceExecutionView: View {
             TextField("Recipe name", text: $recipeName)
             TextField("Description", text: $recipeDescription)
             TextField("When should someone use it?", text: $recipeWhen)
-            Button("Export recipe document") { Task { await store.saveRecipe(id: execution.id, name: recipeName, description: recipeDescription, when: recipeWhen) } }.disabled(recipeName.isEmpty)
+            Button(words: "Export recipe document") { Task { await store.saveRecipe(id: execution.id, name: recipeName, description: recipeDescription, when: recipeWhen) } }.disabled(recipeName.isEmpty)
             if let recipe = store.exportedRecipe {
                 Text(recipe).font(HeronFont.caption.monospaced()).textSelection(.enabled).lineLimit(12)
             }

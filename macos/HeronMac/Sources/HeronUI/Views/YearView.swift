@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import UniformTypeIdentifiers
 import HeronAvatar
@@ -36,10 +37,7 @@ struct YearView: View {
             HStack {
                 Text("Your year with Heron").font(HeronFont.title).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Picker("Year", selection: Binding(get: { store.year?.year ?? store.latestYear }, set: { year in Task { await store.loadYear(year) } })) {
-                    ForEach([store.thisYear - 1, store.thisYear], id: \.self) { Text(verbatim: String($0)).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                HSegments("Year", selection: Binding(get: { store.year?.year ?? store.latestYear }, set: { year in Task { await store.loadYear(year) } }), [store.thisYear - 1, store.thisYear]) { String($0) }.fixedSize()
             }
             .padding(Spacing.s5)
             content.frame(maxWidth: .infinity, maxHeight: .infinity)

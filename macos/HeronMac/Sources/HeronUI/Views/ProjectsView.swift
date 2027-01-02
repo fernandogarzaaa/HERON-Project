@@ -325,7 +325,7 @@ private struct ProjectPageView: View {
                 .accessibilityLabel("What should happen next?")
             HStack(spacing: Spacing.s3) {
                 if !agents.isEmpty {
-                    Picker("Who does it", selection: $agentID) {
+                    HPicker("Who does it", selection: $agentID) {
                         Text("\(model.agentName) picks who").tag(NamedAgent.defaultID)
                         ForEach(agents) { Text($0.name).tag($0.id) }
                     }

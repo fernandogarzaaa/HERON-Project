@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// The answers to an offer other than doing it.
@@ -11,7 +12,7 @@ struct DeclineOfferMenu: View {
             Button("Not now") { answer(.dismiss) }.buttonStyle(HButtonStyle(.secondary))
         } else {
             Button("Not now") { answer(.snooze) }.buttonStyle(HButtonStyle(.secondary))
-            Menu("More") {
+            Menu(words: "More") {
                 Button("Not useful") { answer(.dismiss) }
                 Divider()
                 Button("Don't suggest this again") { answer(.neverSource) }

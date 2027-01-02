@@ -255,6 +255,43 @@ final class ThemeTokenTests: XCTestCase {
         }
     }
 
+    /// macOS keeps its own controls at 13 points unless their label names a font, and a segmented control always.
+    @MainActor func testNativeControlsGrowWithTheTextSizeControl() {
+        defer { TestDefaults.removeAll() }
+        let preferences = DisplayPreferences(defaults: TestDefaults.make())
+        defer { preferences.textSize = .m }
+        func width(_ view: some View) -> CGFloat {
+            NSHostingView(rootView: HeronThemed(preferences: preferences) { view.fixedSize() }).fittingSize.width
+        }
+        let controls: [(String, () -> CGFloat)] = [
+            ("button", { width(Button(words: "Prepare the handoff now") {}) }),
+            ("menu", { width(Menu(words: "Prepare the handoff now") { Button("One") {} }) }),
+            ("pop-up", { width(HPicker("", selection: .constant(1)) { Text("Prepare the handoff now").tag(1) }.labelsHidden()) }),
+            ("segments", { width(HSegments("Filter", selection: .constant(1), [1, 2]) { $0 == 1 ? "Waiting for you" : "Everything else" }) }),
+        ]
+        for (name, control) in controls {
+            preferences.textSize = .m
+            let usual = control()
+            preferences.textSize = .xl
+            XCTAssertGreaterThan(control() / usual, 1.1, name)
+        }
+    }
+
+    /// A plain `Picker` keeps its small words at every text size.
+    func testScreensUseThePickersThatGrow() throws {
+        let mac = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shared = mac.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("shared")
+        let picker = try Regex(#"(?:^|[^\w.])Picker\("#)
+        for folder in [mac] + ["HeronAvatar", "HeronInspector", "HeronPractice", "HeronVisit"].map({ shared.appendingPathComponent($0) }) {
+            let sources = folder.appendingPathComponent("Sources")
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+            XCTAssertFalse(files.isEmpty, sources.path)
+            for file in files where try String(contentsOf: file, encoding: .utf8).contains(picker) {
+                XCTFail("\(file.lastPathComponent) has a plain Picker. Use HPicker, or HSegments for choices side by side.")
+            }
+        }
+    }
+
     /// The system's own styles are small on a Mac and never grow there.
     func testNoScreenUsesTheSystemsTextStyles() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

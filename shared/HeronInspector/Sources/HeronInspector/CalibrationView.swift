@@ -51,7 +51,7 @@ public struct DebuggerCalibrationView: View {
                 Text(verbatim: #"[{"item_id":"case-1","human":true,"judge":false}]"#)
                     .font(HeronText.caption.monospaced()).foregroundStyle(.secondary)
                     .textSelection(.enabled)
-                Button("Calculate agreement") {
+                Button(words: "Calculate agreement") {
                     fileError = nil
                     Task { await store.calibrate() }
                 }
@@ -60,7 +60,7 @@ public struct DebuggerCalibrationView: View {
                 if let error = store.calibrationError { Text(verbatim: error).foregroundStyle(.red) }
                 if let report = store.calibration {
                     CalibrationResults(report: report)
-                    Button("Export report…") { Task { await prepareExport() } }
+                    Button(words: "Export report…") { Task { await prepareExport() } }
                     Text("The file includes metrics and disagreement labels. It omits model output and critiques.")
                         .font(HeronText.footnote).foregroundStyle(.secondary)
                 }
@@ -122,20 +122,15 @@ private struct SavedLabels: View {
                             Text(verbatim: error).foregroundStyle(.secondary)
                         } else {
                             Text(item.passed ? "Judge passed" : "Judge failed").font(HeronText.caption)
-                            Picker("Your label", selection: Binding<Bool?>(
+                            HSegments("Your label", selection: Binding<Bool?>(
                                 get: { labels[index] },
                                 set: { store.setSavedLabel($0, at: index, in: eval) }
-                            )) {
-                                Text("Skip").tag(nil as Bool?)
-                                Text("Pass").tag(true as Bool?)
-                                Text("Fail").tag(false as Bool?)
-                            }
-                            .pickerStyle(.segmented)
+                            ), [nil, true, false], showsTitle: true) { $0.map { $0 ? "Pass" : "Fail" } ?? "Skip" }
                             .accessibilityLabel("Your label for \(item.itemId)")
                         }
                     }
                 }
-                Button(store.calibrationInput.isEmpty ? "Use these labels" : "Replace JSON with these labels") {
+                Button(words: store.calibrationInput.isEmpty ? "Use these labels" : "Replace JSON with these labels") {
                     do {
                         let rows = eval.results.enumerated().compactMap { index, item -> Label? in
                             guard let human = labels[index], item.error == nil else { return nil }

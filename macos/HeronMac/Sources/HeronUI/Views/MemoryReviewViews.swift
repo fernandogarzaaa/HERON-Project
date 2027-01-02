@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// The review sheet opened from the Memory screen: one memory at a time, with Confirm, Edit, Forget and Skip, its
@@ -16,10 +17,7 @@ struct MemoryReviewView: View {
             HStack {
                 Text("Review what \(agentName) remembers").font(HeronFont.title2).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Picker("Show", selection: Bindable(store).scope) {
-                    ForEach(MemoryReviewStore.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(store.isWorking || store.isEditing)
+                HSegments("Show", selection: Bindable(store).scope, MemoryReviewStore.Scope.allCases, name: \.rawValue).fixedSize().disabled(store.isWorking || store.isEditing)
                 .onChange(of: store.scope) { Task { await store.start() } }
             }
             Text(store.scope == .expired ? "These facts have expired. They stay here until you renew or forget them." : MemoryReviewCopy.intro(agentName: agentName))
