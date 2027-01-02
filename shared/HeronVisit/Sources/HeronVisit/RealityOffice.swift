@@ -246,7 +246,8 @@ public enum RealityOffice {
     private static func newspaper() -> Entity {
         let paper = Entity()
         paper.name = "newspaper"
-        paper.position = SIMD3(-0.02, OfficeInterior.desktop, -0.14)
+        // In front of the lamp, where neither the mug nor the folded letter covers it from Heron's usual camera.
+        paper.position = SIMD3(0.29, OfficeInterior.desktop, 0.20)
         paper.orientation = simd_quatf(angle: 0.22, axis: SIMD3(0, 1, 0))
         let sheet = OfficeColor(0xEFE8D8), ink = OfficeColor(0x8B857A), dark = OfficeColor(0x4A463F)
         for (index, shift) in [Float(0), 0.004].enumerated() {

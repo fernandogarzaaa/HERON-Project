@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import HeronPlaces
+import HeronText
 
 /// Focus timer and morning briefing, over the Office page.
 struct LivingWorldBar: View {
@@ -32,7 +33,7 @@ struct LivingWorldBar: View {
             }
         }
         .sceneBar()
-        .frame(maxWidth: 420)
+        .frame(maxWidth: HeronText.room(420))
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
             model.focus.refresh()

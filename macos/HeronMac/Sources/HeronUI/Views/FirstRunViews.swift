@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import HeronCore
+import HeronText
 
 // MARK: Chrome
 
@@ -247,7 +248,7 @@ struct AppearancePickers: View {
                                            image: style == .image ? DisplayPreferences.avatarImage() : nil)
                                 Text(style.title).font(HeronFont.sub).foregroundStyle(theme.ink)
                             }
-                            .padding(Spacing.s3).frame(width: 88)
+                            .padding(Spacing.s3).frame(width: HeronText.room(88))
                             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(selected ? theme.accentSoft : theme.surface))
                             .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                                 .stroke(selected ? theme.accent : theme.cardBorder, lineWidth: selected ? 2 : 1))

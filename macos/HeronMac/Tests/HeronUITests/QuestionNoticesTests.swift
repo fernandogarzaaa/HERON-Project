@@ -28,6 +28,18 @@ final class QuestionNoticesTests: XCTestCase {
         return model
     }
 
+    /// Past the setup, which shows a question by itself.
+    private func makeReadyModel() async throws -> AppModel {
+        let client = PreviewCoreClient()
+        try await client.setOnboarded()
+        let model = makeModel(client)
+        await model.bootstrap()
+        model.stopEvents()
+        model.selection = .today
+        recorder.posts = []
+        return model
+    }
+
     private func question(_ id: String = "q1", asker: String? = "Willow", quiet: Bool = false) -> ApprovalRequest {
         ApprovalRequest(id: id, tool: "shell", summary: "rm secret-plan.txt", risk: "exec", detail: "rm secret-plan.txt", alwaysRule: nil, canAlways: false,
                         canSession: false, tainted: false, outsideSource: nil, reason: nil, sessionID: "s", asker: asker, quiet: quiet)
@@ -55,7 +67,8 @@ final class QuestionNoticesTests: XCTestCase {
     }
 
     func test_quietHoursTakeTheSoundAway() async {
-        ask(makeModel(), question(quiet: true))
+        let model = makeModel()
+        ask(model, question(quiet: true))
         await settle { !recorder.posts.isEmpty }
         XCTAssertEqual(recorder.posts.map(\.quiet), [true])
     }
@@ -81,8 +94,8 @@ final class QuestionNoticesTests: XCTestCase {
         XCTAssertEqual(recorder.shown, [])
     }
 
-    func test_aQuestionNobodyAnsweredIsNotToldAgainAndLeadsToTheInbox() async {
-        let model = makeModel()
+    func test_aQuestionNobodyAnsweredIsNotToldAgainAndLeadsToTheInbox() async throws {
+        let model = try await makeReadyModel()
         ask(model, question())
         await settle { !recorder.posts.isEmpty }
         send(model, .approvalParked(id: "q1", parkedID: 1))
@@ -104,8 +117,8 @@ final class QuestionNoticesTests: XCTestCase {
         XCTAssertTrue(recorder.posts.first?.body.contains("Inbox") == true)
     }
 
-    func test_aClickOpensThatQuestion() async {
-        let model = makeModel()
+    func test_aClickOpensThatQuestion() async throws {
+        let model = try await makeReadyModel()
         ask(model, question())
         ask(model, question("q2"))
         await model.openQuestion("q2")
@@ -115,8 +128,8 @@ final class QuestionNoticesTests: XCTestCase {
         XCTAssertEqual(model.selection, .inbox)
     }
 
-    func test_aJobThatWaitsKeepsOneNotificationThatOpensItsStep() async {
-        let model = makeModel()
+    func test_aJobThatWaitsKeepsOneNotificationThatOpensItsStep() async throws {
+        let model = try await makeReadyModel()
         for _ in 0..<2 { send(model, .notification(title: "Weekly is waiting for your yes", body: "", parked: 1)) }
         XCTAssertEqual(Set(recorder.shown), ["heron.question.parked-1"], "the later one replaces the earlier")
         await model.openQuestion("parked-1")

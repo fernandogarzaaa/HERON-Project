@@ -741,24 +741,36 @@ struct MemoryView: View {
         }
     }
 
+    /// One row, or two where the window is too narrow for one.
     private var controls: some View {
-        HStack {
-            Picker("Filter", selection: Bindable(memory).filter) {
-                ForEach(MemoryStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            HStack(spacing: Spacing.s1) {
-                Image(systemName: "magnifyingglass").foregroundStyle(theme.ink3)
-                TextField("Search", text: Bindable(memory).query).textFieldStyle(.plain).focused($searchFocused)
-                    .onSubmit { Task { await memory.load() } }
-                    .accessibilityLabel("Search memories")
+        ViewThatFits(in: .horizontal) {
+            HStack { filterPicker; searchAndReview }
+            VStack(alignment: .leading, spacing: Spacing.s2) {
+                filterPicker
+                HStack { searchAndReview }
             }
-            .padding(6).frame(width: 180)
-            .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
-            Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0)
-            Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
-                .buttonStyle(HButtonStyle(.secondary))
-                .help("Review each memory \(model.agentName) keeps. Confirm, reword or forget it.")
         }
+    }
+
+    private var filterPicker: some View {
+        Picker("Filter", selection: Bindable(memory).filter) {
+            ForEach(MemoryStore.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+
+    @ViewBuilder private var searchAndReview: some View {
+        HStack(spacing: Spacing.s1) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.ink3)
+            TextField("Search", text: Bindable(memory).query).textFieldStyle(.plain).focused($searchFocused)
+                .onSubmit { Task { await memory.load() } }
+                .accessibilityLabel("Search memories")
+        }
+        .padding(6).frame(width: 180)
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
+        Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0)
+        Button(memory.unconfirmedCount > 0 ? "Review \(memory.unconfirmedCount) waiting…" : "Review…") { reviewing = true }
+            .buttonStyle(HButtonStyle(.secondary))
+            .help("Review each memory \(model.agentName) keeps. Confirm, reword or forget it.")
     }
 
     private func section(_ title: String, _ items: [Memory], checking: Bool) -> some View {
@@ -1168,6 +1180,7 @@ struct ActivityView: View {
                     .sheet(isPresented: $showsExecutions) { SheetStore(model: model) { IntelligenceExecutionView(store: $0) } }
                 Button("Always ask…") { showsAskRules = true }
                     .buttonStyle(HButtonStyle(.secondary))
+                    .fixedSize()
                     .help("Rules that make one action ask every time, in every mode.")
                 if activity.logIntact == true { Label("Log intact", systemImage: "checkmark.seal").font(HeronFont.sub).foregroundStyle(theme.ok) }
                 else if activity.logIntact == false { Label("Log was changed", systemImage: "exclamationmark.triangle").font(HeronFont.sub).foregroundStyle(theme.danger) }

@@ -1492,7 +1492,7 @@ struct LakeHome: View {
             savingOutfit = save
             Task {
                 guard savingOutfit == save else { return }
-                let kept = await model.wearEarnedHat(draft, agent: done.job.agent)
+                let kept = await model.wearHat(draft, agent: done.job.agent)
                 guard savingOutfit == save else { return }
                 savingOutfit = nil
                 guard kept, panel == .hat(done), draft.selection == model.visitSelection else { return }
