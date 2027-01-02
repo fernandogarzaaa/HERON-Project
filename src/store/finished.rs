@@ -72,7 +72,10 @@ impl Store {
             "SELECT f.session_id, s.title, f.agent, MAX(f.ts) FROM finished_jobs f JOIN sessions s ON s.id=f.session_id
              GROUP BY f.session_id ORDER BY MAX(f.ts) DESC, MAX(f.rowid) DESC LIMIT ?",
         )?;
-        let jobs = st.query_map([limit as i64], |r| Ok(FinishedJob { session_id: r.get(0)?, title: r.get(1)?, agent: r.get(2)?, at: r.get(3)? }))?.collect::<rusqlite::Result<_>>()?;
+        let mut jobs: Vec<FinishedJob> = st.query_map([limit as i64], |r| Ok(FinishedJob { session_id: r.get(0)?, title: r.get(1)?, agent: r.get(2)?, at: r.get(3)? }))?.collect::<rusqlite::Result<_>>()?;
+        for job in &mut jobs {
+            job.title = self.try_open_text(&job.title)?;
+        }
         Ok(jobs)
     }
 }

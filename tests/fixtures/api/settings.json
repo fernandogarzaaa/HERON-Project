@@ -27,6 +27,7 @@
   "cli_model": "",
   "cli_subscription": {},
   "conversations_expire_after_days": 0,
+  "privacy_mode": "shadow",
   "daemon_mode": "ask",
   "deny_local_ports": [],
   "egress": "allowlist",

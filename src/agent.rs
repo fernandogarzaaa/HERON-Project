@@ -1492,10 +1492,14 @@ impl Agent {
         let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let span = crate::trace::begin_routed_model(&self.store, &session.id, model, &self.llm.requested_provider(), Some(reason), tainted);
         let started = std::time::Instant::now();
+        let was_tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let result = match crate::model_policy::check_client(self.llm.as_ref()) {
-            Ok(()) => self.llm.chat(request, on_delta).await,
+            Ok(()) => crate::privacy::scope_taint(session.tainted.clone(), self.llm.chat(request, on_delta)).await,
             Err(error) => Err(error),
         };
+        if !was_tainted && session.tainted.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = self.store.kv_set(&format!("tainted:{}", session.id), "1");
+        }
         if let (Ok(reply), Some(run)) = (&result, current_run()) {
             run.state().actions.reply(&reply.message, self.depth == 0);
         }

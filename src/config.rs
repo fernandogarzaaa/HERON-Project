@@ -43,6 +43,9 @@ pub struct Config {
     /// OpenTelemetry export. Left out of `config.toml` while traces stay on this computer.
     #[serde(skip_serializing_if = "TraceConfig::is_default")]
     pub trace: TraceConfig,
+    /// Model-egress privacy layer (Phase 1 shadow mode by default). Left out of `config.toml` while default.
+    #[serde(skip_serializing_if = "crate::privacy::PrivacyConfig::is_default")]
+    pub privacy: crate::privacy::PrivacyConfig,
     #[serde(skip)]
     pub home: PathBuf,
     /// The standing rules as [`Config::read_saved`] read them from `config.toml`; None when these
@@ -673,6 +676,7 @@ impl Default for Config {
             inherit: InheritConfig::default(),
             axiom: crate::axiom::AxiomConfig::default(),
             trace: TraceConfig::default(),
+            privacy: crate::privacy::PrivacyConfig::default(),
             home: default_home(),
             loaded_rules: None,
             revision: 0,
@@ -1414,6 +1418,15 @@ impl Config {
     /// store cannot hold it, and for a home in the system's temporary folder, it is an owner-only
     /// `db.key` file in the Heron folder. Created once.
     pub fn database_key(home: &Path) -> Result<String> {
+        Self::database_key_inner(home, true)
+    }
+
+    /// Read the key already stored for encrypted data. Never creates a replacement key.
+    pub(crate) fn existing_database_key(home: &Path) -> Result<String> {
+        Self::database_key_inner(home, false)
+    }
+
+    fn database_key_inner(home: &Path, allow_create: bool) -> Result<String> {
         crate::test_isolation::refuse_real_data_dir(home);
         // macOS reports the same folder as /var and /private/var. The key must not change
         // between the path SQLite records and the path the caller used.
@@ -1481,6 +1494,12 @@ impl Config {
                 anyhow::bail!("could not read the database key from {}: {e}", file.display());
             }
             Err(_) => {}
+        }
+        if !allow_create {
+            anyhow::bail!("the database key is missing and the database contains encrypted text; refusing to create a new key");
+        }
+        if crate::store::has_encrypted_database(home)? {
+            anyhow::bail!("the database key is missing and the database contains encrypted text; refusing to create a new key");
         }
         let key = new_database_key();
         // A temporary home keeps the key beside its database, so both go when the folder does. In the

@@ -163,8 +163,10 @@ impl Store {
 
     pub(crate) fn set_compacted_summary(&self, session: &str, summary: &str, mask: &Mask) -> Result<()> {
         let mut db = self.db();
-        let tx = db.transaction()?;
-        if tx.execute("UPDATE sessions SET summary=? WHERE id=?", params![summary, session])? > 0 {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.check_private_overwrite(&tx, session, "summary")?;
+        let stored = self.seal_private_in(&tx, summary)?;
+        if tx.execute("UPDATE sessions SET summary=? WHERE id=?", params![stored, session])? > 0 {
             if mask.withheld.is_empty() {
                 tx.execute("DELETE FROM kv WHERE k='memory_summary:' || ?1", [session])?;
             } else {

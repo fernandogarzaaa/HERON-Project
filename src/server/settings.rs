@@ -97,6 +97,7 @@ pub(super) async fn get_settings(State(st): super::S) -> super::ApiResult {
     settings["read_replies_aloud"] = json!(cfg.agent.read_replies_aloud);
     settings["urgent_senders"] = json!(cfg.agent.urgent_senders);
     settings["conversations_expire_after_days"] = json!(cfg.conversations.expire_after_days);
+    settings["privacy_mode"] = json!(cfg.privacy.mode.as_str());
     Ok(Json(settings))
 }
 
@@ -430,6 +431,12 @@ pub(super) fn apply_settings(body: &Value, cfg: &mut Config) -> std::result::Res
         match v.as_u64() {
             Some(days @ (0 | 7 | 30 | 90)) => cfg.conversations.expire_after_days = days as u32,
             _ => return Err(super::bad("conversations_expire_after_days must be 0 (never), 7, 30 or 90.")),
+        }
+    }
+    if let Some(v) = body.get("privacy_mode") {
+        match v.as_str().and_then(crate::privacy::PrivacyMode::parse) {
+            Some(mode) => cfg.privacy.mode = mode,
+            None => return Err(super::bad("privacy_mode must be off, shadow, or enforce.")),
         }
     }
     if let Some(v) = body.get("agent_link").and_then(|v| v.as_bool()) {
