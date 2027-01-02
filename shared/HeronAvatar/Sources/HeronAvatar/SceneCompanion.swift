@@ -11,6 +11,7 @@ final class SceneCompanion {
     private let rest: [String: simd_float4x4]
     private let cover: Bool
     private var sources = [String: SCNNode]()
+    private var hold: Float = 0
 
     init?(style: CompanionStyle, look: AgentLook, film: Bool) {
         guard let skin = CompanionLibrary.skin(for: style.body, without: style.body.hiddenMaterial(look)),
@@ -60,6 +61,19 @@ final class SceneCompanion {
 
     var body: CompanionBody { style.body }
 
+    /// Where an open book is held, as seen from the root bone.
+    var bookPlace: SIMD3<Float> {
+        var place = style.body.bookHold.place
+        if style.accessories.contains(.scarf) { place.z += style.body.scarfRoom }
+        return style.position(place)
+    }
+
+    /// The arms come to the book, and go back when it is put away.
+    func read(_ reads: Bool, dt: Float, still: Bool) {
+        let goal: Float = reads ? 1 : 0
+        hold = still || abs(goal - hold) < 0.001 ? goal : hold + (goal - hold) * (1 - exp(-9 * dt))
+    }
+
     /// `meal` leads the head and the mouth of someone who eats.
     func step(meal: FeedingAct? = nil) {
         guard let head = sources["head"], let jaw = sources["jaw"],
@@ -80,6 +94,7 @@ final class SceneCompanion {
         pose.brow = pose.mouth - pose.blink - ears
         pose.left = limb("L", sign: -1)
         pose.right = limb("R", sign: 1)
+        pose.hold = hold
         meal?.lead(&pose, body: style.body)
         for (name, node) in skin.joints where name != "body" {
             guard let bind = rest[name] else { continue }

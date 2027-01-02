@@ -295,6 +295,26 @@ final class CompanionTests: XCTestCase {
         }
     }
 
+    func testABookIsInFrontOfTheChestAndLongArmsComeForwardToHoldIt() async throws {
+        for body in CompanionBody.allCases {
+            let hold = body.bookHold
+            XCTAssertGreaterThan(hold.place.z, body.binding.chest.z + 0.05, "\(body)")
+            XCTAssertLessThan(hold.place.y, body.binding.chest.y, "\(body)")
+            var pose = CompanionPose()
+            pose.hold = 1
+            for side in ["L", "R"] {
+                // A hand hangs below its shoulder.
+                let hand = pose.delta(for: "arm" + side, body: body) * SIMD4<Float>(0, -0.27, 0, 1)
+                guard body.freeLimbs else {
+                    XCTAssertEqual(hand.z, 0, accuracy: 0.001, "\(body)")
+                    continue
+                }
+                XCTAssertGreaterThan(hand.z, 0.07, "\(body)")
+                XCTAssertGreaterThan(side == "L" ? hand.x : -hand.x, 0, "\(body) \(side) comes in to the book")
+            }
+        }
+    }
+
     func testMeasuredCollarAndChestAnchorsAndFullWeightTuckBound() async throws {
         for body in CompanionBody.allCases {
             for point in [body.binding.collar, body.binding.chest] {

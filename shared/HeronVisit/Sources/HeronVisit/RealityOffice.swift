@@ -235,9 +235,14 @@ public enum RealityOffice {
         let glow = Entity()
         glow.name = "lamp-glow"
         glow.position = SIMD3(0.24, 0.98, -0.06)
-        var light = PointLightComponent(color: VisitPaint.rgb(1, 0.80, 0.55), intensity: 2_600)
+        var light = PointLightComponent(color: VisitPaint.rgb(1, 0.80, 0.55), intensity: 11_000)
         light.attenuationRadius = 1.6
         glow.components.set(light)
+        // The bulb itself, just over the lamp's own, so the shade is seen to be lit.
+        let bulb = ModelEntity(mesh: .generateSphere(radius: 0.026), materials: [UnlitMaterial(color: OfficeColor(0xFFE6B0).platformColor)])
+        bulb.name = "lamp-bulb"
+        bulb.position = SIMD3(0.296, 1.197, -0.247) - glow.position
+        glow.addChild(bulb)
         glow.isEnabled = false
         return glow
     }
