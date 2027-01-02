@@ -1819,9 +1819,13 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!(h.json("GET", &format!("/statements/{id}/2026-05"), Value::Null).await["rows"].as_array().unwrap().len(), 14);
         assert_eq!(h.json("POST", "/bills", json!({"statements": true})).await["statements"]["in_chat"], true);
         assert_eq!(h.json("POST", "/bills", json!({"days": 5})).await["statements"]["in_chat"], true, "another switch leaves it");
+        let mail = h.json("POST", "/bills", json!({"statements_mail": true})).await["statements"]["mail"].clone();
+        assert_eq!((&mail["on"], &mail["ready"], &mail["waiting"]), (&json!(true), &json!(false), &json!([])));
+        assert_eq!(h.send("POST", "/statement-mail", json!({"bank": "GCash", "password": "delacruz0002"})).await.status, 400, "nothing waits");
+        assert_eq!(h.json("DELETE", "/statement-mail/gone", Value::Null).await["statements"]["mail"]["left"], json!([]));
         assert_eq!(h.json("DELETE", &format!("/statements/{id}"), Value::Null).await["statements"]["accounts"], json!([]));
         assert_eq!(h.send("DELETE", &format!("/statements/{id}"), Value::Null).await.status, 404);
-        for path in ["/statements", "/statements/x", "/statements/x/2026-05", "/bills"] {
+        for path in ["/statement-mail", "/statement-mail/x", "/statements", "/statements/x", "/statements/x/2026-05", "/bills"] {
             for method in [axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::DELETE] {
                 assert!(!super::auth::another_device_may_call(&method, path), "{method} {path}");
             }

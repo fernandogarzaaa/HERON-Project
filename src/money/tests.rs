@@ -560,3 +560,126 @@ async fn microsoft_mail_is_searched_and_read_in_full() {
     let asked = r.llm.requests.lock().unwrap()[0].messages[0].text().to_string();
     assert!(asked.contains("Item M1") && !asked.contains("Item M2"), "the forged one is left out");
 }
+
+// ---- statements in the mail. Every one is made up. ----
+
+const LOCKED_WALLET: &[u8] = include_bytes!("../../tests/fixtures/documents/wallet_statement_locked.pdf");
+const BANK_CSV: &str = "Date,Description,Debit,Credit,Balance\n2026-05-02,Salary,,20000.00,20100.00\n2026-05-03,Groceries,1500.00,,18600.00\n";
+
+impl Rig {
+    fn mailed(&self, id: &str, from: &str, auth: &str, files: &[(&str, &[u8])]) {
+        use base64::Engine as _;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        let mut parts = vec![json!({"mimeType": "text/plain", "filename": "", "body": {"data": b64(b"Your statement is here.")}})];
+        for (n, (name, bytes)) in files.iter().enumerate() {
+            parts.push(json!({"mimeType": "application/octet-stream", "filename": name, "body": {"attachmentId": format!("a{n}"), "size": bytes.len()}}));
+            self.fake.api("access", &format!("{GMAIL}/{id}/attachments/a{n}"), json!({"data": b64(bytes)}));
+        }
+        self.fake.api("access", &format!("{GMAIL}/{id}"), json!({"id": id, "internalDate": ((now_ts() - 3600) * 1000).to_string(), "payload": {"mimeType": "multipart/mixed", "parts": parts,
+            "headers": [{"name": "From", "value": from}, {"name": "Authentication-Results", "value": format!("mx.google.com; {auth}")}]}}));
+    }
+    fn inbox_of(&self, ids: &[&str]) {
+        self.fake.api("access", GMAIL, json!({"messages": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}));
+    }
+    async fn look(&self) -> statement::mail::Shown {
+        statement::mail::look_soon(&self.app.store).unwrap();
+        self.app.money_tick_with(&ProviderHttp::Fake(self.fake.clone())).await.unwrap();
+        statement::mail::shown(&self.app)
+    }
+    async fn open(&self, bank: &str, password: &str) -> Result<statement::mail::Opened> {
+        self.app.open_statements_with(&ProviderHttp::Fake(self.fake.clone()), bank, password).await
+    }
+    fn accounts(&self) -> Vec<(String, usize)> {
+        statement::list(&self.app.store, &self.app.cfg().home).unwrap().iter().map(|a| (a.name.clone(), a.rows.len())).collect()
+    }
+    fn switch(&self, on: bool) {
+        save_settings(&self.app.store, &Settings { on: false, statements_mail: on, ..Settings::default() }).unwrap();
+        statement::mail::switched(&self.app.store).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn statements_in_the_mail_are_added_and_a_locked_one_waits_for_its_password() {
+    let r = rig(Provider::Google, &[]).await;
+    r.inbox_of(&["w", "b"]);
+    r.mailed("w", "GCash <noreply@mail.gcash.com>", "dmarc=pass header.from=mail.gcash.com", &[("logo.png", b"x"), ("history.pdf", LOCKED_WALLET)]);
+    r.mailed("b", "BDO <soa@bdo.com.ph>", "dmarc=pass header.from=bdo.com.ph", &[("May.csv", BANK_CSV.as_bytes())]);
+    r.switch(false);
+    r.look().await;
+    assert!(r.accounts().is_empty() && r.fake.requests_for(GMAIL).is_empty(), "nothing is looked at while it is off");
+    r.switch(true);
+    let shown = r.look().await;
+    assert_eq!(r.accounts(), [("BDO".to_string(), 2)], "{shown:?}");
+    assert_eq!(shown.waiting.iter().map(|w| (w.bank.as_str(), w.files)).collect::<Vec<_>>(), [("GCash", 1)]);
+    let query = r.fake.requests_for(GMAIL)[0]["q"].clone();
+    assert!(query.contains("has:attachment") && query.contains("from:gcash.com") && query.contains("-in:sent"), "{query}");
+    assert_eq!(r.open("GCash", "wrong1234").await.unwrap_err().to_string(), "That password opens none of these files.");
+    assert_eq!(r.open("BDO", "delacruz0002").await.unwrap_err().to_string(), "Nothing is waiting for this password.");
+    let opened = r.open("GCash", "delacruz0002").await.unwrap();
+    assert_eq!((opened.files, opened.payments, opened.wrong, opened.left), (1, 28, 0, 0));
+    assert_eq!(r.accounts(), [("BDO".to_string(), 2), ("GCash".to_string(), 28)]);
+    // Looked at once. Switched on again, everything is found again, and no payment counts twice.
+    let asked = r.fake.requests_for(&format!("{GMAIL}/b")).len();
+    assert!(r.look().await.waiting.is_empty());
+    assert_eq!(r.fake.requests_for(&format!("{GMAIL}/b")).len(), asked);
+    r.switch(true);
+    assert_eq!(r.look().await.waiting.len(), 1);
+    assert_eq!(r.accounts(), [("BDO".to_string(), 2), ("GCash".to_string(), 28)]);
+    r.switch(false);
+    assert!(statement::mail::shown(&r.app).waiting.is_empty(), "turned off, nothing waits");
+    assert_eq!(r.asked(), 0, "no model takes part");
+    let kept = r.app.store.kv_with_prefix("").unwrap();
+    assert!(!kept.iter().any(|(_, v)| v.contains("delacruz") || v.contains("Groceries")), "neither the password nor a payment can be read");
+}
+
+#[tokio::test]
+async fn a_file_from_someone_else_is_never_opened() {
+    let r = rig(Provider::Google, &[]).await;
+    r.switch(true);
+    r.inbox_of(&["forged", "unsure", "alike", "named"]);
+    let file: &[(&str, &[u8])] = &[("May.csv", BANK_CSV.as_bytes())];
+    r.mailed("forged", "BDO <soa@bdo.com.ph>", "dmarc=fail header.from=bdo.com.ph", file);
+    r.mailed("unsure", "BDO <soa@bdo.com.ph>", "spf=none", file);
+    r.mailed("alike", "BDO <soa@notbdo.com.ph>", "dmarc=pass header.from=notbdo.com.ph", file);
+    r.mailed("named", "\"soa@bdo.com.ph\" <x@evil.test>", "dmarc=pass header.from=evil.test", file);
+    let shown = r.look().await;
+    assert!(r.accounts().is_empty() && shown.waiting.is_empty());
+    assert_eq!(shown.left.len(), 1, "only the one that could not be checked is mentioned: {shown:?}");
+    for id in ["forged", "unsure", "alike", "named"] {
+        assert!(r.fake.requests_for(&format!("{GMAIL}/{id}/attachments/a0")).is_empty(), "{id} is not even fetched");
+    }
+    statement::mail::dismiss(&r.app.store, &shown.left[0].id).unwrap();
+    assert!(statement::mail::shown(&r.app).left.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_that_is_no_statement_is_named_and_one_odd_mail_holds_up_no_other() {
+    let r = rig(Provider::Google, &[]).await;
+    r.switch(true);
+    r.inbox_of(&["odd", "promo", "b"]);
+    r.fake.api_status("access", &format!("{GMAIL}/odd"), 500, json!({}));
+    r.mailed("promo", "BPI <news@bpi.com.ph>", "dmarc=pass header.from=bpi.com.ph", &[("rates.csv", b"Hello,world\n1,2\n")]);
+    r.mailed("b", "BDO <soa@bdo.com.ph>", "dmarc=pass header.from=bdo.com.ph", &[("May.csv", BANK_CSV.as_bytes())]);
+    let shown = r.look().await;
+    assert_eq!(r.accounts(), [("BDO".to_string(), 2)]);
+    assert_eq!((shown.left.len(), shown.left[0].bank.as_str()), (1, "BPI"));
+    assert!(shown.note.starts_with("Could not read mail"), "{}", shown.note);
+    r.look().await;
+    assert_eq!(r.fake.requests_for(&format!("{GMAIL}/odd")).len(), 2, "it is tried again");
+}
+
+#[tokio::test]
+async fn a_microsoft_mailbox_gives_its_files_too() {
+    use base64::Engine as _;
+    let r = rig(Provider::Microsoft, &[]).await;
+    r.switch(true);
+    let graph = "https://graph.microsoft.com/v1.0/me";
+    let at = chrono::DateTime::from_timestamp(now_ts() - 3600, 0).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    r.fake.api("access", &format!("{graph}/mailFolders/inbox/messages"), json!({"value": [{"id": "A/1=", "receivedDateTime": at}]}));
+    let mail = format!("{graph}/messages/A%2F1%3D");
+    r.fake.api("access", &mail, json!({"id": "A/1=", "receivedDateTime": at, "from": {"emailAddress": {"name": "BDO", "address": "soa@bdo.com.ph"}}, "internetMessageHeaders": [{"name": "Authentication-Results", "value": "spf=pass; dmarc=pass action=none header.from=bdo.com.ph"}]}));
+    r.fake.api("access", &format!("{mail}/attachments"), json!({"value": [{"id": "F/1", "name": "May.csv", "size": 90}]}));
+    r.fake.api("access", &format!("{mail}/attachments/F%2F1"), json!({"contentBytes": base64::engine::general_purpose::STANDARD.encode(BANK_CSV)}));
+    let shown = r.look().await;
+    assert_eq!(r.accounts(), [("BDO".to_string(), 2)], "{shown:?}");
+}

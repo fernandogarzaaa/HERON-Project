@@ -166,6 +166,38 @@ final class BillsStoreTests: XCTestCase {
         XCTAssertEqual(BillRequest.statementRows("a/1", month: "2026-05").wire.path, "/statements/a%2F1/2026-05")
     }
 
+    func test_lockedFilesFromTheMailAreOpenedAndTheirPasswordForgotten() async throws {
+        let mail = #"{"on":true,"ready":true,"looked_at":1767300000,"note":"","waiting":[{"bank":"GCash","files":3,"at":1767200000}],"left":[{"id":"f1","bank":"BPI","at":1767100000,"why":"Not a statement."}]}"#
+        let answer = Data(#"{"bills":[],"a_month":[],"on":false,"days":3,"can_read_mail":true,"looked_at":0,"note":"","statements":{"accounts":[],"in_chat":false,"problem":null,"mail":\#(mail)},"opened":{"files":2,"payments":28,"left":0,"wrong":1,"more":0}}"#.utf8)
+        let sent = BillsSent()
+        let store = makeStore { request in
+            await sent.add(request)
+            return answer
+        }
+        await store.setStatementsFromMail(true)
+        XCTAssertEqual(store.list.statements?.mail?.waiting.first?.files, 3)
+        XCTAssertEqual(store.list.statements?.mail?.left.first?.bank, "BPI")
+        store.filePasswords["GCash"] = "delacruz0002"
+        await store.openStatements("GCash")
+        XCTAssertNil(store.fileProblems["GCash"])
+        XCTAssertNil(store.filePasswords["GCash"])
+        XCTAssertEqual(store.mailNote, "Opened 2 statements from GCash and added 28 payments. 1 file needs another password.")
+        let open = BillRequest.openStatements(bank: "GCash", password: StatementPassword("delacruz0002"))
+        let requests = await sent.all
+        XCTAssertEqual(requests, [.statementsFromMail(true), open, .list])
+        XCTAssertFalse("\(open)".contains("delacruz"), "a printed request does not show the password")
+        XCTAssertEqual(open.wire.path, "/statement-mail")
+    }
+
+    func test_aWrongPasswordForTheMailsFilesStaysToBeCorrected() async throws {
+        let store = makeStore { _ in throw CoreError.failed("That password opens none of these files.") }
+        store.filePasswords["BDO"] = "wrong"
+        await store.openStatements("BDO")
+        XCTAssertNotNil(store.fileProblems["BDO"])
+        XCTAssertEqual(store.filePasswords["BDO"], "wrong")
+        XCTAssertNil(store.openingStatements)
+    }
+
     func test_aStatementThatIsRefusedKeepsWhatWasTyped() async throws {
         let store = makeStore { _ in throw CoreError.failed("That password doesn't open this file.") }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("statement-\(UUID().uuidString).csv")

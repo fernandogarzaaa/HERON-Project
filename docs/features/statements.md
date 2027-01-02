@@ -2,9 +2,27 @@
 
 See what came in and went out of your Philippine bank and e-wallet accounts, month by month. It is on the **Bills** page, under **Statements**.
 
-Banks and e-wallets in the Philippines don't let an ordinary person's app connect to their account, and GCash and Maya forbid robots. So Heron reads the statement they give you. It never signs in to your bank.
+Banks tell you never to share your login, and GCash and Maya forbid robots. So Heron never signs in to your bank. It reads the statements they send you, from your mail or as a file you add.
 
-## Adding a statement
+## From your mail
+
+Turn on **Add statements from my mail**. It is off at first.
+
+Every hour, Heron looks for PDF and CSV files that came from these banks and e-wallets, up to 13 months back: GCash, Maya, GrabPay, BDO, BPI, Metrobank, UnionBank, Landbank, GoTyme, MariBank, Security Bank, RCBC, PNB, China Bank, EastWest, PSBank, DBP, CIMB and Tonik.
+
+- A file that is not locked is added by itself.
+- A locked one waits. Heron tells you, and you type its password on the Bills page. One password opens all waiting files of that bank that it fits, up to 12 at a time. It is not kept, so Heron asks again for the next one.
+- A file Heron can't read as a statement is listed under **Files Heron did not add**, with the reason.
+
+Heron opens a file only when your mail server confirmed that the mail is from the bank. It can't change, send or delete mail. No AI sees these mails or files.
+
+This works with Gmail, Outlook and mailboxes with an app password that you connected to Heron. The Mail app on your Mac alone is not enough. For an app password mailbox, Heron looks in the inbox only and can't fetch mail above about 5 MB.
+
+All statements a bank sends you go into one account with the bank's name. If you have two accounts there and want them apart, add their files yourself under two names.
+
+Some banks only mail you that a statement is ready, without the file. Download that one and add it yourself.
+
+## Adding a file yourself
 
 1. Get the statement as a PDF or CSV. In GCash, open **Transactions**, then **Request transaction history**. It comes by mail. Banks send theirs by mail or offer it on their website.
 2. On the **Bills** page, type the file's password if it is locked. The mail with the statement says how the password is made. For GCash it is your last name in small letters and the last 4 digits of your number.
@@ -20,7 +38,7 @@ Each account has its months, with the money in and the money out. Open a month t
 
 Heron checks each payment of a PDF against the balance after it. A payment that doesn't fit is shown, marked "in or out not known", and left out of the sums. If most don't fit, Heron adds nothing and says so.
 
-Heron has been tried with made-up statements only. Compare the first one you add with the file, and [tell us](https://github.com/fernandogarzaaa/HERON-Project/issues) if a bank's layout can't be read. Don't send us the statement.
+Heron has been tried with made-up statements and mail only. Compare the first one you add with the file, and [tell us](https://github.com/fernandogarzaaa/HERON-Project/issues) if a bank's layout can't be read. Don't send us the statement.
 
 ## Asking about it
 
@@ -36,4 +54,4 @@ Only this computer can add or see statements on the page, not a paired phone. If
 
 ## Not yet
 
-Card statements that show no balance after each payment, scanned statements, Excel files, and statements read straight from your mail. Heron can't show live balances, pay or move money.
+Card statements that show no balance after each payment, scanned statements and Excel files. Heron can't show live balances, pay or move money.

@@ -1735,6 +1735,28 @@ test('a statement is added with its password, and a month shows its payments', a
   assert.match(get('st-accounts').textContent, /5,000.00 in/);
   assert.match(get('st-accounts').textContent, /out .*99.00, Load <b>/);
 });
+test('locked statements from the mail are opened with a password that is sent once', async () => {
+  const mail = { on: false, ready: true, looked_at: 0, note: '', waiting: [], left: [] };
+  const page = (m, more) => ({ on: false, can_read_mail: true, days: 3, a_month: [], bills: [], statements: { accounts: [], in_chat: false, problem: null, mail: { ...mail, ...m } }, ...more });
+  const waiting = [{ bank: 'GCash', files: 3, at: 1767200000 }], left = [{ id: 'f1', bank: 'BPI', at: 1767100000, why: 'Not a <b>statement.' }];
+  const routes = { 'GET /bills': page({}), 'POST /bills': page({ on: true, waiting, left }), 'POST /statement-mail': { error: 'That password opens none of these files.' }, 'DELETE /statement-mail/f1': page({ on: true, waiting }) };
+  const { show, get, sent } = await openApp(routes);
+  await show('bills');
+  get('st-mail').checked = true;
+  await get('st-mail').onchange({ target: get('st-mail') });
+  assert.deepEqual(sent('POST /bills').at(-1), { statements_mail: true });
+  assert.match(get('st-waiting').textContent, /GCash: 3 statements locked/);
+  assert.match(get('st-left-list').textContent, /BPI, .*: Not a <b>statement\./);
+  const form = () => get('st-waiting').querySelectorAll('form')[0], press = () => form().onsubmit({ preventDefault() {} });
+  form().querySelector('input').value = 'delacruz0002';
+  await press();
+  assert.match(get('st-waiting').textContent, /opens none/);
+  routes['POST /statement-mail'] = page({ on: true }, { opened: { files: 2, payments: 28, left: 0, wrong: 1, more: 0 } });
+  await press();
+  assert.deepEqual(sent('POST /statement-mail').at(-1), { bank: 'GCash', password: 'delacruz0002' });
+  assert.match(get('st-mail-note').textContent, /Opened 2 statements from GCash and added 28 payments\. 1 file needs another password\./);
+  assert.equal(get('st-waiting').textContent, '');
+});
 const permission = setting => ({ name: 'shell', about: 'Run a command', setting, always_safe: false });
 
 test('a rejected permission restores the last saved value and explains why', async () => {

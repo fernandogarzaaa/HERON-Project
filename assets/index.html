@@ -916,6 +916,12 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p class="st">See what came in and went out of your Philippine bank and e-wallet accounts, such as GCash, Maya, BDO or BPI. Add the PDF or CSV they send you.</p>
     <div id="st-accounts"></div>
     <div class="src">
+      <label class="pick"><input type="checkbox" id="st-mail"><div>Add statements from my mail<span>Heron looks through the last 13 months for PDF and CSV files from banks and e-wallets such as GCash, Maya, BDO, BPI, Metrobank, UnionBank and Landbank. It opens one only when your mail server confirmed the sender. No AI sees these mails or files.</span></div></label>
+      <p class="st" id="st-mail-note" role="status"></p>
+      <div id="st-waiting"></div>
+      <details id="st-left" hidden><summary>Files Heron did not add</summary><div id="st-left-list"></div></details>
+    </div>
+    <div class="src">
       <label class="field"><span>Statement (PDF or CSV)</span><input type="file" id="st-file" accept=".pdf,.csv,.tsv,application/pdf,text/csv"></label>
       <label class="field"><span>Password, if the file is locked</span><input type="password" id="st-password" autocomplete="off"></label>
       <p class="st">The mail with your statement says how its password is made. For GCash it’s your last name in small letters and the last 4 digits of your number. Never type your MPIN, a one-time code or your bank sign-in here.</p>
@@ -3540,7 +3546,7 @@ $('#fu-forget').onclick = () => { if (confirm('Remove all follow-ups found in yo
 $('#fu-wait').onchange = e => fu.save({ wait_days: Number(e.target.value) });
 
 // ----- bills -----
-const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget'), $('#st-chat')], $('#bl-err'), drawBills);
+const bl = mailList('/bills', [$('#bl-on'), $('#bl-days'), $('#bl-forget'), $('#st-chat'), $('#st-mail')], $('#bl-err'), drawBills);
 const blDay = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric', year: d.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric' });
 const blMoney = m => { try { return new Intl.NumberFormat([], { style: 'currency', currency: m.currency }).format(m.cents / 100); } catch (e) { return `${m.currency} ${(m.cents / 100).toFixed(2)}`; } };
 const blEvery = { week: ' a week', month: ' a month', quarter: ' every 3 months', year: ' a year' };
@@ -3614,6 +3620,39 @@ function drawStatements(s) {
   $('#st-chat').checked = !!s.in_chat;
   $('#st-accounts').replaceChildren(...s.accounts.map(statementCard));
   if (s.problem) $('#st-accounts').append(el('p', 'blank', s.problem));
+  const m = s.mail || { waiting: [], left: [] };
+  $('#st-mail').checked = !!m.on; $('#st-mail').disabled = !m.on && !m.ready;
+  say($('#st-mail-note'), !m.ready ? CONNECT_MAIL + ' The Mail app alone is not enough, because Heron can’t see its attached files.' : !m.on ? '' : m.note || (m.looked_at ? `Last looked ${fmtTime(m.looked_at)}.` : 'The first look starts within a few minutes.'));
+  $('#st-waiting').replaceChildren(...m.waiting.map(statementLock));
+  $('#st-left').hidden = !m.left.length; $('#st-left-list').replaceChildren(...m.left.map(statementLeft));
+}
+// Files of one bank that wait for their password. It is sent once and kept nowhere.
+function statementLock(w) {
+  const box = el('form', 'src'), err = el('div', 'fail'), l = el('label', 'field'), pass = el('input'), open = el('button', 'btn', 'Open'), files = w.files === 1 ? '1 statement' : `${w.files} statements`;
+  err.hidden = true; err.setAttribute('role', 'alert'); pass.type = 'password'; pass.autocomplete = 'off'; open.type = 'submit'; open.setAttribute('aria-label', `Open ${files} from ${w.bank}`);
+  l.append(el('span', '', 'Password of the file, not of your account'), pass);
+  box.append(el('h4', '', `${w.bank}: ${files} locked`), el('p', 'st', `The newest came on ${fmtTime(w.at)}. That mail says how the password is made.`), l, open, err);
+  box.onsubmit = async e => {
+    e.preventDefault(); say(err, '');
+    if (!pass.value) { say(err, 'Type the password first.'); return; }
+    open.disabled = true; open.textContent = 'Opening…';
+    try { const all = await api('/statement-mail', { method: 'POST', body: { bank: w.bank, password: pass.value } }); pass.value = ''; bl.replace(all); say($('#st-mail-note'), statementsOpened(w.bank, all.opened)); }
+    catch (x) { say(err, x.message); open.disabled = false; open.textContent = 'Open'; }
+  };
+  return box;
+}
+function statementsOpened(bank, o) {
+  const n = (count, one) => `${count} ${one}${count === 1 ? '' : 's'}`, words = [];
+  if (o.files) words.push(`Opened ${n(o.files, 'statement')} from ${bank} and added ${n(o.payments, 'payment')}.`);
+  if (o.wrong) words.push(`${n(o.wrong, 'file')} ${o.wrong === 1 ? 'needs' : 'need'} another password.`);
+  if (o.left) words.push(`${n(o.left, 'file')} could not be read as a statement.`);
+  if (o.more) words.push(`${n(o.more, 'more file')} ${o.more === 1 ? 'waits' : 'wait'}. Type the password again to open ${o.more === 1 ? 'it' : 'them'}.`);
+  return words.join(' ');
+}
+function statementLeft(f) {
+  const row = el('div', 'row'), hide = el('button', 'btn quiet', 'Hide'); hide.type = 'button'; hide.setAttribute('aria-label', `Hide the file from ${f.bank}`);
+  hide.onclick = async () => { hide.disabled = true; try { bl.replace(await api('/statement-mail/' + f.id, { method: 'DELETE' })); } catch (e) { say($('#bl-err'), e.message); hide.disabled = false; } };
+  row.append(el('p', 'st', `${f.bank}, ${fmtTime(f.at)}: ${f.why}`), hide); return row;
 }
 function statementCard(a) {
   const box = el('div', 'src'), err = el('div', 'fail'), row = el('div', 'row'), sum = cents => blMoney({ cents, currency: a.currency });
@@ -3662,6 +3701,7 @@ $('#st-add').onclick = async () => {
   add.disabled = false;
 };
 $('#st-chat').onchange = e => bl.save({ statements: e.target.checked });
+$('#st-mail').onchange = e => bl.save({ statements_mail: e.target.checked });
 
 // ----- onboarding -----
 const SOURCES = {

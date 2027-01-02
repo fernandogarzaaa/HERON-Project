@@ -21,6 +21,62 @@ public struct StatementFile: Sendable, Equatable, CustomStringConvertible, Custo
     public var customMirror: Mirror { Mirror(self, children: []) }
 }
 
+/// The password of a statement file. Printing it shows nothing of it.
+public struct StatementPassword: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var text: String
+    public init(_ text: String) { self.text = text }
+    public var description: String { "StatementPassword" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: []) }
+}
+
+/// Locked files of one bank, found in the mail.
+public struct StatementsWaiting: Sendable, Equatable, Decodable, Identifiable {
+    public var bank: String
+    public var files: Int
+    /// When the newest was sent.
+    public var at: Int
+    public var id: String { bank }
+}
+
+/// A file Heron found and did not add.
+public struct StatementLeft: Sendable, Equatable, Decodable, Identifiable {
+    public var id: String
+    public var bank: String
+    public var at: Int
+    public var why: String
+}
+
+/// Statements found in the mail.
+public struct StatementMail: Sendable, Equatable, Decodable {
+    public var on: Bool
+    /// An account whose attached files Heron can read is connected.
+    public var ready: Bool
+    public var lookedAt: Int
+    public var note: String
+    public var waiting: [StatementsWaiting]
+    public var left: [StatementLeft]
+}
+
+/// What came of opening locked files.
+public struct StatementsOpened: Sendable, Equatable, Decodable {
+    public var files: Int
+    public var payments: Int
+    public var left: Int
+    public var wrong: Int
+    public var more: Int
+
+    public func text(_ bank: String) -> String {
+        func count(_ n: Int, _ one: String) -> String { "\(n) \(one)\(n == 1 ? "" : "s")" }
+        var parts: [String] = []
+        if files > 0 { parts.append("Opened \(count(files, "statement")) from \(bank) and added \(count(payments, "payment")).") }
+        if wrong > 0 { parts.append("\(count(wrong, "file")) \(wrong == 1 ? "needs" : "need") another password.") }
+        if left > 0 { parts.append("\(count(left, "file")) could not be read as a statement.") }
+        if more > 0 { parts.append("\(count(more, "more file")) \(more == 1 ? "waits" : "wait"). Type the password again to open \(more == 1 ? "it" : "them").") }
+        return parts.joined(separator: " ")
+    }
+}
+
 /// What came in and went out in one month.
 public struct StatementMonth: Sendable, Equatable, Decodable, Identifiable {
     /// YYYY-MM.
@@ -69,6 +125,8 @@ public struct StatementList: Sendable, Equatable, Decodable {
     public var inChat: Bool
     /// Why they can't be shown, when they can't.
     public var problem: String?
+    /// Missing from a core that can't look for them in the mail yet.
+    public var mail: StatementMail?
 }
 
 /// What came of a file.
@@ -92,6 +150,11 @@ public extension CoreClientProtocol {
     func addStatement(_ file: StatementFile) async throws -> StatementAdded {
         struct Answer: Decodable { var added: StatementAdded }
         return try CoreWire.decoder().decode(Answer.self, from: try await bills(.addStatement(file))).added
+    }
+
+    func openStatements(_ bank: String, password: String) async throws -> StatementsOpened {
+        struct Answer: Decodable { var opened: StatementsOpened }
+        return try CoreWire.decoder().decode(Answer.self, from: try await bills(.openStatements(bank: bank, password: StatementPassword(password)))).opened
     }
 
     func statementRows(_ account: String, month: String) async throws -> [StatementRow] {
