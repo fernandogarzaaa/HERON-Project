@@ -9,7 +9,7 @@ on:
         required: true
         default: v0.4.2
       before:
-        description: "An older release to install and use first, then update (optional)"
+        description: "An older release to install and use first, then update (optional). Not with a commit: an update needs the signed file"
         default: ""
       button:
         description: "With before: update with Heron's own button. The newest release must be public"
