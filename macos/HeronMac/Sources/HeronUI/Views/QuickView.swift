@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// What is inside the Quick Heron panel. The panel itself is transparent and taller than this, so the card can grow

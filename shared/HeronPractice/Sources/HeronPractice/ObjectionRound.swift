@@ -41,7 +41,7 @@ struct ObjectionRound: View {
             case .waiting(let text):
                 Text(text)
                 ProgressView("Waiting for Vesper…")
-                Button("Stop waiting") {
+                Button(words: "Stop waiting") {
                     stage = .drafting
                     issue = "The request was sent. Your provider may still charge for it."
                 }
@@ -50,14 +50,14 @@ struct ObjectionRound: View {
                 Text(answer).textSelection(.enabled)
                 Text(live ? "Vesper · AI" : "Practice buyer · Scripted").font(HeronText.headline)
                 Text(reply).textSelection(.enabled)
-                Button("Try another response") {
+                Button(words: "Try another response") {
                     stage = .drafting
                     draft = ""
                 }
                 Divider()
-                Button("Mark mastered") { Task { await mark(.mastered) } }
+                Button(words: "Mark mastered") { Task { await mark(.mastered) } }
                     .buttonStyle(.borderedProminent)
-                Button(remaining == 1 ? "Repeat this card" : "Repeat after the other cards") {
+                Button(words: remaining == 1 ? "Repeat this card" : "Repeat after the other cards") {
                     Task { await mark(.repeatSoon) }
                 }
                 .buttonStyle(.bordered)
@@ -85,7 +85,7 @@ struct ObjectionRound: View {
         let long = text.unicodeScalars.count > 6_000
         if long { Text("Shorten the answer to 6,000 characters.").foregroundStyle(.red) }
         if let issue { Text(issue).foregroundStyle(.red) }
-        Button("Reply offline") {
+        Button(words: "Reply offline") {
             typing = false
             issue = nil
             stage = .response(answer: text, reply: card.scriptedReply(to: text), live: false)
@@ -95,7 +95,7 @@ struct ObjectionRound: View {
         Text("The offline buyer uses written prompts. Try asking about cost, timing or proof.")
             .font(HeronText.callout).foregroundStyle(.secondary)
         if store?.canAskAboutCards == true {
-            Button("Preview with my AI account…") {
+            Button(words: "Preview with my AI account…") {
                 typing = false
                 issue = nil
                 stage = .preview(text)
@@ -109,9 +109,9 @@ struct ObjectionRound: View {
         Text(answer).textSelection(.enabled)
         Text("Your Mac sends the objection, its context and this response to your AI provider for one reply. Your provider may charge your account. No credits are included.")
             .font(HeronText.callout)
-        Button("Back to editing") { stage = .drafting }
+        Button(words: "Back to editing") { stage = .drafting }
         if store?.canAskAboutCards == true {
-            Button("Send to my provider") { stage = .waiting(answer) }.buttonStyle(.bordered)
+            Button(words: "Send to my provider") { stage = .waiting(answer) }.buttonStyle(.bordered)
         } else {
             Text("Connect to your Mac to use your AI provider.").foregroundStyle(.secondary)
         }

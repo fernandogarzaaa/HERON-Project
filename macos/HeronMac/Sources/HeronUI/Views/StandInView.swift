@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Sentences about the score, apart from the view so that tests can read them.

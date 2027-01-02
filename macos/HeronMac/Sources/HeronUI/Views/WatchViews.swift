@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 struct WatchSettingsView: View {

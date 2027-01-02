@@ -22,7 +22,7 @@ struct VocabularyView: View {
                 HStack {
                     Button("Check with microphone", systemImage: "mic") { Task { await store.checkWords() } }
                         .disabled(phrases.terms.isEmpty || store.isLoading)
-                    Button("Clear") { store.vocabulary = "" }.disabled(store.vocabulary.isEmpty)
+                    Button(words: "Clear") { store.vocabulary = "" }.disabled(store.vocabulary.isEmpty)
                 }
                 if let heard = store.trialText {
                     let matches = phrases.matches(heard)

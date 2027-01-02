@@ -1,6 +1,7 @@
 import AppKit
 import HeronCore
 import SwiftUI
+import HeronText
 
 struct LibrarySection: View {
     let model: AppModel

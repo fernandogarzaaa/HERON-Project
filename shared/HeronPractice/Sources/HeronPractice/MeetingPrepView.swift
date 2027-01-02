@@ -10,7 +10,7 @@ struct MeetingPrepButton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { picking = true } label: {
-                Label("Prepare for a meeting", systemImage: "calendar")
+                Label("Prepare for a meeting", systemImage: "calendar").nativeWords()
             }
             .buttonStyle(.bordered)
             Text("Choose titles and dates from your Mac’s calendar and open tasks. Review what to share before you start.")
@@ -44,7 +44,7 @@ private struct MeetingPrepView: View {
                     choices(options)
                 } else if failed {
                     Text("Couldn’t load meetings and tasks from your Mac. Check your connection and try again.")
-                    Button("Try again") { attempt += 1 }
+                    Button(words: "Try again") { attempt += 1 }
                 } else {
                     ProgressView("Reading titles and dates from your Mac…")
                 }
@@ -55,16 +55,16 @@ private struct MeetingPrepView: View {
             .navigationTitle(preview ? "Review the topic" : "Prepare for a meeting")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(words: "Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if preview {
-                        Button("Use topic") {
+                        Button(words: "Use topic") {
                             if store.useMeeting(text) { dismiss() }
                         }
                         .disabled(!store.canPrepareMeeting || trimmed.isEmpty || trimmed.unicodeScalars.count > 4_000)
                     } else if let options {
-                        Button("Preview") {
+                        Button(words: "Preview") {
                             guard let draft = selection.preview(in: options) else { return }
                             text = draft
                             preview = true
@@ -92,7 +92,7 @@ private struct MeetingPrepView: View {
             }
         } else {
             Section("Meeting in the next seven days") {
-                Picker("Meeting", selection: $selection.meeting) {
+                HPicker("Meeting", selection: $selection.meeting) {
                     Text("Choose a meeting").tag(nil as Int?)
                     ForEach(options.meetings.indices, id: \.self) { i in
                         let meeting = options.meetings[i]
@@ -153,7 +153,7 @@ private struct MeetingPrepView: View {
         Section {
             Text("Use topic replaces your current topic and selects Hard talk. Only this text becomes the topic. Your provider receives it when you start. No meetings or tasks change.")
                 .foregroundStyle(.secondary)
-            Button("Discard edits and change selection") {
+            Button(words: "Discard edits and change selection") {
                 text = ""
                 preview = false
             }

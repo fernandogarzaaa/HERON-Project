@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Schedules › Watch a page. First Heron looks at the page, then the owner says what to wait for and

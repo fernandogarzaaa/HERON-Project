@@ -1,5 +1,6 @@
 import HeronCore
 import SwiftUI
+import HeronText
 
 // MARK: Telegram
 

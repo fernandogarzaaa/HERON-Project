@@ -1,6 +1,7 @@
 import HeronAvatar
 import HeronVisit
 import SwiftUI
+import HeronText
 
 /// Travel, Dress-Up, and Feed on the Mac office stage. The controls stay on the page, not in a new sidebar tab.
 struct MacVisitControls: View {

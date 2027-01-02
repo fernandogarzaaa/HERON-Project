@@ -1,6 +1,7 @@
 import HeronCore
 import HeronInspector
 import SwiftUI
+import HeronText
 
 @MainActor @Observable
 final class ModelTrialStore {

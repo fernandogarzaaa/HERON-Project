@@ -27,7 +27,7 @@ public struct ScanReviewView: View {
                 case .reading:
                     VStack(spacing: 18) {
                         ProgressView("Reading on this device…")
-                        Button("Cancel") { review.clear() }
+                        Button(words: "Cancel") { review.clear() }
                     }
                 case let .page(input, page):
                     VStack(spacing: 8) {
@@ -46,7 +46,7 @@ public struct ScanReviewView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { leave(.close) } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(words: "Done") { leave(.close) } } }
         }
         #if os(macOS)
         .frame(minWidth: 530, idealWidth: 660, maxWidth: 880, minHeight: 470, idealHeight: 680, maxHeight: 840)
@@ -82,7 +82,7 @@ public struct ScanReviewView: View {
             HStack {
                 ShareLink("Copy or share…", item: review.kept.map(\.line).joined(separator: "\n"))
                 Spacer()
-                Button("Discard", role: .destructive) { review.letGo() }
+                Button(words: "Discard", role: .destructive) { review.letGo() }
             }
         }
         .frame(maxWidth: 440)
@@ -99,7 +99,7 @@ public struct ScanReviewView: View {
                     Text("Your drafts are still here. Check them against the page again.").font(HeronText.subheadline)
                     earlier
                 }
-                Button("Choose a PDF or photo…") { choosing = true }
+                Button(words: "Choose a PDF or photo…") { choosing = true }
                     .buttonStyle(.borderedProminent)
                 Text("Only the selected page is read. Nothing is attached to chat or sent to an AI provider.")
                     .font(HeronText.footnote).foregroundStyle(.secondary)
@@ -113,7 +113,7 @@ public struct ScanReviewView: View {
             HStack {
                 Label(input.url.lastPathComponent, systemImage: "doc").lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button("Remove") { leave(.forget) }
+                Button(words: "Remove") { leave(.forget) }
                     .help("Clear the preview and drafts. The original file stays in place.")
             }
             if count > 1 {
@@ -186,11 +186,7 @@ private struct ScanWorkspace: View {
                         Text("No words were recognized. Try another page or a clearer photo.")
                             .foregroundStyle(.secondary)
                     } else {
-                        Picker("Read or plan", selection: $section) {
-                            Text("Find on page").tag(Section.search)
-                            Text("Draft plan").tag(Section.plan)
-                        }
-                        .pickerStyle(.segmented)
+                        HSegments("Read or plan", selection: $section, [Section.search, .plan], showsTitle: true) { $0 == .search ? "Find on page" : "Draft plan" }
                         if section == .search {
                             search(scroll)
                         } else {
@@ -221,9 +217,9 @@ private struct ScanWorkspace: View {
                 .textFieldStyle(.roundedBorder).focused($typing)
                 .onSubmit { typing = false }
             if question.isEmpty {
-                Button("Total") { question = "What is the total?" }
+                Button(words: "Total") { question = "What is the total?" }
             } else {
-                Button("Clear") { question = "" }
+                Button(words: "Clear") { question = "" }
             }
         }
         .onChange(of: question) { selected = nil }
@@ -306,7 +302,7 @@ private struct ScanPreview: View {
             HStack {
                 Text("Row \(selected.id) highlighted").font(HeronText.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Button(zoom ? "Whole page" : "Zoom in") { zoom.toggle() }
+                Button(words: zoom ? "Whole page" : "Zoom in") { zoom.toggle() }
             }
         }
     }

@@ -2,6 +2,7 @@ import HeronAvatar
 import HeronPractice
 import HeronVisit
 import SwiftUI
+import HeronText
 
 struct PracticeView: View {
     let model: AppModel

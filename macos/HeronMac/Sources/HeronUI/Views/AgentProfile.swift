@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Everything about one agent, Heron included: who it is, its AI provider and model, what to change about it,

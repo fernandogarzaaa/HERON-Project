@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// What the voice picker offers: the engines that can speak on this Mac now, and their voices. Until the core has

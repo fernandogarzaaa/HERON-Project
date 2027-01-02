@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// The bots at work in the open team chat: who they are, what each one is doing, and the tasks they share.
