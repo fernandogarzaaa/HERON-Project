@@ -158,6 +158,7 @@ struct LakeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.heronSnapshotMode) private var snapshotMode
     @Environment(\.controlActiveState) private var controlActive
+    @Environment(\.scenesRest) private var rests
     @State private var touch = LakeTouch()
 
     private var still: Bool { reduceMotion || snapshotMode }
@@ -180,10 +181,10 @@ struct LakeView: View {
             ZStack {
                 LakeStageView(framing: .banner,
                               shown: LakeStage3D.Shown(look: look, hour: hour, day: day, waiting: waiting, gold: NSColor(theme.waitingMark)),
-                              still: reduceMotion, paused: controlActive == .inactive, caughtAt: scene.caughtAt, touch: touch)
-                // Rain, snow, leaves and fog fall in front of everything.
-                if let day {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
+                              still: reduceMotion, paused: rests || controlActive == .inactive, caughtAt: scene.caughtAt, touch: touch)
+                // Rain, snow, leaves and fog fall in front of everything. Most days have none, and then nothing is drawn here.
+                if let day, LakeLife(sky: LakeSky.at(hour: hour), day: day, t: 0).hasAir {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || rests || controlActive == .inactive)) { context in
                         Canvas { ctx, size in
                             let t = still ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100_000)
                             LakeLife(sky: LakeSky.at(hour: hour), day: day, t: t).drawAir(ctx, in: size, line: size.height * 0.45, scale: size.height / 220)
@@ -206,7 +207,7 @@ struct LakeView: View {
     private var picture: some View {
         GeometryReader { geo in
             // Paused behind other windows, so it costs nothing while nobody looks.
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || controlActive == .inactive)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || rests || controlActive == .inactive)) { context in
                 let painter = TodayLakePainter(palette: LakeSky.at(hour: hour).palette(on: day), day: day, hour: hour, now: context.date, still: still,
                                           rings: still ? [] : scene.rings, lookedAt: scene.lookedAt, caughtAt: scene.caughtAt,
                                           legRing: waiting ? theme.waitingMark : Color.white)

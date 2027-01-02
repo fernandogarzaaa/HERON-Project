@@ -261,6 +261,12 @@ public final class AppModel {
     @ObservationIgnored public var restartCore: (() -> Void)?
 
     @ObservationIgnored private var eventTask: Task<Void, Never>?
+    /// True while events come from the core. A test that sends them itself sees each at once.
+    @ObservationIgnored private var gathersWords = false
+    /// Words that wait for the next time the reply is drawn, and the newest event they came with.
+    @ObservationIgnored private var words: (event: CoreEvent, text: String)?
+    @ObservationIgnored private var wordsShown: ContinuousClock.Instant?
+    @ObservationIgnored private var wordsTask: Task<Void, Never>?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let notifier: (any NotificationPosting)?
     /// The highest `seq` already shown as a notification, so one event never posts twice. Each core
@@ -778,6 +784,7 @@ public final class AppModel {
         // A wait that began before this window connected has no event on the way.
         Task { [weak self] in await self?.browserHandoff.refresh() }
         let stream = client.events(since: nil)
+        gathersWords = true
         eventTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }
@@ -787,10 +794,51 @@ public final class AppModel {
     }
 
     public func stopEvents() {
+        showWords()
+        gathersWords = false
         eventTask?.cancel()
         eventTask = nil
         unrestrictedAlarm?.cancel()
         unrestrictedAlarm = nil
+    }
+
+    // MARK: Words of a reply
+
+    /// How often a growing reply is drawn anew. Each time the whole reply is laid out again, which takes longer the longer it
+    /// is, and a model can send a hundred pieces a second: drawn one by one they leave no time for anything that moves.
+    nonisolated static let wordsPace: Duration = .milliseconds(50)
+
+    /// Keeps words back for a moment when some were shown just now. The first ones show at once, and everything else that
+    /// happens in a reply shows the kept ones first, so the order never changes.
+    private func gathered(_ chunk: String, of event: CoreEvent) -> Bool {
+        // A team's transcript and a conversation that is being read count events one by one.
+        guard gathersWords, !chat.hasTeamTranscript, !chat.isHoldingEvents else { return false }
+        if let kept = words {
+            guard kept.event.sessionID == event.sessionID, kept.event.runID == event.runID else { return false }
+            words = (event, kept.text + chunk)
+            return true
+        }
+        let now = ContinuousClock.now
+        guard let shown = wordsShown, now - shown < Self.wordsPace else {
+            wordsShown = now
+            return false
+        }
+        words = (event, chunk)
+        wordsTask = Task { [weak self] in
+            try? await Task.sleep(until: shown + Self.wordsPace, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            self?.showWords()
+        }
+        return true
+    }
+
+    private func showWords() {
+        wordsTask?.cancel()
+        wordsTask = nil
+        guard let kept = words else { return }
+        words = nil
+        wordsShown = .now
+        chat.handle(CoreEvent(seq: kept.event.seq, sessionID: kept.event.sessionID, runID: kept.event.runID, kind: .text(kept.text)))
     }
 
     /// Sends one event to the avatar and the stores. Public so tests and U4b's replay can drive it directly.
@@ -869,6 +917,8 @@ public final class AppModel {
         case .done(let text, _, _): replyFinished(event, text: text)
         default: break
         }
+        if case .text(let chunk) = event.kind, gathered(chunk, of: event) { return }
+        showWords()
         switch event.kind {
         case .approval:
             // The guide's first job is asked about in the guide.

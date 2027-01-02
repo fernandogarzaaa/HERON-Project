@@ -117,15 +117,14 @@ enum MacVisitPlace {
         return keep(image, as: key(match, hour, colors, eye, aim, fov))
     }
 
-    /// The same picture without holding the main thread for long. PlaceScenery belongs to the main actor, so the place,
-    /// the floor and the lights are built there in separate steps; the render runs off it. nil also when cancelled.
+    /// The same picture without holding the main thread for long: the place is built and the picture drawn away from it,
+    /// and only the floor and the lights are made there, in separate steps. nil also when cancelled.
     static func make(_ match: Match, hour: String, eye: SIMD3<Float>, aim: SIMD3<Float>, fov: Float) async -> Picture? {
         await Task.yield()
         if Task.isCancelled { return nil }
         if let known = known(match, hour: hour, eye: eye, aim: aim, fov: fov) { return known }
         let colors = colors(match.scene, hour: hour)
-        guard let built = PlaceScenery.build(match.scene, hour: hour, colors: colors) else { return nil }
-        await Task.yield()
+        guard let built = await PlaceScenery.made(match.scene, hour: hour, colors: colors)?.built else { return nil }
         if Task.isCancelled { return nil }
         let laid = floor(match.ground, colors: colors)
         await Task.yield()

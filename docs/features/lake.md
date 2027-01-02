@@ -46,8 +46,9 @@ does not end a streak, and what has grown stays. Stopping early costs nothing.
 ## Cost and privacy
 
 Everything is worked out on your computer from counts. No model is asked, and
-nothing is sent anywhere. The picture moves only while you look at it, and stands
-still with **Reduce motion** on.
+nothing is sent anywhere. The picture moves only while you look at it, not under a
+call or the recap, and stands still with **Reduce motion** on. In Low Power Mode, or
+when the Mac is hot, it takes half as many steps.
 
 ## For developers
 
