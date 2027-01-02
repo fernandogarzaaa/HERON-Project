@@ -88,9 +88,11 @@ class Owner:
         return [json.loads(line) for line in answer.stdout.splitlines()]
 
     def words(self, window=None, pid=None):
-        """All the text on the screen, as one string."""
+        """All the text on the screen, as one string, but for the release notes of an update on offer: they name what the older release lacks."""
         lines = []
         for e in self.look(pid):
+            if e["window"] == "Software Update" and e["role"] == "AXTextArea":
+                continue
             if window is None or e["window"] == window:
                 lines += [x for x in [*e["labels"], e["value"]] if x]
         return "\n".join(dict.fromkeys(lines))
@@ -548,6 +550,28 @@ def reopen(o, when):
     o.check(bool(o.has("Chat number", "Hello there", "Plan my week", "Pineapple")), f"The conversations are still there {when}", f"The conversations are gone {when}", "", shot)
 
 
+def press_update(o):
+    """Heron's own way: Check for Updates, install, and it opens again by itself. The new release must be public."""
+    was, pid = o.version, o.pid()
+    o.menu("Heron", "Check for Updates…")
+    said = o.wait_for("is now available", "A new version", "up to date", "Update Error", "can’t be updated", seconds=40)
+    shot = o.picture("update offered")
+    if not o.check(said in ("is now available", "A new version"), "Heron offers the new version", "Heron does not offer the new version", said or "no answer in 40 s", shot):
+        raise Stuck("there is no update to install")
+    o.press("Install Update", "AXButton")
+    end = time.time() + 300
+    while time.time() < end and o.pid() in (pid, None):
+        for button in ("Install and Relaunch", "Install & Relaunch"):
+            o.pid() and o.press(button, "AXButton", seconds=0, needed=False)
+        o.prompts()
+        time.sleep(1)
+    time.sleep(8)
+    o.version = plistlib.loads((APP / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+    shot = o.picture("after the update")
+    o.older = False
+    o.check(o.version != was and o.pid() not in (pid, None), f"The update button brings {was} to {o.version} and opens Heron again", "The update button does not bring the new version", f"installed: {o.version}, running: {bool(o.pid())}", shot)
+
+
 def crashes(o):
     found = [p for folder in (HOME / "Library/Logs/DiagnosticReports", pathlib.Path("/Library/Logs/DiagnosticReports")) if folder.exists() for p in folder.glob("[Hh]eron*")]
     for p in found:
@@ -578,6 +602,7 @@ def main():
     parser.add_argument("image")
     parser.add_argument("out", type=pathlib.Path)
     parser.add_argument("--before", help="an older Heron to install and use first, then replace")
+    parser.add_argument("--button", action="store_true", help="with --before: update with Heron's own button, which needs a public release")
     parser.add_argument("--unsigned", action="store_true", help="the file is an unsigned build, which macOS can't trust")
     parser.add_argument("--only", default="", help="steps to walk, with commas between; setup always runs")
     parser.add_argument("--known", type=pathlib.Path, help="faults this version is known to have, one a line: finding them all is the good end")
@@ -615,10 +640,13 @@ def main():
             broken or take(step)
 
         def update(o):
-            o.quit()
-            time.sleep(12)
-            o.older = False
-            install(o, args.image)
+            if args.button:
+                press_update(o)
+            else:
+                o.quit()
+                time.sleep(12)
+                o.older = False
+                install(o, args.image)
             reopen(o, "after the update")
         broken or take(update)
         for step in (chat, pages, settings_tabs, updates, crashes):

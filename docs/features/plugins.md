@@ -4,7 +4,7 @@ The Plugins page, in the Mac app and in the browser app, does two things. It con
 use, and it adds plugins: written ways of working for a kind of task, with the apps that suit them.
 Every agent and team can use both.
 
-On Mac, go to **Settings › Connections › Apps and services › Browse apps…**.
+On Mac, go to **Settings › Connectors › Apps and services › Browse apps…**.
 Browsing the catalog leaves accounts disconnected. Pick a service to review its
 address and the steps to connect it. Check the region on the card before signing in.
 
@@ -28,7 +28,7 @@ themselves. A few ask for a key you make in the service. "Add by address" connec
 offers a remote MCP address over HTTPS, and Find an app also searches the public MCP registry.
 
 An app that signs in through the browser counts as connected only after you signed in. Gmail and Google
-Calendar can't be connected from this list: use **Settings › Connections › Google** instead.
+Calendar can't be connected from this list: use **Settings › Connectors › Google** instead.
 
 *   **The sign-in stays in the keychain.** The token is sealed in the operating system's vault. It never
     reaches the model, a log, a settings file or the activity log. Linux has no vault HERON can use, so

@@ -185,7 +185,7 @@ private struct PastCallCard: View {
                 (Text((item.isMine ? "You" : item.maybeMe ? "\(item.who) (you?)" : item.who) + ": ").fontWeight(.semibold) + Text(item.what + (item.dueText.map { ", by \($0)" } ?? "")))
                     .foregroundStyle(theme.ink).fixedSize(horizontal: false, vertical: true)
             }
-            Text("Follow-ups has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)
+            Text("Waiting on others has these, with a nudge or a start.").font(HeronFont.callout).foregroundStyle(theme.ink3)
         }
     }
 

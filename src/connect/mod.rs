@@ -252,7 +252,7 @@ pub struct Hub {
 /// Google's servers take no sign-in that Heron can make this way, so these two point to the one that works.
 fn cannot_sign_in(app: &Connection) -> Option<String> {
     let google = app.listed().is_some_and(|entry| matches!(entry.id, "gmail" | "google-calendar"));
-    google.then(|| format!("{} can't be connected here. Use Settings › Connections › Google instead.", app.name))
+    google.then(|| format!("{} can't be connected here. Use Settings › Connectors › Google instead.", app.name))
 }
 
 fn token_name(id: &str) -> String {

@@ -31,12 +31,9 @@ final class OfficeTests: XCTestCase {
         for _ in 0..<Int(seconds * 30) { stage.frame(1 / 30) }
     }
 
-    func test_officeIsItsOwnPageRightAfterAgentsAndTakesNoShortcut() async throws {
-        let pages = Destination.allCases
-        XCTAssertEqual(pages.firstIndex(of: .office), pages.firstIndex(of: .agents).map { $0 + 1 })
+    func test_officeIsItsOwnPlace() async throws {
+        XCTAssertEqual(Place.rows.last, .office)
         XCTAssertEqual(Destination.office.title, "Office")
-        XCTAssertNil(Destination.office.shortcutDigit)
-        XCTAssertEqual(Destination.runs.shortcutDigit, 9)
     }
 
     func test_theCoresAnswerIsReadAndAnUnknownStateIsFree() async throws {

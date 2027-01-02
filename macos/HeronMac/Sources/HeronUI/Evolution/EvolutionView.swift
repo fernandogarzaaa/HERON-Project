@@ -136,7 +136,6 @@ struct EvolutionView: View {
     private var timeline: some View {
         section("Memory & Evolution timeline") {
             HSegments("Filter", selection: Bindable(store).timelineFilter, TimelineStudioFilter.allCases, showsTitle: true, name: \.title)
-            .frame(maxWidth: HeronText.room(320))
             if let error = store.loadErrors[.timeline] { unavailable(.timeline, error) }
             if let error = store.loadErrors[.memoryTimeline] { unavailable(.memoryTimeline, error) }
             if store.filteredTimeline.isEmpty && store.loadErrors[.timeline] == nil && store.loadErrors[.memoryTimeline] == nil {

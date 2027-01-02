@@ -3,7 +3,7 @@ import SwiftUI
 import HeronCore
 @testable import HeronUI
 
-/// Snapshots of Settings › Connections, the disconnect confirm, and of the first-run sources step (Dusk, light and dark). The email and calendar sheets are not snapshotted: `ImageRenderer` draws a text field as a placeholder.
+/// Snapshots of Settings › Connectors, the disconnect confirm, and of the first-run sources step (Dusk, light and dark). The email and calendar sheets are not snapshotted: `ImageRenderer` draws a text field as a placeholder.
 @MainActor
 final class ConnectionsSnapshotTests: XCTestCase {
     override func tearDown() {

@@ -2,7 +2,7 @@ import SwiftUI
 import HeronText
 import HeronCore
 
-/// Settings › Model › API key: OpenAI or Anthropic on the user's own API key.
+/// Settings › AI accounts › API key: OpenAI or Anthropic on the user's own API key.
 ///
 /// The key field is write-only. It starts empty every time, the saved key is never read back (the core does not send
 /// it), and the section shows only "Saved" or "Not set". The key is sent to the core, which keeps it in its secret store.
@@ -24,7 +24,7 @@ struct APIKeyModelSection: View {
             }
             RowGroup {
                 VStack(alignment: .leading, spacing: Spacing.s3) {
-                    HSegments("Provider", selection: Binding(get: { store.provider }, set: { store.pick($0) }), APIKeyProvider.allCases, name: \.title).frame(maxWidth: HeronText.room(280))
+                    HSegments("Provider", selection: Binding(get: { store.provider }, set: { store.pick($0) }), APIKeyProvider.allCases, name: \.title)
                     .accessibilityLabel("API key provider")
 
                     VStack(alignment: .leading, spacing: Spacing.s1) {

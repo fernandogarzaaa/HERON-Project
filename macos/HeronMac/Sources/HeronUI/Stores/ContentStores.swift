@@ -610,6 +610,8 @@ public final class RunsStore {
     public init(client: any CoreClientProtocol) { self.client = client }
 
     public var selected: RunSummary? { runs.first { $0.id == selectedID } }
+    /// What is being worked on now, the newest first. A run that waits for the owner's answer is under what needs them.
+    public var running: [RunSummary] { runs.filter { $0.status == "running" }.sorted { $0.started > $1.started } }
 
     public func load() async {
         loadState = .loading
@@ -803,6 +805,7 @@ public final class ActivityStore {
         case "create_artifact": "Made an artifact:"
         case "update_artifact": "Changed an artifact:"
         case "read_artifact": "Read an artifact:"
+        case "read_project": "Looked through the project"
         case "request_evolution": "Asked to evolve"
         default: "Used \(e.tool):"
         }

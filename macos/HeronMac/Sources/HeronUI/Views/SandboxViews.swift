@@ -92,7 +92,7 @@ struct SandboxSection: View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             SectionLabel("Network from the sandbox")
             HSegments("Network from the sandbox", selection: Binding(get: { store.settings?.egress ?? "allowlist" },
-                                                                 set: { mode in Task { await store.setEgress(mode) } }), ["allowlist", "open"]) { $0 == "allowlist" ? "Allowlist" : "Open" }.frame(maxWidth: HeronText.room(280)).disabled(store.settings == nil || store.isChangingSandbox)
+                                                                 set: { mode in Task { await store.setEgress(mode) } }), ["allowlist", "open"]) { $0 == "allowlist" ? "Allowlist" : "Open" }.disabled(store.settings == nil || store.isChangingSandbox)
             Text(SandboxCopy.egressSentence(store.settings?.egress ?? "allowlist"))
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
         }

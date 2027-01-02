@@ -538,7 +538,7 @@ pub(super) async fn disconnect_source(State(st): super::S, Path(name): Path<Stri
     if name == "email" || name == "calendar" {
         for provider in crate::oauth::Provider::ALL {
             if crate::oauth::any_listed(&cfg, provider).map_err(vault_aware)? {
-                return Err(super::bad("An account is still listed, even if signed out. Disconnect Google or Microsoft in Settings > Connections first."));
+                return Err(super::bad("An account is still listed, even if signed out. Disconnect Google or Microsoft in Settings > Connectors first."));
             }
         }
     }

@@ -856,7 +856,7 @@ async fn gmail_and_google_calendar_point_to_the_google_connection() {
     for id in ["gmail", "google-calendar"] {
         let request = Request { id: id.into(), ..Default::default() };
         let err = desk.hub.connect(&request, BACK).await.err().unwrap().to_string();
-        assert!(err.contains("Settings › Connections › Google"), "{err}");
+        assert!(err.contains("Settings › Connectors › Google"), "{err}");
     }
     assert!(desk.hub.list().unwrap().is_empty());
 }
@@ -872,7 +872,7 @@ async fn a_listed_app_with_no_saved_sign_in_is_not_opened_as_connected() {
         })
         .unwrap();
         let err = desk.hub.open(id).await.unwrap_err().to_string();
-        assert!(err.contains("sign in again") || err.contains("Settings › Connections › Google"), "{err}");
+        assert!(err.contains("sign in again") || err.contains("Settings › Connectors › Google"), "{err}");
         assert!(desk.hub.is_signed_out(id));
     }
 }

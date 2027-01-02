@@ -9,13 +9,16 @@ struct BillsView: View {
     @Environment(\.heronTheme) private var theme
     @State private var askingToForget = false
 
+    /// Long lines are hard to read across a wide card.
+    static let words: CGFloat = 600
+
     private var store: BillsStore { model.bills }
 
     var body: some View {
         ScreenScaffold(loading: !store.hasLoaded, failure: store.loadError, isEmpty: !store.hasLoaded, empty: EmptyView()) {
             VStack(alignment: .leading, spacing: Spacing.s4) {
                 Text("Your subscriptions and regular bills, found in your mail: what renews, what costs more and what is due. Heron never pays, cancels or sends anything itself.")
-                    .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: Self.words, alignment: .leading)
                 part("Needs a look", store.near)
                 part("Is this yours?", store.unknown)
                 SectionLabel("Subscriptions")
@@ -33,9 +36,10 @@ struct BillsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                if let statements = store.list.statements { StatementsSection(store: store, list: statements) }
+                if let statements = store.list.statements { StatementsSection(model: model, store: store, list: statements) }
                 SectionLabel("Mail")
                 mail
+                CryptoSection(store: model.crypto) { model.openSettings(.connections) }
             }
         }
         .task { await store.load() }
@@ -62,7 +66,7 @@ struct BillsView: View {
             HCheckbox(isOn: Binding(get: { list.on }, set: { on in Task { await store.setOn(on) } }), label: "Look for bills in my mail")
                 .disabled(!list.on && !list.canReadMail)
             Text("Heron looks through your mail for subjects such as “receipt”, “invoice” and “renewal”, up to 13 months back. The lines about money go to your AI model. Heron keeps the company, the price, the days and one sentence from each mail, not the mail.")
-                .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true)
+                .font(HeronFont.callout).foregroundStyle(theme.ink3).fixedSize(horizontal: false, vertical: true).frame(maxWidth: Self.words, alignment: .leading)
             HPicker("Tell me before a bill is due", selection: Binding(get: { list.days }, set: { days in Task { await store.setDays(days) } })) {
                 ForEach(Set([1, 2, 3, 5, 7, 14, list.days]).sorted(), id: \.self) { Text($0 == 1 ? "1 day" : "\($0) days").tag($0) }
             }
@@ -79,7 +83,7 @@ struct BillsView: View {
 
     private var note: String? {
         let list = store.list
-        if !list.canReadMail { return "Connect your mail in Settings › Connections first." }
+        if !list.canReadMail { return "Connect your mail in Settings › Connectors first." }
         if !list.on { return nil }
         if !list.note.isEmpty { return list.note }
         guard list.lookedAt > 0 else { return "The first mail check starts within a few minutes." }

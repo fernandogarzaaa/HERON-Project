@@ -6,22 +6,32 @@ import HeronCore
 import HeronPlaces
 import HeronPractice
 
+/// The pages. Their names are the routes that links, notifications and the office use; `Place` says where each one lives.
 public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable {
-    case today, chat, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords
+    case today, chat, projects, artifacts, inbox, memory, tasks, schedules, followUps, bills, activity, agents, office, sessions, shown, jobs, runs, evolution, debugger, calls, practice, plugins, passwords, settings
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .sessions: "AI sessions"
-        case .shown: "Show Heron"
-        case .followUps: "Follow-ups"
-        case .debugger: "Debugger"
+        case .today: "Home"
+        case .artifacts: "Everything made"
+        case .tasks: "To-dos"
+        case .schedules: "On a schedule"
+        case .followUps: "Waiting on others"
+        case .bills: "Money"
+        case .sessions: "Coding tools"
+        case .shown: "Taught by showing"
+        case .evolution: "Improving itself"
+        case .calls: "Meeting room"
+        case .practice: "Practice room"
+        case .plugins: "Apps and plugins"
         default: rawValue.capitalized
         }
     }
     public var symbol: String {
         switch self {
-        case .today: "sun.max"
+        case .today: "house"
         case .chat: "bubble.left"
+        case .projects: "folder"
         case .artifacts: "square.on.square"
         case .inbox: "tray"
         case .memory: "brain"
@@ -42,61 +52,8 @@ public enum Destination: String, CaseIterable, Sendable, Identifiable, Hashable 
         case .practice: "person.wave.2"
         case .passwords: "key"
         case .plugins: "puzzlepiece.extension"
+        case .settings: "gearshape"
         }
-    }
-    /// The sidebar's two groups, in the order of `allCases`, so the ⌘ digits still count down the sidebar.
-    public static let everyday: [Destination] = [.today, .chat, .artifacts, .inbox, .memory, .tasks, .schedules, .followUps, .bills]
-    public static let behindTheScenes: [Destination] = allCases.filter { !everyday.contains($0) }
-    /// The sidebar's headings. Together they hold every page once, in the order of `allCases`.
-    public enum Group: String, CaseIterable, Identifiable, Sendable {
-        case main, track, team, automation, tools
-        public var id: String { rawValue }
-        public var pages: [Destination] {
-            switch self {
-            case .main: [.today, .chat, .artifacts, .inbox, .memory]
-            case .track: [.tasks, .schedules, .followUps, .bills]
-            case .team: [.activity, .agents, .office, .sessions, .shown]
-            case .automation: [.jobs, .runs, .evolution, .debugger]
-            case .tools: [.calls, .practice, .plugins, .passwords]
-            }
-        }
-        /// The first group has no heading and never folds.
-        public func title(agent: String) -> String? {
-            switch self {
-            case .main: nil
-            case .track: "Keeping track"
-            case .team: "\(agent)'s team"
-            case .automation: "Automation"
-            case .tools: "Tools"
-            }
-        }
-        /// Folded until the owner opens it: the pages most people open least.
-        public var startsFolded: Bool { self == .automation || self == .tools }
-        /// What `folded` holds before the owner has folded or opened anything.
-        public static let foldedAtFirst = allCases.filter(\.startsFolded).map(\.rawValue).joined(separator: ",")
-
-        /// The rows to show. A folded group still shows the page that is open, so the sidebar always says where you are.
-        public func rows(folded: String, selection: Destination) -> [Destination] {
-            guard title(agent: "") != nil, Self.isFolded(self, in: folded) else { return pages }
-            return pages.filter { $0 == selection }
-        }
-        public static func isFolded(_ group: Group, in folded: String) -> Bool {
-            folded.split(separator: ",").contains(Substring(group.rawValue))
-        }
-        /// `folded` with this group folded or opened.
-        public static func toggled(_ group: Group, in folded: String) -> String {
-            var names = folded.split(separator: ",").map(String.init)
-            if let at = names.firstIndex(of: group.rawValue) { names.remove(at: at) } else { names.append(group.rawValue) }
-            return names.joined(separator: ",")
-        }
-    }
-    /// Pages reached from the sidebar and the Go menu only.
-    private static let unnumbered: Set<Destination> = [.artifacts, .followUps, .bills, .office, .sessions, .shown, .jobs, .evolution, .debugger, .calls, .practice, .plugins, .passwords]
-    /// ⌘1 to ⌘9 for nine of the pages.
-    public var shortcutDigit: Int? {
-        guard !Self.unnumbered.contains(self) else { return nil }
-        let numbered = Self.allCases.filter { !Self.unnumbered.contains($0) }
-        return (numbered.firstIndex(of: self) ?? 0) + 1
     }
 }
 
@@ -151,11 +108,14 @@ public final class AppModel {
     public let calls: CallsStore
     /// What the bots made and keep.
     public let artifacts: ArtifactsStore
+    /// Projects: the page that puts chats, results and other tools' sessions in one place.
+    public let projects: ProjectsStore
     /// Who owes what, from calls and mail.
     public let followUps: FollowUpsStore
     public let standIn: StandInStore
     /// Bills and subscriptions, from mail.
     public let bills: BillsStore
+    public let crypto: CryptoStore
     public let office: OfficeStore
     public let lake: LakeStore
     /// "While you were away", and the year in numbers.
@@ -175,9 +135,9 @@ public final class AppModel {
     /// Settings › General › Crash reports.
     public let crashReports: CrashReportsStore
     public let phones: PhonesStore
-    /// Settings › Phone: Heron's bot in Telegram.
+    /// Settings › iPhone: Heron's bot in Telegram.
     public let telegram: TelegramStore
-    /// Settings › Model and the first-run guide: models that run on this Mac.
+    /// Settings › AI accounts and the first-run guide: models that run on this Mac.
     public let localModels: LocalModelsStore
     /// Settings › General: what Heron says without being asked.
     public let headsUps: HeadsUpsStore
@@ -238,6 +198,14 @@ public final class AppModel {
         }
     }
     public var settingsTab: SettingsTab = .general
+    /// In Simple, one page of settings is open instead of the list.
+    public var settingsTabIsOpen = false
+    /// Settings over the setup steps, which cover the pages.
+    public var settingsOverSetup = false
+    /// Brings Heron's window to the front, opening it when it is closed. The app sets it.
+    @ObservationIgnored public var bringForward: (() -> Void)?
+    /// The search over the window.
+    @ObservationIgnored private(set) lazy var search = SearchStore(model: self)
     public private(set) var state: CoreState?
     public private(set) var unrestrictedCheckFailed = false
     @ObservationIgnored private var unrestrictedAlarm: Task<Void, Never>?
@@ -344,12 +312,14 @@ public final class AppModel {
         followUps = FollowUpsStore(client: client)
         standIn = StandInStore(client: client)
         bills = BillsStore(client: client)
+        crypto = CryptoStore(client: client)
         let looks = LooksStore(client: client)
         self.looks = looks
         office = OfficeStore(client: client, looks: looks)
         lake = LakeStore(client: client, now: now)
         recap = RecapStore(client: client, now: now)
         artifacts = ArtifactsStore(client: client)
+        projects = ProjectsStore(client: client, defaults: preferences.defaults)
         inherit = InheritStore(client: client)
         show = ShowStore(client: client, probe: showProbe)
         jobs = JobsStore(client: client)
@@ -647,7 +617,7 @@ public final class AppModel {
         today.userFirstName = name
     }
 
-    /// Saves the name given to the main bot in the guide, through the same setting as Settings › Heron
+    /// Saves the name given to the main bot in the guide, through the same setting as Settings › Name and character
     /// (`POST /api/persona`), so it shows everywhere the bot's name does, on the paired iPhone too.
     /// An empty field keeps the saved name. False, with the reason in the guide, when the name was not saved.
     public func keepBotName() async -> Bool {
@@ -940,7 +910,7 @@ public final class AppModel {
             }
         case .toolEnd(_, let name, true, _) where ["create_artifact", "update_artifact"].contains(name):
             Task { await artifacts.refresh() }
-        case .artifactChanged: Task { await artifacts.refresh() }
+        case .artifactChanged: Task { await artifacts.refresh(); await refreshVisibleProjects() }
         case .teamSaid(_, let speaker, let text):
             if settings.readRepliesAloud, !link.isLocked, event.sessionID == chat.currentSessionID { audio.enqueue(text, agent: speaker) }
         case .done(let text, _, _): replyFinished(event, text: text)
@@ -976,11 +946,15 @@ public final class AppModel {
         case .runEnd, .approvalParked:
             chat.handle(event)
             approvals.handle(event)
-            Task { await refreshState(); await today.load(); await artifacts.refresh() }
+            Task { await refreshState(); await today.load(); await runs.load(); await artifacts.refresh(); await refreshVisibleProjects() }
         default:
             chat.handle(event)
             approvals.handle(event)
         }
+    }
+
+    private func refreshVisibleProjects() async {
+        if selection == .projects { await projects.refresh() }
     }
 
     private func refreshVisibleMemory() {
@@ -1270,9 +1244,11 @@ public final class AppModel {
     public func go(_ destination: Destination) {
         guard !practice.isActive else { return }
         selection = destination
+        projects.leadsBack = nil
         Task {
             // The page itself is the cards. `openArtifact` is the way to one of them.
             if destination == .artifacts { await artifacts.close() }
+            if destination == .projects { projects.close() }
             await load(destination)
         }
     }
@@ -1292,6 +1268,10 @@ public final class AppModel {
             // A request that came while another page was open waits in the feed.
             await sortLiveApprovals()
             await chat.loadSessions()
+        case .projects:
+            await projects.load()
+            await looks.load()
+            if agents.agents.isEmpty { await agents.load() }
         case .artifacts: await artifacts.refresh()
         case .inbox: await inbox.load()
         case .memory: await memory.load()
@@ -1323,6 +1303,11 @@ public final class AppModel {
             await followUps.load()
         case .passwords: await passwords.load()
         case .plugins: await plugins.load()
+        case .settings:
+            await settings.load()
+            await persona.load()
+            await headsUps.load()
+            await keepWorking.load()
         }
     }
 
@@ -1432,8 +1417,57 @@ public final class AppModel {
     }
 
     public func openArtifact(_ id: Int) async {
+        projects.leadsBack = nil
         selection = .artifacts
         await artifacts.open(id)
+    }
+
+    // MARK: Projects
+
+    public func openProject(_ id: Int) async {
+        selection = .projects
+        await projects.open(id)
+        if looks.look(of: NamedAgent.defaultID) == nil { await looks.load() }
+        if agents.agents.isEmpty { await agents.load() }
+    }
+
+    /// Opens something a project made. The reader then leads back to the project.
+    public func openArtifact(_ id: Int, from project: ProjectInfo) async {
+        projects.leadsBack = project
+        selection = .artifacts
+        await artifacts.open(id)
+    }
+
+    /// Closes what is open and goes back to the project it was opened from. Unsaved changes keep it open.
+    public func backToProject() async {
+        guard let project = projects.leadsBack else { return }
+        await artifacts.close()
+        guard artifacts.opened == nil else { return }
+        await openProject(project.id)
+    }
+
+    /// Starts a new conversation in a project with the owner's words.
+    public func start(_ words: String, in project: Int, with agent: NamedAgent?) async {
+        newConversation()
+        if let agent { chat.select(agent) } else { chat.selectMainAgent() }
+        await intelligence.load()
+        await chat.selectProject(project)
+        // Without its project it would be another conversation than the one asked for, so the words wait in the box.
+        guard chat.projectID == project, chat.projectError == nil else { chat.composer = words; return }
+        await chat.send(words)
+    }
+
+    /// Writes the project's one page, or brings it up to date, in the conversation that keeps it.
+    public func putTogether(_ project: Int) async {
+        guard let start = await projects.together(project) else { return }
+        await openConversation(start.sessionId)
+        guard chat.currentSessionID == start.sessionId, !chat.isRunning else { return }
+        await chat.send(start.message)
+    }
+
+    /// Needs you › Review.
+    public func review(_ waiting: ProjectPage.Waiting) async {
+        if let id = waiting.parked { review(parked: id) } else { await openConversation(waiting.sessionId) }
     }
 
     /// Opens the conversation that made it, with the start of a message. The number stands for it: its title is a bot's
@@ -1484,6 +1518,15 @@ public final class AppModel {
     public func continueInherited(_ session: InheritedSession, account: String? = nil, copy: Bool = false) async {
         guard let id = await inherit.resume(session, account: account, copy: copy) else { return }
         if copy { await copies.load() }
+        await openConversation(id)
+    }
+
+    /// Projects › Continue. The session is on that page, whether or not AI sessions has listed it.
+    public func continueFound(_ session: InheritedSession) async {
+        guard let id = await inherit.resume(session, isListed: true) else {
+            if let problem = inherit.error { projects.report(problem) }
+            return
+        }
         await openConversation(id)
     }
 
@@ -1582,7 +1625,7 @@ public final class AppModel {
                 guard endpoint == client.endpoint, let evidence = snapshot.evidence,
                       let revision = snapshot.settingsRevision, !revision.isEmpty,
                       abs(Date().timeIntervalSince1970 - Double(evidence.asOf)) <= 90 else {
-                    actionError = "Check Awareness in Connections before resuming background work."
+                    actionError = "Check Awareness in Connectors before resuming background work."
                     return
                 }
                 if evidence.paused {
@@ -1596,7 +1639,7 @@ public final class AppModel {
         } catch {
             guard request == pauseRequest else { return }
             actionError = paused ? "Heron couldn't be paused. \(describe(error))"
-                : "Heron couldn't verify the resume. Check Awareness in Connections and try again."
+                : "Heron couldn't verify the resume. Check Awareness in Connectors and try again."
         }
         await refreshState()
         await today.load()
@@ -1704,7 +1747,18 @@ public final class AppModel {
         }
     }
 
-    public func openSettings(_ tab: SettingsTab) { settingsTab = tab }
+    /// Opens one page of Settings, in the window.
+    public func openSettings(_ tab: SettingsTab) {
+        settingsTab = tab
+        if showsSetup {
+            settingsOverSetup = true
+        } else {
+            guard !practice.isActive else { return }
+            settingsTabIsOpen = true
+            go(.settings)
+        }
+        bringForward?()
+    }
 
     /// Accept from the sheet shown after an update raised the register's version.
     public func acceptUpdatedRiskNotice() async {

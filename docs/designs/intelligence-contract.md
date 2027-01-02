@@ -17,7 +17,21 @@ reconnect. Clients must display server errors and must not infer success from HT
   Create an empty conversation with existing POST `/sessions` -> `{id}`, bind it, then send.
 - POST `/sessions/{id}/project`: `{project_id:integer|null}` -> `{project_id:...}`.
   Binding is permitted only before the first message; changing a populated conversation
-  returns 409. Create a new conversation to change project.
+  returns 409. With `move:true` a conversation that has begun moves too: 409 while it is
+  working, 400 for one of a channel, an automation or a team.
+- GET `/projects/overview` -> `{projects:[{project,found,chats,results,agents,last_result_at,
+  changed_at,state,state_chat}],finding}`. `state` is `waiting`, `stopped`, `working`,
+  `finished` or null. `finding` is `{allowed,on,ai,asks:[{id,kind,one,tool,project}],loose,
+  problem}`; an ask's `kind` is `join` or `put`.
+- GET `/projects/{id}/overview` -> `{project,waiting,chats,results,files,notes,found,together}`.
+- POST `/projects/{id}/together` -> `{session_id,message}`: the conversation that keeps the
+  project's one page, and the message the app sends there. 409 while it is working.
+- POST `/projects/find` `{on?,ai?}`: whether projects are made from other AI tools' sessions,
+  and whether a model may name and match them. A field left out stays as it is.
+- POST `/projects/find/judge` -> `{looked}`: asks the model once. It can take 90 seconds.
+- POST `/projects/find/asks/{id}` `{yes}` answers one ask.
+- POST `/projects/{id}/separate` `{place}` -> `{project_id}`: makes the folder at that index of
+  `found.places` a project of its own.
 - GET `/memories/{id}/explanation` -> `{memory,history,basis,evidence_refs:[],evidence_status}`.
   `basis` is `owner_confirmed`, `inference` or `outside`; a source label is not a URL.
   Legacy rows with no actual reference return `evidence_status:"unavailable"`.

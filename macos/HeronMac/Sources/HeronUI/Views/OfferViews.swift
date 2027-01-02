@@ -27,7 +27,6 @@ struct DeclineOfferMenu: View {
 struct OffersPanel: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
-    @Environment(\.openSettings) private var openSettings
 
     private var offers: [Suggestion] { model.inbox.offers }
 
@@ -56,7 +55,6 @@ struct OffersPanel: View {
                         Spacer(minLength: Spacing.s3)
                         Button(model.offers.isOn ? "Review in Settings" : "Choose sources") {
                             model.openSettings(.connections)
-                            openSettings()
                         }
                         .buttonStyle(HButtonStyle(.link))
                     }
@@ -107,7 +105,7 @@ private struct OfferSettingsError: View {
     }
 }
 
-/// Settings › Connections: the switch, its sources, and what the last check found.
+/// Settings › Connectors: the switch, its sources, and what the last check found.
 struct OffersSettings: View {
     @Bindable var model: AppModel
     @Environment(\.heronTheme) private var theme
@@ -129,7 +127,7 @@ struct OffersSettings: View {
                 }
                 Text(settings.sources == [.sessions]
                      ? "\(model.agentName) can look for unfinished AI sessions on this Mac. Continuing a session can send details to a model."
-                     : "\(model.agentName) can send details from selected sources, saved preferences and earlier suggestions to your model provider. Review suggestions on Today or in the Inbox.")
+                     : "\(model.agentName) can send details from selected sources, saved preferences and earlier suggestions to your model provider. Review suggestions on Home or in the Inbox.")
                     .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
                 ForEach(OfferSource.allCases) { source in
                     let selected = settings.selectedSources.contains(source)

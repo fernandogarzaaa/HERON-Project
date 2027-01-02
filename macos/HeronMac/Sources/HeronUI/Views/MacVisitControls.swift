@@ -20,7 +20,8 @@ struct MacVisitControls: View {
                     .buttonStyle(ScenePillStyle(isOn: panel == .dress))
                 Button { panel = panel == .feed ? nil : .feed } label: { Label("Feed treat", systemImage: "fork.knife") }
                     .buttonStyle(ScenePillStyle(isOn: panel == .feed))
-                Text(store.record.visit.title).font(HeronFont.callout).foregroundStyle(theme.ink2)
+                // At the lake or in the office the scene says it itself.
+                if store.record.visit.kind == .outdoor { Text(store.record.visit.title).font(HeronFont.callout).foregroundStyle(theme.ink2).lineLimit(1) }
                 if store.record.fedCount > 0 {
                     Text("Fed \(store.record.fedCount)×").font(HeronFont.callout).foregroundStyle(theme.ink2)
                 }

@@ -161,7 +161,7 @@ struct AwarenessPanel: View {
                 let memory = TourLink.page(.memory)
                 if !model.showsSetup && memory.unavailableReason(in: model) == nil {
                     Button("Review in Memory") {
-                        memory.open(on: model, settings: {}, window: { openWindow(id: $0) })
+                        memory.open(on: model, window: { openWindow(id: $0) })
                     }
                     .buttonStyle(HButtonStyle(.link))
                 } else {

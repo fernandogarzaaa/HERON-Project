@@ -36,17 +36,26 @@ struct ArtifactsView: View {
                     filter("All", nil)
                     ForEach([Artifact.Kind.document, .tracker, .page], id: \.self) { filter($0.plural, $0) }
                     Spacer()
-                    TextField("Search", text: Bindable(store).search).textFieldStyle(.roundedBorder).frame(maxWidth: 220).accessibilityLabel("Search artifacts")
+                    TextField("Search", text: Bindable(store).search).textFieldStyle(.roundedBorder).frame(maxWidth: 220).accessibilityLabel("Search what was made")
                 }
                 if let error = store.listError { Text(error).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true) }
+                let pinned = store.shown.filter(\.pinned), rest = store.shown.filter { !$0.pinned }
                 if store.shown.isEmpty {
                     Text("Nothing matches.").foregroundStyle(theme.ink3)
+                } else if pinned.isEmpty {
+                    grid(rest)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 220), spacing: Spacing.s4)], alignment: .leading, spacing: Spacing.s5) {
-                        ForEach(store.shown) { card($0) }
-                    }
+                    SectionLabel("Pinned")
+                    grid(pinned)
+                    if !rest.isEmpty { SectionLabel("Everything else"); grid(rest) }
                 }
             }
+        }
+    }
+
+    private func grid(_ artifacts: [Artifact]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: HeronText.room(220), maximum: HeronText.room(220)), spacing: Spacing.s4)], alignment: .leading, spacing: Spacing.s5) {
+            ForEach(artifacts) { card($0) }
         }
     }
 
@@ -111,8 +120,10 @@ private struct ArtifactReader: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Spacing.s2) {
             HStack(spacing: Spacing.s2) {
-                Button { Task { await store.close() } } label: { Label("Artifacts", systemImage: "chevron.left") }
-                    .buttonStyle(.plain).foregroundStyle(theme.accent)
+                Button { Task { if fromProject == nil { await store.close() } else { await model.backToProject() } } } label: {
+                    Label(fromProject?.name ?? Destination.artifacts.title, systemImage: "chevron.left").lineLimit(1)
+                }
+                .buttonStyle(.plain).foregroundStyle(theme.accent)
                 Spacer()
                 actions
             }
@@ -128,6 +139,13 @@ private struct ArtifactReader: View {
         }
     }
 
+    private var fromProject: ProjectInfo? { model.projects.leadsBack }
+    /// The project this is the one page of.
+    private var puttingTogether: Int? {
+        guard let page = model.projects.page, page.project.id == fromProject?.id, page.together?.artifactId == artifact.id else { return nil }
+        return page.project.id
+    }
+
     private var line: String {
         let when = "updated \(Fmt.relative(artifact.updated))"
         return [artifact.agent.map { "\(artifact.kind.title) by \($0)" } ?? artifact.kind.title, when].joined(separator: ", ")
@@ -138,12 +156,15 @@ private struct ArtifactReader: View {
             Button("Cancel") { store.cancelEditing() }.buttonStyle(HButtonStyle(.secondary)).disabled(store.isSaving)
             Button("Save") { Task { await store.saveDocument() } }.buttonStyle(HButtonStyle(.primary)).disabled(store.isSaving)
         } else {
+            if let project = puttingTogether {
+                Button("Update") { Task { await model.putTogether(project) } }.buttonStyle(HButtonStyle(.secondary)).help("Look through the project again and bring this page up to date")
+            }
             if artifact.kind == .document { Button("Edit") { store.beginEditing() }.buttonStyle(HButtonStyle(.secondary)).disabled(!store.canEdit) }
             Button("Ask for a change") { Task { await model.askToChange(artifact) } }.buttonStyle(HButtonStyle(.secondary))
             Button { Task { await store.setPinned(artifact.id, !artifact.pinned) } } label: {
                 Image(systemName: artifact.pinned ? "pin.fill" : "pin")
             }
-            .buttonStyle(HButtonStyle(.secondary)).help(artifact.pinned ? "Unpin" : "Pin in the sidebar").accessibilityLabel(artifact.pinned ? "Unpin" : "Pin")
+            .buttonStyle(HButtonStyle(.secondary)).help(artifact.pinned ? "Unpin" : "Keep it first in the list").accessibilityLabel(artifact.pinned ? "Unpin" : "Pin")
             versions
             more
         }

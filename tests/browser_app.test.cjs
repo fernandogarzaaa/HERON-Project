@@ -1739,9 +1739,9 @@ test('locked statements from the mail are opened with a password that is sent on
   const mail = { on: false, ready: true, looked_at: 0, note: '', waiting: [], left: [] };
   const page = (m, more) => ({ on: false, can_read_mail: true, days: 3, a_month: [], bills: [], statements: { accounts: [], in_chat: false, problem: null, mail: { ...mail, ...m } }, ...more });
   const waiting = [{ bank: 'GCash', files: 3, at: 1767200000 }], left = [{ id: 'f1', bank: 'BPI', at: 1767100000, why: 'Not a <b>statement.' }];
-  const routes = { 'GET /bills': page({}), 'POST /bills': page({ on: true, waiting, left }), 'POST /statement-mail': { error: 'That password opens none of these files.' }, 'DELETE /statement-mail/f1': page({ on: true, waiting }) };
+  const routes = { 'GET /apps': { apps: [], vault: true }, 'GET /plugins': { installed: [], offered: [], suggested: [] }, 'GET /bills': page({}), 'POST /bills': page({ on: true, waiting, left }), 'POST /statement-mail': { error: 'That password opens none of these files.' }, 'DELETE /statement-mail/f1': page({ on: true, waiting }) };
   const { show, get, sent } = await openApp(routes);
-  await show('bills');
+  await show('plugins');
   get('st-mail').checked = true;
   await get('st-mail').onchange({ target: get('st-mail') });
   assert.deepEqual(sent('POST /bills').at(-1), { statements_mail: true });
@@ -1756,6 +1756,11 @@ test('locked statements from the mail are opened with a password that is sent on
   assert.deepEqual(sent('POST /statement-mail').at(-1), { bank: 'GCash', password: 'delacruz0002' });
   assert.match(get('st-mail-note').textContent, /Opened 2 statements from GCash and added 28 payments\. 1 file needs another password\./);
   assert.equal(get('st-waiting').textContent, '');
+  routes['GET /bills'] = page({ on: true, waiting });
+  await show('bills');
+  assert.match(get('st-from').textContent, /3 statements need their password/);
+  get('st-open').onclick();
+  assert.equal(get('v-plugins').hidden, false);
 });
 const permission = setting => ({ name: 'shell', about: 'Run a command', setting, always_safe: false });
 
@@ -3207,7 +3212,7 @@ test('removing a folder explains that separate Mac-wide search can still find it
   await documents.button('Folders and files').onclick();
   get('sheet-in').button('Remove').onclick();
   assert.equal(prompts.length, 2);
-  for (const text of prompts) assert.match(text, /Mac-wide search.*still find.*Connections/);
+  for (const text of prompts) assert.match(text, /Mac-wide search.*still find.*Connectors/);
   assert.equal(requests().includes('POST /files/folders/remove'), false);
   assert.equal(requests().includes('DELETE /sources/documents'), false);
 });
@@ -3260,7 +3265,7 @@ test('meeting tour keeps OAuth apart from a mailbox and calendar link, even when
   tour.button('Open Getting to know you').onclick();
   await settle();
   const box = get('ob-sources');
-  assert.match(box.textContent, /Google.*Connections/);
+  assert.match(box.textContent, /Google.*Connectors/);
   assert.doesNotMatch(box.textContent, /Disconnect and forget|Learn from it|81 recent messages|52 events/);
   assert.ok(box.button('Connect email'));
   assert.ok(box.button('Connect calendar'));
@@ -3415,7 +3420,7 @@ test('signed out providers keep separate mailbox removal unavailable until the l
   const box = get('ob-sources');
   await show('onboarding');
   assert.doesNotMatch(box.textContent, /Disconnect and forget|Google connected/);
-  assert.match(box.textContent, /signed out.*Connections/i);
+  assert.match(box.textContent, /signed out.*Connectors/i);
   delete info.oauth_accounts_listed;
   await show('onboarding');
   assert.doesNotMatch(box.textContent, /Disconnect and forget/);
@@ -3529,7 +3534,7 @@ test('reopening the tour during a source load keeps the new topic in front until
   assert.equal(get('sheet').open, true);
   assert.equal(get('sheet-in').button('Close').focused, true);
   assert.equal(popups, 0);
-  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /plugins', 'GET /sources']);
+  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /bills', 'GET /crypto', 'GET /plugins', 'GET /sources']);
 });
 
 test('Retry in Plugins keeps a keyboard destination after both failure and success', async () => {
@@ -4014,7 +4019,7 @@ for (const [view, note, data] of [['followups', 'fu-note', { open: [], closed: [
     const path = view === 'followups' ? 'follow-ups' : 'bills';
     const { get, show } = await openApp({ ['GET /' + path]: data });
     await show(view);
-    assert.match(get(note).textContent, /Google or Microsoft.*Settings › Connections on your Mac/);
+    assert.match(get(note).textContent, /Google or Microsoft.*Settings › Connectors on your Mac/);
     assert.match(get(note).textContent, /mailbox.*Getting to know you/);
   });
 }
@@ -4641,4 +4646,45 @@ test('cards tell who waits or works, group work is one list, and accounts are on
   assert.match(cards[2].textContent, /PipYour main agentReady/);
   assert.deepEqual(get('g-list').querySelectorAll('b').map(b => b.textContent), ['Move office?', 'Dark mode']);
   assert.match(get('acc-line').textContent, /2 AI accounts connected\. No known problems\.Manage/);
+});
+
+const crypto_page = more => ({ accounts: [{ id: 'a', name: 'Binance', kind: 'Binance', wallet: false, standing: 'Not licensed in the Philippines.', can_trade: true, pretend: false, live: false, usd: '12.5', unknown_tokens: 0, at: 1, problem: '', holdings: [{ coin: 'BTC', amount: '0.1', usd: '12.50' }] }],
+  platforms: [{ id: 'okx', name: 'OKX', trades: false, passphrase: true, standing: 'Not licensed.' }], chains: [{ id: 'solana', name: 'Solana' }], alerts: [], trades: [], practice: [{ coin: 'PHP', amount: '100000' }], practised: false, spent_today: '0.00',
+  can_keep_keys: true, in_chat: false, tell_changes: false, stopped: false, per_trade: '20', per_day: '50', ...more });
+
+test('a crypto trade shows its total and is placed only by the button under it, once', async () => {
+  const routes = { 'GET /bills': { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }, 'GET /crypto': crypto_page(), 'POST /crypto/trades': { id: 'p1', pretend: true, text: 'Practice trade. No real money moves.\nTotal: at most 500 PHP' }, 'POST /crypto/trades/p1/place': { text: 'Practice trade done.' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('bills');
+  assert.ok(get('cr-accounts').querySelector('input').disabled, 'real trades wait for a practice trade');
+  get('cr-side').value = 'buy'; get('cr-coin').value = 'BTC'; get('cr-much').value = '1,500';
+  await get('cr-trade').onsubmit(submit);
+  assert.equal(sent('POST /crypto/trades')[0].money, '1500');
+  assert.match(get('cr-card').textContent, /Total: at most 500 PHP/);
+  assert.equal(sent('POST /crypto/trades/p1/place').length, 0);
+  await get('cr-card').button('Make the practice trade').onclick();
+  assert.equal(sent('POST /crypto/trades/p1/place').length, 1);
+  assert.match(get('cr-card').textContent, /done/);
+});
+
+test('a crypto key leaves the page once it is connected and stays when it is refused', async () => {
+  const routes = { 'GET /apps': { apps: [], vault: true }, 'GET /plugins': { installed: [], offered: [], suggested: [] }, 'DELETE /crypto/accounts/a': crypto_page({ accounts: [] }), 'GET /bills': { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }, 'GET /crypto': crypto_page({ accounts: [] }), 'POST /crypto/accounts': { error: 'This key can move coins out of your account.' } };
+  const { get, show, sent } = await openApp(routes);
+  await show('bills');
+  await get('cr-open').onclick();
+  await settle();
+  assert.ok(!get('v-plugins').hidden && get('cr-add').open);
+  get('cr-where').value = 'okx'; get('cr-where').onchange();
+  assert.ok(get('cr-by-address').hidden && !get('cr-pass-row').hidden);
+  get('cr-key').value = 'k'; get('cr-secret').value = 's'; get('cr-pass').value = 'p';
+  await get('cr-connect').onsubmit(submit);
+  assert.match(get('cr-add-err').textContent, /move coins out/);
+  assert.equal(get('cr-secret').value, 's');
+  routes['POST /crypto/accounts'] = crypto_page();
+  await get('cr-connect').onsubmit(submit);
+  assert.equal(get('cr-secret').value, '');
+  assert.deepEqual(sent('POST /crypto/accounts')[1], { exchange: { platform: 'okx', key: 'k', secret: 's', passphrase: 'p' } });
+  await get('cr-mine').button('Remove').onclick();
+  assert.equal(sent('DELETE /crypto/accounts/a').length, 1);
+  assert.equal(get('cr-mine').hidden, true);
 });

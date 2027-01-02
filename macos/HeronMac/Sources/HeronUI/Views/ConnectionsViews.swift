@@ -12,7 +12,7 @@ enum SourceCopy {
         "calendar_local": "Mac Calendar", "mail_local": "Mac Mail", "email": "iCloud Mail",
         "documents": "Your files", "computer": "This Mac", "calendar": "Calendar link",
     ]
-    static let folderSearchNote = "If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connections."
+    static let folderSearchNote = "If Mac-wide search is on, it can still find these files. To stop it, turn off “Search across this Mac and connected accounts” in Connectors."
     static let scanSentence = "Saves a system profile with your Mac account, language, time zone, operating system, developer tools, up to 25 folder names and your Git name and email if set. This doesn’t index file contents."
     static let documentsSentence = "Pick a folder and ask about what is in it: PDF, Word, slides, spreadsheets and notes. The index stays on this Mac. When you ask, the passages Heron uses go to your AI model. Files that look like they hold passwords or keys are left out."
     static let calendarHint = "Google Calendar: Settings › your calendar › “Secret address in iCal format”. iCloud: the calendar's public (subscription) link. Anyone with the link can read the calendar, so keep it private."
@@ -171,7 +171,7 @@ enum SourceSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
-/// Everything Settings › Connections shows, and the first-run sources step shows the same: the account sign-ins
+/// Everything Settings › Connectors shows, and the first-run sources step shows the same: the account sign-ins
 /// first, then the Mac's Calendar, folders and this Mac, then the link and password flows under "Other ways to connect".
 struct ConnectionsPanel: View {
     let store: SettingsStore

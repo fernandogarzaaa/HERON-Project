@@ -19,6 +19,7 @@ mod clones;
 mod computers;
 mod copies;
 mod crash_reports;
+mod crypto;
 mod look_after;
 mod memory;
 mod answer_context;
@@ -177,6 +178,7 @@ impl ServerState {
 mod artifacts;
 mod ask_rules_api;
 mod intelligence_api;
+mod projects;
 mod memory_review_api;
 mod persona_api;
 mod apps_api;
@@ -268,6 +270,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(habits::routes())
         .merge(stand_in::routes())
         .merge(money::routes())
+        .merge(crypto::routes())
         .merge(looks::routes())
         .merge(visit::routes())
         .merge(office::routes())
@@ -300,6 +303,7 @@ fn build(app: Arc<App>, token: String, loopback_only: bool, http: crate::oauth::
         .merge(inherit::routes())
         .route("/self", get(persona_api::get_self))
         .merge(intelligence_api::routes())
+        .merge(projects::routes())
         .merge(spend_api::routes())
         .merge(skill_cards::routes())
         .layer(middleware::from_fn_with_state(state.clone(), auth::auth));

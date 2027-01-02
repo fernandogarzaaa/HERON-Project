@@ -84,7 +84,6 @@ struct DebuggerView: View {
                 DebuggerExportBar(store: store)
                 DebuggerComparisonView(store: store)
                 HSegments("Inspector", selection: Bindable(store).inspectorPane, DebuggerInspectorPane.allCases, showsTitle: true, name: \.title)
-                    .frame(maxWidth: HeronText.room(360))
                 switch store.inspectorPane {
                 case .steps: DebuggerStepsTimeline(store: store)
                 case .spans: DebuggerSpanWaterfall(store: store)
@@ -160,7 +159,6 @@ struct DebuggerToolbar: View {
         VStack(alignment: .leading, spacing: Spacing.s3) {
             HStack(spacing: Spacing.s2) {
                 HSegments("Section", selection: $store.tab, DebuggerTab.allCases, showsTitle: true, name: \.title)
-                    .frame(maxWidth: HeronText.room(220))
                 Spacer()
                 Button("Refresh") { Task { await store.refresh() } }
                     .buttonStyle(HButtonStyle(.secondary))

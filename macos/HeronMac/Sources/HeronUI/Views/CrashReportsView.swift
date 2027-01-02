@@ -9,8 +9,7 @@ struct CrashReportsView: View {
     @State private var looking: CrashReport?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s2) {
-            SectionLabel("Crash reports")
+        SettingsCard("Crash reports") {
             Toggle("Keep a report when Heron crashes", isOn: Binding(get: { store.isOn }, set: { on in Task { await store.setOn(on) } }))
                 .disabled(store.found == nil)
             Text(CrashReportsStore.about).font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)

@@ -93,6 +93,8 @@ fastembed = { version = "7", default-features = false, features = ["ort-download
 qrcode = { version = "0.15", default-features = false }
 chrono-tz = "0.10.4"
 ammonia = "4.2.7"
+# Exact amounts of coins and money (src/crypto). Pure Rust, MIT.
+rust_decimal = { version = "1", default-features = false, features = ["std", "serde"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

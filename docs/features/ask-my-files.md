@@ -61,7 +61,7 @@ For example, search for part of a file name, such as **forecast**, then try a
 phrase you remember from the document. For work in another AI tool, choose
 **AI sessions** and search for words you used in that conversation.
 
-Search in Connections runs locally. You can also ask directly in a new chat on
+Search in Connectors runs locally. You can also ask directly in a new chat on
 the Mac. Matching excerpts and locations can go to your selected AI provider
 in chat. Queued requests and paired iPhones get no additional file browsing
 rights. Review your model and spending settings before asking.
@@ -74,7 +74,7 @@ exclude that location from a separate Mac-wide search.
 
 ## Turn on selected folders
 
-- **Mac app:** Settings › Connections › Your files › Connect…, then pick a folder. "Folders and
+- **Mac app:** Settings › Connectors › Your files › Connect…, then pick a folder. "Folders and
   files…" adds and removes folders and lists what was left out.
 - **Browser app:** Getting to know you › Your files.
 
@@ -103,7 +103,7 @@ different folders have numbers of their own.
 
 ## Search older email on Mac
 
-**Settings › Connections › Mac Mail** syncs up to 300 inbox messages from
+**Settings › Connectors › Mac Mail** syncs up to 300 inbox messages from
 the last 14 days. With Mac Mail connected and Mail open, choose **Search older
 mail and other mailboxes…**. Enter a sender or part of a subject. Choose
 **Review search**, then **Search once**.

@@ -209,7 +209,7 @@ final class CloudFilesStore {
         }
         switch issue {
         case .registration: message = "Use a separate desktop client ID for file search, and for Google its client secret too. Check its registration and make sure your Mac can verify the existing account settings."
-        case .unfinishedAccount: message = "One of your \(provider.displayName) accounts in Connections was not saved completely. Sign in to it again or remove it, then try again."
+        case .unfinishedAccount: message = "One of your \(provider.displayName) accounts in Connectors was not saved completely. Sign in to it again or remove it, then try again."
         case .consent: message = "Allow file search for this session to continue."
         case .expired: message = "This file session ended. Sign in again to search."
         case .permission: message = "File search needs read access. Check the permissions for this app with \(provider.displayName), then try again."

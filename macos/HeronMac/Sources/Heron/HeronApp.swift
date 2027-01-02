@@ -89,7 +89,7 @@ struct HeronApp: App {
         model.confirmResumeSharing = {
             let alert = NSAlert()
             alert.messageText = "Resume background work and share activity with your AI model?"
-            alert.informativeText = "Memory suggestions are on. Your model can receive file and folder names, your Git branch and earlier Awareness memories, including suggestions awaiting review. This can use paid tokens. Turn off memory suggestions in Connections to resume without sharing this activity."
+            alert.informativeText = "Memory suggestions are on. Your model can receive file and folder names, your Git branch and earlier Awareness memories, including suggestions awaiting review. This can use paid tokens. Turn off memory suggestions in Connectors to resume without sharing this activity."
             alert.addButton(withTitle: "Resume and share")
             alert.answersKeys(with: alert.addButton(withTitle: "Cancel"))
             return alert.runModal() == .alertFirstButtonReturn
@@ -104,6 +104,10 @@ struct HeronApp: App {
         showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
         ShortcutBridge.panel = quickPanel
+        model.bringForward = { [quickPanel] in
+            NSApp.activate(ignoringOtherApps: true)
+            quickPanel.openWindow?()
+        }
         poster?.onQuestion = { [quickPanel] id in
             NSApp.activate(ignoringOtherApps: true)
             quickPanel.openWindow?()
@@ -126,10 +130,6 @@ struct HeronApp: App {
         .commands {
             HeronCommands(model: model)
             UpdateCommands(updates: updates)
-        }
-
-        Settings {
-            SettingsView(model: model)
         }
 
         MenuBarExtra(isInserted: menuBarShown) {

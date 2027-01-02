@@ -60,6 +60,9 @@ public final class JobsStore {
 
     private let client: any CoreClientProtocol
 
+    /// The panel that chooses a job's file is open.
+    public var choosesFile = false
+
     public init(client: any CoreClientProtocol) { self.client = client }
 
     /// Every job here, the owner's own first: what can go with a bot.

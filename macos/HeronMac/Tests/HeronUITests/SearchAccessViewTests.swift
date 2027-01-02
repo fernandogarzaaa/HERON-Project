@@ -95,7 +95,7 @@ final class SearchAccessViewTests: XCTestCase {
         let model = AppModel(client: client, preferences: DisplayPreferences(defaults: TestDefaults.make()), userFirstName: "Sam")
         model.firstRun.step = .next
         model.selection = .today
-        TourLink.settings(.connections).open(on: model, settings: {}, window: { _ in XCTFail("Opened main") })
+        TourLink.settings(.connections).open(on: model, window: { _ in XCTFail("Opened main") })
         XCTAssertEqual(model.settingsTab, .connections)
         XCTAssertTrue(model.showsSetup)
         var windows: [String] = []

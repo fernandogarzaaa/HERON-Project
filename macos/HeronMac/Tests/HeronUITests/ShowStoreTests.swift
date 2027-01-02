@@ -227,10 +227,9 @@ final class ShowStoreTests: XCTestCase {
         XCTAssertNil(store.recording)
     }
 
-    func test_thePageIsInTheSidebarWithoutAShortcutAndTheMenuBarShowsARecording() {
-        XCTAssertTrue(Destination.behindTheScenes.contains(.shown))
-        XCTAssertEqual(Destination.shown.title, "Show Heron")
-        XCTAssertNil(Destination.shown.shortcutDigit)
+    func test_thePageOpensFromJobsAndTheMenuBarShowsARecording() {
+        XCTAssertEqual(Destination.shown.parent, .jobs)
+        XCTAssertEqual(Destination.shown.title, "Taught by showing")
         XCTAssertEqual(MenuBarIcon.image(waiting: false, showing: true).accessibilityDescription, "Heron, recording the task you show")
     }
 }

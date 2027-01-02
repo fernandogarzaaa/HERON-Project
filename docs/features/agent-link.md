@@ -120,7 +120,7 @@ The core takes these steps, in order:
     [began with Face ID](phone.md#so-heron-knows-its-you).
 7.  **Conversation.** An outside turn goes to the open Talk or desk conversation for that agent, or
     a new one. It is tainted, and its text is wrapped as "heard at the desk". The app lists these
-    under "Heard at the desk" in the sidebar. After 10 minutes without a turn, one is archived,
+    under "Heard at the desk" among your chats. After 10 minutes without a turn, one is archived,
     unless a run is still going.
 7.  **Run.** The turn runs under the `room` policy: capped at Ask, and every change or send asks
     once, with no allow rule or conversation grant covering it. Forbidden effects, deny rules and

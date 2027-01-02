@@ -24,7 +24,7 @@ While it is on:
   can't show notifications or reach your iPhone, so look in the Inbox for what it did.
 - Someone signed in. After a restart, a Mac waits at the sign-in screen, and Heron cannot start before that.
 - For schedules, and for teams after a restart, on a Claude, ChatGPT or other subscription: "Let schedules use a
-  subscription login" in Settings › Model. Without it they wait for you, and Heron notifies you the first time a
+  subscription login" in Settings › AI accounts. Without it they wait for you, and Heron notifies you the first time a
   job waits. A one-time reminder stays under Schedules until you press "Run now". An API key needs nothing more.
 
 ## What does not change

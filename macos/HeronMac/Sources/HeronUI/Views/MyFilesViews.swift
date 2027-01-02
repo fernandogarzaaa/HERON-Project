@@ -3,7 +3,7 @@ import AppKit
 import HeronCore
 import HeronInspector
 
-/// Settings › Connections › Your files: the folders, what was left out of them and why.
+/// Settings › Connectors › Your files: the folders, what was left out of them and why.
 struct MyFilesSheet: View {
     let onDone: () -> Void
     @State private var store: MyFilesStore
