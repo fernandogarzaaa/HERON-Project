@@ -97,7 +97,13 @@ pub fn finish(found: Option<Parsed>) -> Result<Option<Parsed>> {
     redact_parsed(&mut out);
     if out.title.is_empty() {
         let first = out.first_request.as_ref().map(|t| t.text.as_str()).unwrap_or("");
-        out.title = first.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Summarized session").to_string();
+        let cleaned = crate::util::clean_title(first, 100);
+        out.title = if cleaned.is_empty() { "Summarized session".to_string() } else { cleaned };
+    } else {
+        let cleaned = crate::util::clean_title(&out.title, 100);
+        if !cleaned.is_empty() {
+            out.title = cleaned;
+        }
     }
     out.title = crate::util::preview(&super::redact::text(&out.title), 100);
     Ok(Some(out))

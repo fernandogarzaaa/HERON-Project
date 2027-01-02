@@ -149,6 +149,8 @@ pub struct ToolStatus {
     /// Whether Heron can read this tool's sessions, not only see that they are there.
     pub readable: bool,
     pub partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_reason: Option<String>,
 }
 
 /// The tools the directive names. Looks for their folders and opens no session.
@@ -163,6 +165,7 @@ fn tool_status(source: &Source) -> ToolStatus {
         present: source.sessions.iter().any(|p| p.exists()),
         readable: source.format.is_some(),
         partial: false,
+        partial_reason: None,
     }
 }
 
@@ -342,6 +345,11 @@ pub fn discover(cfg: &Config, all: bool) -> Result<(Vec<ToolStatus>, Vec<Found>)
                     out.push(item.found);
                 }
             }
+        }
+    }
+    for tool in &mut tools {
+        if tool.partial && tool.partial_reason.is_none() {
+            tool.partial_reason = Some("Some session files were skipped, unreadable, or hit the scan limit.".into());
         }
     }
     *held = Some(still);
