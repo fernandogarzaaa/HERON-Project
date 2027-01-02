@@ -32,6 +32,8 @@ public final class TeamsStore {
     public private(set) var teamError: String?
     public private(set) var isStarting = false
     @ObservationIgnored private var picksChosen = false
+    /// The roles shown with a pick, kept while the same bots are ticked in the same order.
+    @ObservationIgnored private var wanted: (picks: [TeamPick], roles: TeamRoles)?
 
     // A new account
     /// `cli:<id>`, `key:<preset id>` or `key:other`.
@@ -130,6 +132,14 @@ public final class TeamsStore {
         await replan()
     }
 
+    /// Ticks these bots, with the roles they were shown with.
+    public func use(_ chosen: [TeamPick], roles shown: TeamRoles?) async {
+        picksChosen = true
+        picks = chosen
+        wanted = shown.map { (picks: chosen, roles: $0) }
+        await replan()
+    }
+
     public var canStart: Bool {
         (2...4).contains(picks.count) && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isStarting
     }
@@ -144,7 +154,7 @@ public final class TeamsStore {
             let answer = try await client.planTeam(asked)
             guard asked == picks else { return }
             plan = answer
-            roles = answer.roles
+            if let wanted, wanted.picks == asked { roles = wanted.roles } else { roles = answer.roles }
         } catch {
             if asked == picks { teamError = describe(error) }
         }
@@ -213,6 +223,29 @@ public final class TeamsStore {
             draftName = ""
             draftModel = ""
             draftKey = ""
+            accountError = nil
+            await load()
+        } catch {
+            accountError = describe(error)
+        }
+    }
+
+    /// What the main agent answers with, as shown. Set ahead of the core's answer, and put back if it says no.
+    func setMain(_ main: MainAI?) { accounts.main = main }
+
+    /// Subscription apps on this Mac that are not accounts yet.
+    public var foundCLIs: [ModelAccounts.CLI] {
+        accounts.clis.filter { cli in cli.installed && !accounts.accounts.contains { $0.cli && $0.provider == cli.id } }
+    }
+
+    /// "Claude Code (subscription)" is "Claude Code".
+    public static func shortName(_ cli: ModelAccounts.CLI) -> String {
+        cli.name.components(separatedBy: " (").first ?? cli.name
+    }
+
+    public func connect(_ cli: ModelAccounts.CLI) async {
+        do {
+            _ = try await client.teams(.addAccount(ModelAccountDraft(name: Self.shortName(cli), provider: cli.id, model: "")))
             accountError = nil
             await load()
         } catch {

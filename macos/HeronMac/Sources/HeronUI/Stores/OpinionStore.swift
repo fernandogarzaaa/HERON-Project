@@ -59,9 +59,9 @@ public final class OpinionStore {
     public var allowed: ClosedRange<Int> { session == nil ? 2...4 : 1...3 }
 
     /// Opens the form, with the AIs Heron suggests.
-    public func ask(about session: String? = nil) async {
+    public func ask(about session: String? = nil, question asked: String = "") async {
         close()
-        question = ""
+        question = asked
         picks = []
         given = nil
         rounds = 1

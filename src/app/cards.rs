@@ -606,7 +606,7 @@ mod tests {
             c.agent.name = "Kestrel".into();
         }).await;
         app.native_app.store(true, std::sync::atomic::Ordering::SeqCst);
-        let offer = |t: &str| crate::proactive::offer::save(&app.store, &app.cfg(), "s1", t, "It is ready.", "Do the thing that is ready.", crate::util::now_ts()).unwrap();
+        let offer = |t: &str| crate::proactive::offer::save(&app.store, &app.cfg(), ("s1", "heron"), t, "It is ready.", "Do the thing that is ready.", crate::util::now_ts()).unwrap();
         let mut events = app.events.subscribe(None);
         let id = offer("Tidy the changelog");
         assert_eq!(app.announce_cards().unwrap(), 1);

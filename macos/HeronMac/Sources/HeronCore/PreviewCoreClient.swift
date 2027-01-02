@@ -97,6 +97,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     private var createdStarter: String?
     private var previewVisit = VisitRecord()
     private var agentLooks: [String: AgentLook] = [:]
+    private var putAway: [(agent: NamedAgent, look: AgentLook?, at: Int)] = []
+    private var deskHook: (@Sendable (AgentDeskRequest) async throws -> Data?)?
     private var beforeSessionReturns: (@Sendable (String) async -> Void)?
     private var forgotten: Memory?
     /// The install the preview is "running" (test hook state): its lines, and whether it waits for Cancel.
@@ -410,6 +412,10 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
     }
 
     /// Tests: answers team requests before the preview does. Returning nil falls through to it.
+    public func interceptAgentDesk(_ hook: (@Sendable (AgentDeskRequest) async throws -> Data?)?) {
+        lock.withLock { deskHook = hook }
+    }
+
     public func interceptTeams(_ hook: (@Sendable (TeamRequest) async throws -> Data?)?) {
         lock.withLock { teamsHook = hook }
     }
@@ -615,6 +621,8 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         case let .offeredModels(_, baseURL, _):
             return Data((baseURL.contains("anthropic") ? #"{"models":["claude-opus-5-6","claude-sonnet-5-6"]}"# : #"{"models":["gpt-6.2-sol","gpt-5.5"]}"#).utf8)
         case .opinion(.all): return Data(#"{"opinions":[]}"#.utf8)
+        case let .chooseMain(account, model):
+            return try JSONEncoder().encode(IntelligenceJSON.object(["account": account.isEmpty ? .null : .string(account), "name": .string("Preview"), "model": .string(model)]))
         default: throw CoreError.failed("The preview has no teams.")
         }
     }
@@ -1422,9 +1430,95 @@ public final class PreviewCoreClient: CoreClientProtocol, @unchecked Sendable {
         try with { d in
             if id == NamedAgent.defaultID { throw CoreError.failed("\(d.persona.name) is the default agent and stays.") }
             guard d.namedAgents.contains(where: { $0.id == id }) else { throw CoreError.notFound }
+            if let gone = d.namedAgents.first(where: { $0.id == id }) { putAway.insert((gone, agentLooks[id], 1_795_000_000), at: 0) }
             d.namedAgents.removeAll { $0.id == id }
             agentLooks[id] = nil
         }
+    }
+
+    public func agentDesk(_ request: AgentDeskRequest) async throws -> Data {
+        if let hook = lock.withLock({ deskHook }), let data = try await hook(request) { return data }
+        switch request {
+        case .pick:
+            let name = with { $0.persona.name }
+            return try JSONEncoder().encode(IntelligenceJSON.object(["kind": .string("main"), "members": .array([]), "names": .array([]),
+                "roles": .null, "line": .string("\(name) does it, and asks your other agents when that helps.")]))
+        case .draft, .suggest: throw CoreError.failed("The preview has no model to ask.")
+        case let .change(id, change): return try Self.wire(try changed(id, change))
+        case .recent: return Data(#"{"sessions":[]}"#.utf8)
+        case .archived:
+            let rows = lock.withLock { putAway }.map { row in
+                IntelligenceJSON.object(["id": .string(row.agent.id), "name": .string(row.agent.name), "title": .string(row.agent.identity.title),
+                                         "look": (row.look ?? AgentLook()).json, "at": .number(Double(row.at))])
+            }
+            return try JSONEncoder().encode(IntelligenceJSON.object(["agents": .array(rows)]))
+        case .restore(let id):
+            let agent = try with { d -> NamedAgent in
+                guard let index = putAway.firstIndex(where: { $0.agent.id == id }) else { throw CoreError.notFound }
+                let row = putAway[index]
+                guard !d.namedAgents.contains(where: { $0.matchesName(row.agent.name) }) else {
+                    throw CoreError.failed("Another agent uses this name now. Rename that one first.")
+                }
+                putAway.remove(at: index)
+                agentLooks[id] = row.look
+                d.namedAgents.append(row.agent)
+                return row.agent
+            }
+            return try Self.wire(agent)
+        case .deleteArchived(let id):
+            try lock.withLock {
+                guard putAway.contains(where: { $0.agent.id == id }) else { throw CoreError.notFound }
+                putAway.removeAll { $0.agent.id == id }
+            }
+            return Data(#"{"deleted":true}"#.utf8)
+        }
+    }
+
+    private func changed(_ id: String, _ change: AgentChange) throws -> NamedAgent {
+        try with { d in
+            guard let index = d.namedAgents.firstIndex(where: { $0.id == id }) else { throw CoreError.notFound }
+            var agent = d.namedAgents[index]
+            if let name = change.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                guard !NamedAgent.isReservedName(name) else { throw CoreError.failed("That agent could not be saved.") }
+                guard d.persona.name.lowercased() != name.lowercased(), !d.namedAgents.contains(where: { $0.id != id && $0.matchesName(name) }) else {
+                    throw CoreError.failed("An agent already uses that name.")
+                }
+                agent.name = name
+            }
+            if let voice = change.voice {
+                guard VoiceCatalog.isAllowed(voice) else { throw CoreError.failed("Unknown voice.") }
+                agent.voice = voice
+            }
+            if let model = change.model {
+                let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard NamedAgent.isValidModelName(trimmed) || trimmed.isEmpty else {
+                    throw CoreError.failed("That is not a model name: no spaces, no leading dash, at most 80 characters.")
+                }
+                agent.model = trimmed.isEmpty ? nil : trimmed
+            }
+            if let account = change.account { agent.account = account.isEmpty ? nil : account }
+            if let identity = change.identity { agent.identity = identity }
+            if let instructions = change.instructions { agent.instructions = instructions }
+            if let ceiling = change.modeCeiling { agent.modeCeiling = ceiling.clamped(to: d.mode) }
+            if let look = change.look { agentLooks[id] = look }
+            d.namedAgents[index] = agent
+            return agent
+        }
+    }
+
+    /// One agent as the core sends it.
+    private static func wire(_ agent: NamedAgent) throws -> Data {
+        var fields: [String: IntelligenceJSON] = [
+            "id": .string(agent.id), "name": .string(agent.name), "call_names": .array(agent.callNames.map(IntelligenceJSON.string)),
+            "instructions": .string(agent.instructions), "mode_ceiling": .string(agent.modeCeiling.rawValue),
+            "voice": .object(["engine": .string(agent.voice.engine), "voice_id": .string(agent.voice.voiceID)]),
+            "identity": .object(["title": .string(agent.identity.title), "personality": .string(agent.identity.personality),
+                                 "expertise": .array(agent.identity.expertise.map(IntelligenceJSON.string))]),
+            "borrowed": .bool(agent.borrowed),
+        ]
+        if let model = agent.model { fields["model"] = .string(model) }
+        if let account = agent.account { fields["account"] = .string(account) }
+        return try JSONEncoder().encode(IntelligenceJSON.object(fields))
     }
 
     // MARK: Persona and first run

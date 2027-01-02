@@ -211,6 +211,9 @@ async fn turn(dir: &Path, harness: Harness, cli: &Path, own: &Path, approver: Ar
         model_pin: None,
         takes_messages: false,
         seat: None,
+        handed_to: vec![],
+        handed: None,
+        settings: None,
     };
     let mut session = Session::create(&store, "").unwrap();
     set_session(&store, &session.id, Some(harness)).unwrap();

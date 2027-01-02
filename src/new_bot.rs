@@ -71,7 +71,7 @@ fn read(reply: &str, now: Option<&Draft>, words: &str, taken: &[String]) -> Opti
 }
 
 /// One line of at most `most` bytes.
-fn short(text: &str, most: usize) -> String {
+pub(crate) fn short(text: &str, most: usize) -> String {
     let mut line = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     while line.len() > most {
         line.pop();
@@ -80,7 +80,7 @@ fn short(text: &str, most: usize) -> String {
 }
 
 /// `name`, with a number after it when another agent has it.
-fn free_name(name: &str, taken: &[String]) -> String {
+pub(crate) fn free_name(name: &str, taken: &[String]) -> String {
     let used = |name: &str| crate::agents::reserved(name) || taken.iter().any(|t| same_name(t, name));
     if !used(name) {
         return name.to_string();

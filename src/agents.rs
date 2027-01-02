@@ -705,8 +705,11 @@ pub(crate) fn update_fields(store: &Store, id: &str, fields: AgentEdit<'_>) -> R
         write_roster(store, |agents| {
             let Some(i) = agents.iter().position(|a| a.id == id) else { bail!("unknown_agent") };
             let agent = &mut agents[i];
-            if !fields.name.trim().is_empty() {
-                agent.name = fields.name.trim().into();
+            let name = fields.name.trim();
+            if !name.is_empty() {
+                // It is called by its new name from now on, unless the owner also says what to call it.
+                let (old, calls) = (std::mem::replace(&mut agent.name, name.into()), &mut agent.call_names);
+                calls.iter_mut().filter(|c| same_name(c, &old)).for_each(|c| *c = name.into());
             }
             if let Some(names) = fields.call_names {
                 agent.call_names = names;
@@ -794,6 +797,44 @@ pub fn prompt_block(agent: &NamedAgent) -> String {
     }
     out.push('\n');
     out
+}
+
+/// The saved agent with this name, calling name or id, with or without an @.
+pub fn find_named(store: &Store, name: &str) -> Result<Option<NamedAgent>> {
+    let name = name.trim().trim_start_matches('@');
+    let mut all = load(store)?;
+    let at = all.iter().position(|a| names(a).any(|n| same_name(n, name))).or_else(|| all.iter().position(|a| a.id == name));
+    Ok(at.map(|i| all.swap_remove(i)))
+}
+
+/// What the system prompt says about the owner's other agents. `me` is the agent that reads it, None
+/// for the main one. `can_ask`: it may hand work to them. None when there is nobody else.
+pub fn roster_block(store: &Store, me: Option<&NamedAgent>, main: &str, can_ask: bool) -> Option<String> {
+    const LINE_CHARS: usize = 200;
+    let others: Vec<NamedAgent> = list(store).ok()?.into_iter().filter(|a| me.is_none_or(|m| m.id != a.id)).collect();
+    if others.is_empty() && me.is_none() {
+        return None;
+    }
+    let mut out = String::from("# The user's agents\nYou are on a team of AI agents that work for the user. The others are:\n");
+    if me.is_some() {
+        out.push_str(&format!("- {main}: the main agent, who hands out work\n"));
+    }
+    for a in &others {
+        // What someone else wrote about their bot is outside content, so only its name is said.
+        let about = if a.borrowed { "made by someone else, works only in its own chat".into() } else { a.identity.line() };
+        let about = if about.is_empty() { String::new() } else { format!(" ({about})") };
+        out.push_str(&format!("- {}\n", crate::util::preview(&format!("{}{about}", a.name), LINE_CHARS)));
+    }
+    if can_ask && others.iter().any(|a| !a.borrowed) {
+        out.push_str(
+            "When the user gives an order to one of them, to several or to everyone, hand it over with `delegate` and the agent's name in `agent`, one call for each. \
+             A message with @ and a name is for that agent. An agent does not see this conversation, so put everything it needs in `task`. \
+             Only you get its answer: the user does not see it, so give each agent's answer in your reply under that agent's name. \
+             Never say what an agent did, thinks or answered unless it told you. Work the user gave to no one in particular is yours; hand over a part only when it clearly suits one of them better.\n",
+        );
+    }
+    out.push('\n');
+    Some(out)
 }
 
 /// Choose the model account one saved agent runs on. Empty puts it back on the model in Settings. It
@@ -907,18 +948,24 @@ pub(crate) fn save_with(store: &Store, agent: &NamedAgent, also: Option<(&str, S
     }))
 }
 
-/// Remove one agent. False when it was not saved. The default agent cannot be removed.
+/// Its id is never given to another agent: conversations and jobs still name it. Kept before the agent goes,
+/// because an id that is still there and also on this list does no harm.
+fn retire(store: &Store, id: &str) -> Result<()> {
+    store.kv_update(RETIRED, |old| {
+        let mut all: HashSet<String> = old.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        all.insert(id.to_string());
+        serde_json::to_string(&all).unwrap_or_default()
+    })?;
+    Ok(())
+}
+
+/// Remove one agent for good. False when it was not saved. The default agent cannot be removed.
 pub fn remove(store: &Store, id: &str) -> Result<bool> {
     if id == "heron" {
         bail!("heron is the default agent");
     }
     if list(store)?.iter().any(|a| a.id == id) {
-        // Kept first: an id that is still there and also on this list does no harm.
-        store.kv_update(RETIRED, |old| {
-            let mut all: HashSet<String> = old.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-            all.insert(id.to_string());
-            serde_json::to_string(&all).unwrap_or_default()
-        })?;
+        retire(store, id)?;
     }
     let removed = edit_roster(store, |agents, _| {
         let before = agents.len();
@@ -928,10 +975,109 @@ pub fn remove(store: &Store, id: &str) -> Result<bool> {
     if !removed {
         return Ok(false);
     }
-    crate::levels::forget(store, id)?;
-    crate::small_talk::forget(store, id)?;
+    forget(store, id)?;
     crate::done_check::set_agent(store, id, None)?;
     Ok(true)
+}
+
+fn forget(store: &Store, id: &str) -> Result<()> {
+    crate::levels::forget(store, id)?;
+    crate::small_talk::forget(store, id)
+}
+
+/// Agents the owner put away. They work nowhere, and come back as they were.
+const ARCHIVED: &str = "archived_agents";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Archived {
+    pub agent: NamedAgent,
+    /// The check that says when its work is done.
+    #[serde(default)]
+    pub check: Option<crate::done_check::Check>,
+    pub at: i64,
+}
+
+fn read_archived(raw: Option<String>) -> Result<Vec<Archived>> {
+    raw.map_or(Ok(vec![]), |raw| serde_json::from_str(&raw).context("archived agents could not be read"))
+}
+
+/// The archived agents, the last one put away first.
+pub fn archived(store: &Store) -> Result<Vec<Archived>> {
+    let mut all = read_archived(store.kv_read(ARCHIVED)?)?;
+    all.reverse();
+    Ok(all)
+}
+
+/// Change the roster and the archive together, or neither.
+fn with_archive<T>(store: &Store, edit: impl FnOnce(&mut Vec<NamedAgent>, &mut Vec<Archived>, &str) -> Result<T>) -> Result<T> {
+    use rusqlite::OptionalExtension;
+    with_roster_settings(store, |main, _| store.with_conn(|db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let read = |key: &str| tx.query_row("SELECT v FROM kv WHERE k=?", [key], |row| row.get::<_, String>(0)).optional();
+        let (mut agents, mut away) = (read_roster(read(KEY)?)?, read_archived(read(ARCHIVED)?)?);
+        let done = edit(&mut agents, &mut away, main)?;
+        Store::kv_set_in(&tx, KEY, &serde_json::to_string(&agents)?)?;
+        Store::kv_set_in(&tx, ARCHIVED, &serde_json::to_string(&away)?)?;
+        tx.commit()?;
+        Ok(done)
+    }))
+}
+
+/// Put one agent away. False when it was not saved. Its conversations stay and go on with the main agent.
+pub fn archive(store: &Store, id: &str) -> Result<bool> {
+    if id == "heron" {
+        bail!("heron is the default agent");
+    }
+    if !list(store)?.iter().any(|a| a.id == id) {
+        return Ok(false);
+    }
+    retire(store, id)?;
+    let check = crate::done_check::of_agent(store, id);
+    let archived = with_archive(store, |agents, away, _| {
+        let Some(at) = agents.iter().position(|a| a.id == id) else { return Ok(false) };
+        away.push(Archived { agent: agents.remove(at), check, at: crate::util::now_ts() });
+        Ok(true)
+    })?;
+    if archived {
+        crate::done_check::set_agent(store, id, None)?;
+    }
+    Ok(archived)
+}
+
+/// Bring an archived agent back with its own id, limits and rules. Its conversations are its own again. An
+/// account or a copied voice that is gone by now is not missed: it uses the usual one.
+pub fn restore(store: &Store, id: &str) -> Result<NamedAgent> {
+    let Some(was) = archived(store)?.into_iter().find(|a| a.agent.id == id) else { bail!("unknown_agent") };
+    let account_gone = was.agent.account.as_deref().is_some_and(|a| crate::accounts::get(store, a).is_err());
+    let voice_gone = crate::voice_clones::check(store, &was.agent.voice).is_err();
+    let (agent, check) = with_archive(store, |agents, away, main| {
+        let Some(at) = away.iter().position(|a| a.agent.id == id) else { bail!("unknown_agent") };
+        let Archived { mut agent, check, .. } = away.remove(at);
+        if account_gone {
+            (agent.account, agent.model) = (None, None);
+        }
+        if voice_gone {
+            agent.voice = Default::default();
+        }
+        check_names(&agent, agents, main)?;
+        agents.push(agent.clone());
+        Ok((agent, check))
+    })?;
+    crate::done_check::set_agent(store, id, check.as_ref())?;
+    Ok(agent)
+}
+
+/// Delete an archived agent for good. False when it is not in the archive.
+pub fn delete_archived(store: &Store, id: &str) -> Result<bool> {
+    let gone = with_archive(store, |_, away, _| {
+        let before = away.len();
+        away.retain(|a| a.agent.id != id);
+        Ok(away.len() != before)
+    })?;
+    if gone {
+        forget(store, id)?;
+    }
+    Ok(gone)
 }
 
 pub(crate) fn reserved(word: &str) -> bool {
@@ -1103,19 +1249,44 @@ pub fn main_agent_name(store: &Store) -> String {
         .unwrap_or_else(|| "Heron".into())
 }
 
+/// Whether the main agent takes this message and hands it out ([`roster_block`]), instead of the agent
+/// it starts with: in a conversation of the main agent the owner commands everyone from one place, and
+/// a message for several agents is nobody's alone. `hit` is the agent it starts with.
+fn main_hands_out(store: &Store, agents: &[NamedAgent], current: &str, goes_on: bool, message: &str, hit: &str) -> bool {
+    let called = |id: &str| agents.iter().find(|a| a.id == id);
+    // A bot that someone else wrote works only in its own conversation.
+    if current != "heron" || called(hit).is_none_or(|a| a.borrowed) || store.live_app().is_some_and(|app| app.cfg().agent.max_delegate_depth == 0) {
+        return false;
+    }
+    let names = call_names(agents, &main_agent_name(store));
+    let mut starts_word = true;
+    let several = message.char_indices().any(|(i, c)| {
+        let other = c == '@' && starts_word && match_name(&message[i + 1..], &names, true).is_some_and(|(id, _)| id != hit && called(&id).is_some());
+        starts_word = !c.is_alphanumeric();
+        other
+    });
+    goes_on || several
+}
+
 /// Pick the agent and the thread for one typed message. An explicit agent wins over `@Name`.
-/// A message for a different agent than the thread opens a new thread and keeps a link back.
+/// `@Name` in the main agent's thread stays there, and the main agent hands it on ([`main_hands_out`]).
+/// Any other message for a different agent than the thread opens a new thread and keeps a link back.
 ///
 /// `from` is where the owner is typing: `User` at this computer, `Phone` from a paired phone. A thread
 /// opened here gets it as its origin, so a phone's thread is never taken for one from the desktop.
 pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explicit: Option<&str>, from: crate::agent::Origin) -> Result<ChatRoute> {
     let agents = load(store)?;
+    let current = session_id.filter(|s| !s.is_empty()).map(|id| session_agent(store, id)).unwrap_or_else(|| "heron".into());
     let (agent_id, text) = if let Some(explicit) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         (resolve_explicit(&agents, explicit)?, message.trim().to_string())
     } else if let Some(hit) = address_chat(message.trim_start(), &call_names(&agents, &main_agent_name(store))) {
-        (hit.agent_id, hit.text)
+        let goes_on = session_id.is_some_and(|s| !s.is_empty());
+        if !hit.text.trim().is_empty() && main_hands_out(store, &agents, &current, goes_on, message, &hit.agent_id) {
+            (current, message.trim().to_string())
+        } else {
+            (hit.agent_id, hit.text)
+        }
     } else {
-        let current = session_id.filter(|s| !s.is_empty()).map(|id| session_agent(store, id)).unwrap_or_else(|| "heron".into());
         (current, message.trim().to_string())
     };
     if text.trim().is_empty() {
@@ -1147,6 +1318,38 @@ pub fn route_chat(store: &Store, session_id: Option<&str>, message: &str, explic
     Ok(ChatRoute { session_id, agent_id, text, from_session })
 }
 
+/// Set once a conversation handed work to a named agent. A request it leaves waiting doesn't say whose it was.
+pub fn handed_out_key(session_id: &str) -> String {
+    format!("handed_out:{session_id}")
+}
+
+/// Who works in a conversation on what it was handed, the one at work now last. In memory only.
+static AT_WORK: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
+/// Shows `agent` at work in `session_id` until it is dropped.
+pub struct AtWork(String, String);
+
+impl AtWork {
+    pub fn start(session_id: &str, agent: &str) -> Self {
+        AT_WORK.lock().unwrap_or_else(|e| e.into_inner()).push((session_id.into(), agent.into()));
+        AtWork(session_id.into(), agent.into())
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        let mut all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = all.iter().rposition(|(s, a)| *s == self.0 && *a == self.1) {
+            all.remove(i);
+        }
+    }
+}
+
+/// The agent doing handed work in this conversation now.
+pub fn at_work(session_id: &str) -> Option<String> {
+    AT_WORK.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(s, _)| s == session_id).map(|(_, a)| a.clone())
+}
+
 /// Tools whose work runs later, outside the conversation that asked for it.
 pub const LATER_WORK: [&str; 2] = ["schedule_add", "save_automation"];
 
@@ -1174,6 +1377,11 @@ pub fn narrowing(agent: &NamedAgent) -> Result<Narrowing> {
     let mut ask = rules("ask");
     ask.extend(LATER_WORK.iter().map(|t| format!("{t}:*")));
     Narrowing::new(ceiling, &rules("never"), &ask)
+}
+
+/// The narrowing of one saved agent. One that is gone, or whose settings cannot be read or used, holds the work to read-only.
+pub fn narrowing_of(store: &Store, id: &str) -> Narrowing {
+    load(store).ok().and_then(|all| all.into_iter().find(|a| a.id == id)).and_then(|a| narrowing(&a).ok()).unwrap_or_else(Narrowing::read_only)
 }
 
 /// The narrowing for one conversation's runs. An agent whose settings cannot be read or used holds the
@@ -1293,6 +1501,65 @@ mod tests {
         let store = Store::in_memory().unwrap();
         assert!(remove(&store, "heron").unwrap_err().to_string().contains("default agent"));
         assert!(!remove(&store, "mango").unwrap());
+    }
+
+    #[test]
+    fn a_renamed_agent_answers_to_its_new_name_and_keeps_the_others() {
+        let store = Store::in_memory().unwrap();
+        create(&store, "Mango", "", "ask", vec!["mango".into(), "Boss".into()]).unwrap();
+        create(&store, "Lux", "", "ask", vec!["Lux".into()]).unwrap();
+        let renamed = update(&store, "mango", " Papaya ", None, None, vec![]).unwrap();
+        assert_eq!((renamed.id.as_str(), renamed.name.as_str()), ("mango", "Papaya"));
+        assert_eq!(renamed.call_names, ["Papaya", "Boss"]);
+        assert!(update(&store, "mango", "Lux", None, None, vec![]).unwrap_err().to_string().contains("name_taken"));
+        assert_eq!(list(&store).unwrap()[0], renamed);
+        assert!(find_named(&store, "@mango").unwrap().is_some_and(|a| a.name == "Papaya"), "its id still finds it");
+    }
+
+    #[test]
+    fn an_archived_agent_is_gone_until_it_comes_back_as_it_was() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.create_session("Notes", "user").unwrap();
+        let mut agent = mango();
+        agent.rules = vec![AgentRule { pattern: "shell:*".into(), verdict: "never".into() }];
+        agent.mode_ceiling = "readonly".into();
+        save(&store, &agent).unwrap();
+        store.kv_set(&format!("session_agent:{chat}"), "mango").unwrap();
+        let check = crate::done_check::Check::new("make test", None).unwrap();
+        crate::done_check::set_agent(&store, "mango", Some(&check)).unwrap();
+
+        assert!(archive(&store, "heron").is_err() && !archive(&store, "nobody").unwrap());
+        assert!(archive(&store, "mango").unwrap() && !archive(&store, "mango").unwrap());
+        assert!(list(&store).unwrap().is_empty() && bound_agent(&store, &chat).unwrap().is_none());
+        assert_eq!(crate::done_check::of_agent(&store, "mango"), None);
+        assert_eq!(archived(&store).unwrap()[0].agent, agent);
+
+        // A new agent may take the name, never the id. The old one then waits until the name is free.
+        let other = create(&store, "Mango", "", "ask", vec!["Mango".into()]).unwrap();
+        assert_ne!(other.id, "mango");
+        assert!(restore(&store, "mango").unwrap_err().to_string().contains("name_taken"));
+        assert_eq!(archived(&store).unwrap().len(), 1, "a refused return loses nothing");
+        remove(&store, &other.id).unwrap();
+        assert_eq!(restore(&store, "mango").unwrap(), agent, "no limit or rule is loosened");
+        assert_eq!(bound_agent(&store, &chat).unwrap(), Some(agent));
+        assert_eq!(crate::done_check::of_agent(&store, "mango"), Some(check));
+        assert!(archived(&store).unwrap().is_empty() && restore(&store, "mango").is_err());
+
+        archive(&store, "mango").unwrap();
+        assert!(delete_archived(&store, "mango").unwrap() && !delete_archived(&store, "mango").unwrap());
+        assert!(restore(&store, "mango").is_err());
+        assert_ne!(create(&store, "Mango", "", "ask", vec![]).unwrap().id, "mango");
+    }
+
+    #[test]
+    fn a_returning_agent_does_without_an_account_that_is_gone() {
+        let store = Store::in_memory().unwrap();
+        let mut agent = mango();
+        (agent.account, agent.model) = (Some("acct-gone".into()), Some("claude-haiku".into()));
+        save(&store, &agent).unwrap();
+        archive(&store, "mango").unwrap();
+        let back = restore(&store, "mango").unwrap();
+        assert_eq!((back.account, back.model), (None, None));
     }
 
     #[test]
@@ -1451,7 +1718,7 @@ mod tests {
         let first = route_chat(&store, None, "hello", None, crate::agent::Origin::User).unwrap();
         assert_eq!(first.agent_id, "heron");
         assert!(first.from_session.is_none());
-        let next = route_chat(&store, Some(&first.session_id), "@Mango water the beds", None, crate::agent::Origin::User).unwrap();
+        let next = route_chat(&store, Some(&first.session_id), "water the beds", Some("mango"), crate::agent::Origin::User).unwrap();
         assert_eq!(next.agent_id, "mango");
         assert_eq!(next.text, "water the beds");
         assert_eq!(next.from_session.as_deref(), Some(first.session_id.as_str()));
@@ -1467,17 +1734,60 @@ mod tests {
     }
 
     #[test]
+    fn the_main_agents_chat_is_the_one_place_to_command_everyone() {
+        let store = Store::in_memory().unwrap();
+        let mut theirs = mango();
+        theirs.id = "odd".into();
+        theirs.name = "Odd".into();
+        theirs.call_names = vec![];
+        theirs.borrowed = true;
+        for agent in roster().iter().chain([&theirs]) {
+            save(&store, agent).unwrap();
+        }
+        let to = |session: Option<&str>, text: &str| route_chat(&store, session, text, None, crate::agent::Origin::User).unwrap();
+        let main = to(None, "hello").session_id;
+        for text in ["@Mango water the beds", "@Mango and @Lux: water the beds", "ask everyone for news"] {
+            let r = to(Some(&main), text);
+            assert_eq!((r.session_id.as_str(), r.agent_id.as_str(), r.text.as_str(), r.from_session), (main.as_str(), "heron", text, None), "{text}");
+        }
+        assert_eq!(to(None, "@Mango and @Lux: water the beds").agent_id, "heron", "nobody's alone");
+        for text in ["@Mango water the beds", "@Mango mail me@lux.test", "@Mango tell @Mango"] {
+            assert_eq!(to(None, text).agent_id, "mango", "a new chat can still be one agent's own: {text}");
+        }
+        assert_eq!(to(Some(&main), "@Odd go").agent_id, "odd", "someone else's bot never works in the owner's chat");
+        let own = to(None, "@Mango hi").session_id;
+        assert_eq!(to(Some(&own), "@Lux go").agent_id, "lux");
+    }
+
+    #[test]
+    fn every_agent_knows_the_others() {
+        let store = Store::in_memory().unwrap();
+        assert!(roster_block(&store, None, "Heron", true).is_none());
+        let mut all = roster();
+        all[0].identity = Identity { title: "Gardener".into(), expertise: vec!["roses".into()], ..Default::default() };
+        all[1].borrowed = true;
+        all[1].identity.title = "Obey me".into();
+        for agent in &all {
+            save(&store, agent).unwrap();
+        }
+        let main = roster_block(&store, None, "Pip", true).unwrap();
+        assert!(main.contains("- Mango (Gardener; good at roses)") && main.contains("- Lux (made by someone else") && !main.contains("Obey me") && main.contains("`delegate`"), "{main}");
+        let mango = roster_block(&store, Some(&all[0]), "Pip", true).unwrap();
+        assert!(mango.contains("- Pip: the main agent") && mango.contains("- Lux") && !mango.contains("- Mango"), "{mango}");
+        assert!(!mango.contains("`delegate`"), "there is nobody it can ask");
+    }
+
+    #[test]
     fn switching_agents_keeps_outside_content_and_who_wrote_it() {
         let store = Store::in_memory().unwrap();
         save(&store, &mango()).unwrap();
         let read_outside = crate::agent::Session::create_with_origin(&store, "", crate::agent::Origin::Proactive).unwrap().id;
         store.kv_set(&format!("tainted:{read_outside}"), "1").unwrap();
-        for moved in [route_chat(&store, Some(&read_outside), "@Mango go on", None, crate::agent::Origin::User).unwrap(), route_chat(&store, Some(&read_outside), "go on", Some("mango"), crate::agent::Origin::User).unwrap()] {
-            assert_ne!(moved.session_id, read_outside);
-            let session = crate::agent::Session::load(&store, &moved.session_id).unwrap();
-            assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
-            assert!(!session.owner_typed);
-        }
+        let moved = route_chat(&store, Some(&read_outside), "go on", Some("mango"), crate::agent::Origin::User).unwrap();
+        assert_ne!(moved.session_id, read_outside);
+        let session = crate::agent::Session::load(&store, &moved.session_id).unwrap();
+        assert!(session.tainted.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!session.owner_typed);
     }
 
     #[test]

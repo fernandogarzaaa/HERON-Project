@@ -1,7 +1,35 @@
 # Agents, model accounts and teams
 
-The Agents screen (web and Mac) holds three things: the model accounts Heron can
-use, your named agents, and team chats where several bots work on one task.
+The Agents page (browser and Mac) has your agents, a box to give them work, and the
+AI accounts they run on.
+
+## The page
+
+**What do you want done?** Write it down and Heron picks who does it: your main agent, one
+agent whose job fits, or a team. It says who does what before you start, and "Change" lets
+you pick others. The choice comes from fixed rules about each agent's job, name and
+instructions, so no model is asked and nothing starts by itself. In the menu you can also
+choose the team yourself, ask several AIs the same question, or name one agent.
+
+**Your agents.** Each card shows who it is and what it is doing now: ready, working, stopped
+on a problem, or waiting for your yes. Click a card for its profile. There you choose its AI
+provider and its model, which are saved at once. Below that are its name and character, how
+it works, what it may do, its look and voice, who leads its work and what checks it, and its
+latest conversations.
+
+- Your main agent has a profile too. It can answer with any account you connected, except one
+  with a separate sign-in. A key that was only in Settings is kept as an account first, so you
+  can go back (`POST /api/accounts/main`).
+- "Tell Heron what to change" takes your words, such as "be stricter about tests", and shows
+  the old and the new text. Nothing changes until you press "Use it". A change made this way can
+  make an agent ask more often, never less.
+- When you add an agent, describe who you need and Heron fills in the form, or start from one of
+  the 13 templates. It is added when you press the button.
+
+**Recent group work** lists team chats and second opinions together.
+
+**AI accounts** are behind "Manage": the ones you connected, the apps with a subscription found on
+this computer, and a field for an API key.
 
 ## Model accounts
 
@@ -101,10 +129,42 @@ A new agent gets a voice no other agent has, and you can
 [talk to it by its name](talk-and-share.md). The list says whether its model can
 see pictures and hear recordings.
 
-An agent you make again under an old name starts fresh. It doesn't get the
-conversations or jobs of the one you removed.
+Archiving an agent takes it off the list. "Archived agents" brings it back with its rules,
+limits, look and character. If its account or its cloned voice is gone by then, it uses the
+usual one. "Delete for good" can't be undone. An agent you make again under an old name starts
+fresh. It doesn't get the conversations or jobs of the one you archived.
 
 Each agent also has a look, and you can watch them all work in [the office](office.md).
+
+## All your agents in one chat
+
+Every agent knows who else is on the team: the name of each one, what it is and what it is
+good at. So you can command all of them from a chat with your main agent, on the Mac, the
+iPhone and in the browser:
+
+- "Ask everyone what they would change about this plan."
+- "@Mango and @Lux: check the two reports."
+- "@Mango water the beds" stays in this chat too, and your main agent hands it on.
+
+Your main agent gives each one its part, one after another, and tells you what each answered.
+An agent works as itself, on its own account and model, and its use counts against its own
+spending limit. It sees the part it was given and what you shared with that message (pictures,
+recordings, documents), not the whole chat. It keeps no memory of the job for a chat of its own
+later, unless it saved a note: the answer stays in the chat you asked in.
+
+- Nothing gets looser. An agent is held to its own ceiling and rules, and to those of the
+  agent that asked it. In a chat with a read-only agent, the ones it asks can only read.
+- A permission card names the agent that asks. "For this conversation" then holds for that agent's part
+  only. "Always allow" is your own rule and holds for every agent, unless that agent must always ask.
+  A request you answer later, when the work is over, offers only this once in such a chat.
+- A job for a place or a call to join is the agent's own. An agent that was handed work can't split it
+  into pieces, because those would run as your main agent.
+- An agent never changes Heron's settings, also when your main agent hands it the work.
+- A bot that someone else made works only in a chat of its own. It isn't told about your
+  other agents.
+
+To talk with one agent alone, choose it in the app or start a new chat with `@Name`. For a longer
+job that agents plan and check together, start a team.
 
 ## Teams
 
@@ -115,7 +175,8 @@ doesn’t stop the conversation you open.
 Pick two to four bots (agents, accounts, or the model in Settings), say what they
 should do, and start. Heron opens a chat that all of them write in.
 
-**Roles.** There are four: lead, builder, reviewer and researcher. Heron gives
+**Roles.** There are four: lead, builder, reviewer and researcher. An agent whose job
+fits a role is preferred for it. Beyond that, Heron gives
 them out from published benchmark scores (`src/team/benchmarks.json`, each with
 its source and the day it was read) and from its own check, eight short questions
 that code marks, which you start with "Test its skills". The screen shows the
