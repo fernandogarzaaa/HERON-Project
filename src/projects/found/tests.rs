@@ -1,6 +1,9 @@
 use super::*;
 use crate::inherit::Stop;
 
+/// On Windows a whole path starts with a drive.
+const HOME: &str = if cfg!(windows) { "C:/Users/ana" } else { "/Users/ana" };
+
 fn session(key: &str, tool: &str, folder: &Path, title: &str) -> Found {
     Found { key: key.into(), session_ref: String::new(), tool: tool.into(), provider: "codex-cli", title: title.into(), folder: folder.display().to_string(), branch: String::new(), model: String::new(), stop: Stop::Finished, last_activity: 1_700_000_000, size: 0 }
 }
@@ -54,7 +57,7 @@ fn a_repository_its_worktrees_and_its_copies_are_one_project() {
 #[test]
 fn a_plain_folder_needs_two_sessions_and_nowhere_in_particular_is_no_project() {
     let store = Store::in_memory().unwrap();
-    let home = Path::new("/Users/ana");
+    let home = Path::new(HOME);
     let at = |p: &str| home.join(p);
     let all = vec![
         session("a:1", "Codex", &at("Café"), "Menu"),
@@ -77,7 +80,7 @@ fn a_plain_folder_needs_two_sessions_and_nowhere_in_particular_is_no_project() {
 #[test]
 fn a_model_names_and_matches_but_decides_nothing_about_the_owners_own() {
     let store = Store::in_memory().unwrap();
-    let home = Path::new("/Users/ana");
+    let home = Path::new(HOME);
     let own = store.create_project("Café", "").unwrap().id;
     let key = format!("sk-ant-api03-{}", "aB3dE5fG".repeat(8));
     let pair = |n: &str, folder: &str| [session(&format!("{n}1"), "Codex", &home.join(folder), "One"), session(&format!("{n}2"), "Codex", &home.join(folder), "Two")];
