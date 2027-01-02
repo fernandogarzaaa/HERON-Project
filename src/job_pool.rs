@@ -62,11 +62,16 @@ impl JobPool {
             if app.paused() {
                 break;
             }
+            // Before the claim: a job this Heron leaves behind stays due for the next one.
+            let Some(turn) = app.turns.begin() else { break };
             let Some(run) = app.claim_job(&job) else { continue };
             busy.insert(job.id);
             let entry = Running { schedule: job.id, name: job.name.clone(), run };
             let app = app.clone();
-            let task = self.tasks.spawn(async move { app.run_claimed_job(&job, run).await });
+            let task = self.tasks.spawn(async move {
+                let _turn = turn;
+                app.run_claimed_job(&job, run).await
+            });
             self.running.insert(task.id(), entry);
             started += 1;
         }
@@ -167,6 +172,34 @@ mod tests {
         let mut rows: Vec<_> = app.store.job_runs(20).unwrap().into_iter().map(|r| (r.0, r.4)).collect();
         rows.sort();
         rows
+    }
+
+    #[tokio::test]
+    async fn a_heron_that_leaves_finishes_its_job_and_leaves_the_next_one_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, model) = app(dir.path()).await;
+        let mut jobs = JobPool::default();
+        app.store.add_schedule("slow one", "0 9 * * *", "slow", 1, "").unwrap();
+        assert_eq!(jobs.start_due(&app), 1);
+        while model.asked("slow") == 0 {
+            tokio::task::yield_now().await;
+        }
+        let leaving = tokio::spawn({
+            let turns = app.turns.clone();
+            async move { turns.leave().await }
+        });
+        while app.turns.begin().is_some() {
+            tokio::task::yield_now().await;
+        }
+        let late = app.store.add_schedule("late one", "0 9 * * *", "late", 1, "").unwrap();
+        assert_eq!(jobs.start_due(&app), 0);
+        assert!(!leaving.is_finished(), "the running job is not cut off");
+        model.release.notify_one();
+        jobs.job_ended(&app).await;
+        leaving.await.unwrap();
+        assert_eq!(app.store.job_runs(10).unwrap().len(), 1, "the late job was never claimed");
+        let due: Vec<i64> = app.store.due_schedules(crate::util::now_ts()).unwrap().iter().map(|j| j.id).collect();
+        assert_eq!(due, [late], "so the next Heron runs it, once");
     }
 
     #[tokio::test]

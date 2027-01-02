@@ -67,6 +67,7 @@ public enum VoiceSessionError: LocalizedError, Equatable, Sendable {
     case cannotApprove
     case unavailable
     case noMicrophone
+    case lidShut
 
     public var errorDescription: String? { message }
 
@@ -77,6 +78,7 @@ public enum VoiceSessionError: LocalizedError, Equatable, Sendable {
         case .cannotApprove: "A spoken turn cannot approve an action."
         case .unavailable: "Speech recognition on this Mac isn't available."
         case .noMicrophone: "This Mac has no microphone connected."
+        case .lidShut: "Your Mac's lid is closed, which turns its microphone off. Open it, or choose another microphone in System Settings › Sound."
         }
     }
 }

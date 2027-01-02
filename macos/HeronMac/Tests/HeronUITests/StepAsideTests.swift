@@ -70,6 +70,34 @@ final class StepAsideTests: XCTestCase {
         XCTAssertEqual(SoundSetup(chosen: desk, builtIn: 1, othersPlay: true).choice(for: .conversation), .echoCancelled)
     }
 
+    func test_aShutLidsMicrophoneIsNeverOpened() {
+        let shut = SoundSetup.Microphone(id: 1, disturbs: false, isShut: true)
+        for use in [MicrophoneUse.desk, .conversation] {
+            XCTAssertEqual(SoundSetup(chosen: shut, builtIn: nil, othersPlay: false).choice(for: use), .lidShut, "it would only hear silence")
+        }
+        XCTAssertEqual(SoundSetup(chosen: desk, builtIn: nil, othersPlay: false).choice(for: .desk), .direct(3),
+                       "a microphone on the desk works with the lid shut")
+    }
+
+    func test_settingsSayWhetherHeronSeesAndHears() async {
+        let rig = LinkRig(preview: client(), now: now)
+        XCTAssertNil(rig.store.sensesLine)
+        await rig.turnLinkOn()
+        XCTAssertEqual(rig.store.sensesLine, "Heron listens once it sees someone at the desk.")
+        rig.source.see(1)
+        await waitUntil("the microphone opens") { rig.capture.isRunning }
+        XCTAssertEqual(rig.store.sensesLine, "Heron can see and hear you.")
+        rig.mac.cameraTaken = true
+        rig.store.tick()
+        XCTAssertEqual(rig.store.sensesLine, AgentLinkStore.steppingAsideLine)
+        rig.source.failure = PresenceSourceError("This Mac has no camera Heron can use.")
+        rig.mac.cameraTaken = false
+        rig.store.tick()
+        XCTAssertEqual(rig.store.sensesLine, "Heron can’t see you, so it doesn’t listen either. This Mac has no camera Heron can use.")
+        await rig.store.setPaused(true)
+        XCTAssertNil(rig.store.sensesLine)
+    }
+
     func test_onlyOtherAppsCountAsSound() {
         func app(_ pid: Int32, playing: Bool) -> AudioProcess { AudioProcess(pid: pid, bundleID: nil, runningInput: false, runningOutput: playing) }
         XCTAssertTrue(OtherSound.isPlaying([app(10, playing: false), app(11, playing: true)], ownPID: 10))

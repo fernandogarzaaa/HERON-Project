@@ -65,7 +65,7 @@ impl Lookup {
             && app.free.read().unwrap_or_else(|e| e.into_inner()).contains(&self.tool)
             && !ctx.from_phone
             && ctx.store.session_origin(&ctx.session_id).as_deref() == Some("user")
-            && crate::agents::session_agent(&ctx.store, &ctx.session_id) == "heron"
+            && ctx.doer() == "heron"
             && !crate::show::borrowed(&ctx.store, &ctx.session_id)
             && !crate::egress::gate::holds_secret(ctx)
             && ctx.store.live_policy().is_some_and(|policy| matches!(policy.decide(&call, ctx), Verdict::Allow))

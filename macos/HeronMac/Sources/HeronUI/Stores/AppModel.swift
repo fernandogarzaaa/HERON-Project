@@ -202,6 +202,8 @@ public final class AppModel {
     public let settings: SettingsStore
     /// "Keep working while I'm away" (Settings › General).
     public let keepWorking: KeepWorkingStore
+    /// Settings › General › Updates. The app connects its updater when the build has one.
+    public let updates = UpdatesStore()
     /// "Heron needs you in the browser": a run waiting for the owner on a CAPTCHA, a code, a passkey or a sign-in.
     public let browserHandoff: BrowserHandoffStore
     /// Settings › Permissions › Saved logins.

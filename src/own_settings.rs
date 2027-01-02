@@ -391,7 +391,7 @@ fn with_now<T>(ctx: &ToolCtx, f: impl FnOnce(&Now) -> T) -> T {
     f(&Now { cfg: &cfg, store: &ctx.store, session: &ctx.session_id, mode })
 }
 
-fn changes(args: &Value) -> bool {
+pub(crate) fn changes(args: &Value) -> bool {
     args.get("change").is_some_and(|c| !c.is_null() && c.as_object().is_none_or(|o| !o.is_empty()))
 }
 
@@ -428,6 +428,8 @@ fn summary(args: &Value) -> String {
     preview(&change.iter().map(|(k, v)| format!("{k} = {}", v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect::<Vec<_>>().join(", "), 300)
 }
 
+pub(crate) const BY_A_BOT: &str = "This work is done by one of the user's bots, and a bot does not change Heron's settings. The user can ask Heron itself, or change it in Settings.";
+
 /// May this conversation change a setting? Only one the owner began themselves, with Heron and not
 /// with one of the bots, and with nothing from outside in it.
 fn not_from_here(ctx: &ToolCtx) -> Option<&'static str> {
@@ -437,8 +439,8 @@ fn not_from_here(ctx: &ToolCtx) -> Option<&'static str> {
     if !matches!(ctx.store.session_origin(&ctx.session_id).as_deref(), Some("user" | "phone" | "telegram")) {
         return Some("Settings are changed only when the user asks for it in their own conversation. This one was not started by the user.");
     }
-    if !matches!(crate::agents::bound_agent(&ctx.store, &ctx.session_id), Ok(None)) {
-        return Some("This conversation belongs to one of the user's bots, and a bot does not change Heron's settings. The user can ask Heron itself, or change it in Settings.");
+    if !matches!(crate::agents::bound_agent(&ctx.store, &ctx.session_id), Ok(None)) || crate::agents::agent_is_gone(&ctx.store, &ctx.session_id) {
+        return Some(BY_A_BOT);
     }
     None
 }

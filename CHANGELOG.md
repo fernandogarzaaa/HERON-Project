@@ -4,6 +4,37 @@
 
 - Heron Score v0 adds a fixed set of 26 jobs with held-out checks, a Wilson improve gate, a leak tripwire, and a dry-run cost estimate. See [eval/score/v0/README.md](eval/score/v0/README.md).
 
+## 0.4.3 — 2027-01-02
+
+- On Mac, Agent Link uses the camera and listens again after music or a video has played. Heron took the moving bars macOS shows beside a playing song for a call, and kept both off.
+- Settings › Agent Link says whether Heron can see and hear you, and if not, why. It also says why macOS may not ask for the camera and microphone again.
+- With a MacBook's lid closed, Talk, calls and hands-free listening say that its microphone is off, instead of hearing nothing.
+- Talk, calls and live practice on Mac understand you again. The echo canceller delivers the microphone's sound on several channels, and speech recognition heard only silence in it.
+- Hands-free listening on Mac knows the names of your agents, so it mishears them less. When you are alone in view of the camera, Heron also answers to what its name is often taken for, such as "Karen, what time is it?". See [Agent Link](docs/features/agent-link.md).
+- The sentences you read aloud to enroll your voice are no longer taken as requests. Settings offers enrolling only while Heron can see and hear you.
+- Live practice says that the MacBook's lid is closed before the paid part begins.
+- Enrolling your voice stops when the microphone picks up no sound. Before, silence could be saved as your voice.
+- Gmail, Google Calendar and Outlook sign-in works with a Google or Microsoft app of your own. Settings › Connections › **Set up Google sign-in…** or **Set up Microsoft sign-in…** shows how and takes its client ID, and for Google its secret. Only your password store keeps them. Google Drive file search asks for its secret too. See [Connecting accounts](docs/oauth-integrations.md).
+- On Mac, Settings › General shows your version, a **Check for Updates…** button, when Heron last looked, and a switch for the daily check.
+- With **Launch Heron at login** on, the Mac app no longer says that another Heron runs your schedules after you quit and open it again. The login item finishes the job it is in, steps back while Heron is open, and takes over when you quit. So split-up jobs, looking after pull requests and refreshing your file search go on while it is open.
+- Fewer questions while Heron works in a project. Commands that only look at files, also several joined in one line, run without a question in the folders Heron may work in. In another folder Heron asks once, says that it only reads, and "Always allow" opens that project for reading.
+- On a Mac, "Always allow" for a command in a project now covers ordinary commands in that whole project folder, not only the same programs. Heron still asks before a command that deletes, installs, publishes, pushes with git or names a password file. See [Always allow](docs/features/always-allow.md).
+- Command all your agents from one chat. Every agent now knows who else is on the team. In a chat with your main agent, say "ask everyone to…", or start with `@Name`, and it hands out the work and gives you each answer there. Each agent works on its own model and within its own limits, and a permission card names the one who asks. Pictures, recordings and documents you send along reach the agent too, and the office shows who is working.
+- With a Claude API key, a reply no longer fails with "Invalid signature in thinking block" after Heron loads a tool it needs in the middle of a conversation. Heron sends the step again and Claude answers.
+- Opened from Finder or started at login, Heron now finds `node`, `npx`, Homebrew and similar tools, so Codex, Gemini CLI, MCP servers and shell commands that need them run.
+- Gmail and Google Calendar under Apps and services no longer say "Connected" when you never signed in. Heron points you to Settings › Connections › Google instead. Other apps that sign in through the browser now always ask you to sign in.
+- A schedule or reminder that has to wait (for example on a subscription login) now sends you a notification, once, and says where to allow it. A one-time reminder stays in the list so you can press "Run now". When you ask for a reminder in chat, Heron says right away if it will have to wait.
+- A scheduled job or automation that needs your yes now says so: its notification reads "… is waiting for your yes", the Mac's Inbox number goes up and your iPhone is asked.
+- After you approve a step that was waiting, its conversation now says what happened, so you see the result and Heron no longer thinks the step was not done.
+- Removed advice to change a setting that does not exist when a reply is cut off, and corrected directions that named screens Heron does not have.
+- When Heron can't take a camera look, it now says what to do: type the request if you spoke it, or enroll your face and voice in Settings › Agent Link if you haven't.
+- On Mac, the sidebar can show all your conversations, not only the 8 newest: press **Show all**.
+- On Mac, opening a conversation picks the agent it belongs to, so your reply stays in it. In a new conversation, "@Name" talks to that agent.
+- The note about subscription logins under **Keep working while I'm away** now opens Settings > Model, where that switch is.
+- With the next iPhone version, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
+- With the next iPhone version, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
+- The conversations of an agent you removed stay, and you can still ask about them. Heron answers there, but it changes and runs nothing. Start a new conversation when you want something done.
+
 ## 0.4.2 — 2027-01-01
 
 - Every permission request has an **Always allow** button on your computer, also for commands, risky actions, paying and saved logins. The card says what it covers, and a risky one asks you to confirm. You can take each one back in Settings. Your "never" and "always ask" rules still win. See [Always allow](docs/features/always-allow.md).

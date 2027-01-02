@@ -153,7 +153,7 @@ public final class AgentLinkStore {
     public static let meetRuleOffLine = "Google Meet calls are not noticed: Screen Recording is off. Everything else works."
 
     /// Settings says this while the camera and microphone are left to another app.
-    public static let steppingAsideLine = "Another app is using the camera or microphone. Heron comes back by itself when it is done."
+    public static let steppingAsideLine = "Another app is using the camera or microphone, so Heron can’t see or hear you now. It comes back by itself when that app is done."
 
     /// What the menu bar shows.
     public enum Status: Equatable, Sendable { case off, paused, locked, steppingAside, watching, listening, speaking }
@@ -240,6 +240,7 @@ public final class AgentLinkStore {
         // Only scores leave the Mac: presence carries the latest one-face score, a phrase its face span and voice score.
         observer.identity = { [weak identity] in identity?.presenceScore() }
         listener.evidence = { [weak identity] phrase in await identity?.evidence(for: phrase) }
+        listener.isReadingAloud = { [weak identity] startMs in identity?.isReadingAloud(startMs: startMs) ?? false }
     }
 
     /// The store the running app uses: the real camera, microphone, permissions and lock watcher. All of them are inert until
@@ -309,10 +310,42 @@ public final class AgentLinkStore {
         return "Muted until \(until.formatted(.dateTime.hour().minute()))"
     }
 
+    /// Whether Heron sees and hears the owner now, in one sentence. Nil while Agent Link is off, paused or speaking.
+    public var sensesLine: String? {
+        if status == .steppingAside { return Self.steppingAsideLine }
+        if isOn, !isPaused, !isLocked, let problem = observer.problem {
+            return "Heron can’t see you, so it doesn’t listen either. \(problem)"
+        }
+        return switch status {
+        case .listening: "Heron can see and hear you."
+        case .watching where handsFreeNote == nil: "Heron listens once it sees someone at the desk."
+        case .watching, .off, .paused, .locked, .speaking, .steppingAside: nil
+        }
+    }
+
+    /// Under the switch while it is off: why no question from macOS may appear.
+    public static let permissionLine = "macOS asks for the camera and the microphone the first time you turn this on. It doesn’t ask again if you already answered, also in an older Heron."
+
     /// Why hands-free listening can't run, in words. Nil when it can (or Agent Link is off).
     public var handsFreeNote: String? {
         if case .unavailable(let reason) = listener.state { return reason }
         return nil
+    }
+
+    /// Why the owner can't enroll now, in words. Enrolling uses the camera and microphone Agent Link has open. Nil when it
+    /// can, also while nobody is in view yet.
+    public var enrollBlock: String? {
+        if !isOn || isPaused || isLocked { return "Resume Agent Link to enroll." }
+        if listener.state == .pausedForTalk { return "End Talk or the call to enroll." }
+        if status == .steppingAside || listener.state == .pausedForCall || observer.problem != nil || handsFreeNote != nil {
+            return "You can enroll when Heron can see and hear you."
+        }
+        return nil
+    }
+
+    public func beginEnrollment() {
+        guard enrollBlock == nil else { return }
+        identity.beginEnrollment()
     }
 
     // MARK: Start and stop
@@ -541,6 +574,7 @@ public final class AgentLinkStore {
         // desk at once, and the microphone closes with it.
         listener.tick()
         observer.tick()
+        if enrollBlock != nil { identity.interruptEnrollment("Enrolling stopped, because Heron could no longer see and hear you.") }
     }
 
     private func startTicking() {
