@@ -2816,6 +2816,9 @@ impl App {
             }
             anyhow::bail!("Heron cannot do this: {reason}")
         };
+        if crate::agents::agent_was_removed(&self.store, &parked.session_id) {
+            return block(crate::agents::GONE_STEP.into());
+        }
         // A connected app's tools are there only while it is open, and a restart closes it.
         if let Some(hub) = self.tools.apps() {
             hub.open_for(|tool| tool == parked.tool).await;
@@ -7186,6 +7189,17 @@ mod tests {
         crate::agents::save(&app.store, &agent).unwrap();
         let refused = app.run_parked(parked).await;
         assert!(format!("{refused:?}").contains("never rule"), "{refused:?}");
+        let parked = app.store.park_approval(&session.id, "remember", &args.to_string(), "beds", "", "state", false, "another run").unwrap();
+        // A list that can't be read says nothing about the agent, so the request stays waiting.
+        let roster = app.store.kv_get("named_agents").unwrap();
+        app.store.kv_set("named_agents", "not a roster").unwrap();
+        let refused = app.run_parked(parked).await;
+        assert!(format!("{refused:?}").contains("read-only mode"), "{refused:?}");
+        assert!(app.store.pending_approvals().unwrap().iter().any(|a| a.id == parked));
+        app.store.kv_set("named_agents", &roster).unwrap();
+        crate::agents::remove(&app.store, "mango").unwrap();
+        let refused = app.run_parked(parked).await;
+        assert!(format!("{refused:?}").contains("was removed"), "{refused:?}");
         assert!(app.store.list_memories(None, 10).unwrap().is_empty());
     }
 

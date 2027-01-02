@@ -29,6 +29,7 @@
 - The note about subscription logins under **Keep working while I'm away** now opens Settings > Model, where that switch is.
 - With the next iPhone version, pairing again with the same computer keeps your jobs at places and what Heron can reach there. Jobs left behind by an earlier pairing are removed, and no longer go off.
 - With the next iPhone version, pairing again with the same computer ends the old pairing's notifications, so each one no longer comes twice. If the computer can't be reached at that moment, remove the older entry in Settings, then Phone, on the computer.
+- The conversations of an agent you removed stay, and you can still ask about them. Heron answers there, but it changes and runs nothing. Start a new conversation when you want something done.
 
 ## 0.4.2 — 2027-01-01
 

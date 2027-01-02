@@ -108,6 +108,10 @@ conversation with it, or begin a new conversation with `@Name`.
 An agent you make again under an old name starts fresh. It doesn't get the
 conversations or jobs of the one you removed.
 
+The conversations of an agent you removed stay, and you can still ask about them.
+Heron answers there, but it can't change or run anything. Start a new
+conversation when you want something done.
+
 Each agent also has a look, and you can watch them all work in [the office](office.md).
 
 ## All your agents in one chat
