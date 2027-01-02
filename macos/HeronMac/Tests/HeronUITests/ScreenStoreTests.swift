@@ -1426,7 +1426,7 @@ final class ScreenStoreTests: XCTestCase {
         let client = try await makeClient()
         let list = try await client.providers()
         XCTAssertEqual(list[0].detailText, "Version 2.1.4 · tested")
-        XCTAssertEqual(list[1].detailText, "Codex is signed out. You sign in on ChatGPT's own page. Heron never sees your password.")
+        XCTAssertEqual(list[1].detailText, "You sign in on ChatGPT's own page. Heron never sees your password.")
         XCTAssertEqual(list[2].detailText, "Version 0.9.2 hasn't been tested with Heron (tested: 0.6 to 0.8).")
         XCTAssertEqual(list[3].detailText, "Not installed on this Mac.")
         XCTAssertEqual(list.map(\.isSelectable), [true, false, true, false])

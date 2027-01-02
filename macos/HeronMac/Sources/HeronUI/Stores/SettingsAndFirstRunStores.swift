@@ -1463,7 +1463,7 @@ public extension ProviderStatus {
             if experimental { return "Version \(version ?? "unknown") · experimental, not tested yet" }
             return "Version \(version ?? "unknown")" + (inRange ? " · tested" : " · accepted")
         case .signedOut where signsInHere:
-            return "\(displayName) is signed out. You sign in on \(id == "codex-cli" ? "ChatGPT" : "Claude")'s own page. Heron never sees your password."
+            return "You sign in on \(id == "codex-cli" ? "ChatGPT" : "Claude")'s own page. Heron never sees your password."
         case .signedOut:
             return "\(displayName) is signed out. Run `\(loginCommand)` in Terminal, then check again."
         case .untested:

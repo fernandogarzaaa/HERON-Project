@@ -57,7 +57,7 @@ struct ProviderSignInSteps: View {
             if let problem = store.problems[provider.id] { trouble(problem) }
             HStack(spacing: Spacing.s3) {
                 if let page = store.progress?.url.flatMap(URL.init(string:)) {
-                    Link("No page? Open it", destination: page).font(HeronFont.callout)
+                    Link("Open the page again", destination: page)
                 }
                 cancel
             }
