@@ -1044,6 +1044,8 @@ pub fn archive(store: &Store, id: &str) -> Result<bool> {
     })?;
     if archived {
         crate::done_check::set_agent(store, id, None)?;
+        // As when it is removed: an offer left here starts nothing when it is accepted.
+        let _ = crate::proactive::offer::take_down(store, id);
     }
     Ok(archived)
 }
