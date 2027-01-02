@@ -61,7 +61,7 @@ struct AgentStartBox: View {
     }
 
     private var whoMenu: some View {
-        Menu {
+        HMenu {
             choice(.auto, "\(model.agentName) picks who", about: "One agent, or a team for bigger work")
             choice(.team, "Choose the team yourself", about: "Who is on it, who does what, and where they work")
             choice(.ask, "Ask several AIs", about: "They answer, argue, and show where they differ")
@@ -69,7 +69,7 @@ struct AgentStartBox: View {
                 ForEach(model.agents.agents) { agent in choice(.agent(agent.id), agent.name) }
             }
         } label: {
-            Label(whoTitle, systemImage: "person.2").nativeWords()
+            Label(whoTitle, systemImage: "person.2")
         }
         .fixedSize()
         .accessibilityLabel("Who does it")

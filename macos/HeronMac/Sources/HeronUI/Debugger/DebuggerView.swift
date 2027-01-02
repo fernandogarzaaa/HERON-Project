@@ -298,7 +298,7 @@ struct DebuggerExportBar: View {
     }
 
     private func exportMenu(_ title: String, _ kind: DebuggerExportKind) -> some View {
-        Menu(words: title) {
+        HMenu(title) {
             Button("Copy JSON") { startExport(kind, save: false) }
             Button("Save JSON…") { startExport(kind, save: true) }
         }

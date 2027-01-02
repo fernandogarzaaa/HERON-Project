@@ -7,11 +7,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-15
-    timeout-minutes: 10
+    strategy: { fail-fast: false, max-parallel: 1, matrix: { os: [macos-15, macos-26, macos-14] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-      - run: mkdir -p out && swiftc -swift-version 5 -target arm64-apple-macosx14.0 shared/HeronText/Sources/HeronText/*.swift probe/main.swift -o probe-app && ./probe-app out
-      - uses: actions/upload-artifact@v4
-        with: { name: pictures, path: out, retention-days: 1 }
+      - if: matrix.os == 'macos-15'
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - run: swiftc -swift-version 5 -target arm64-apple-macosx14.0 shared/HeronText/Sources/HeronText/*.swift probe/main.swift -o probe-app && perl -e 'alarm 120; exec "./probe-app"'

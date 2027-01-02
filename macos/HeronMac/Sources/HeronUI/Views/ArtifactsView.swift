@@ -171,19 +171,19 @@ private struct ArtifactReader: View {
     }
 
     private var versions: some View {
-        Menu {
+        HMenu {
             ForEach(reading.versions.sorted { $0.version > $1.version }) { v in
                 Button { Task { await store.show(version: v.version) } } label: {
                     let text = "Version \(v.version), \(v.byOwner ? "by you" : "by a bot"), \(Fmt.relative(v.created))"
                     if v.version == reading.shownVersion { Label(text, systemImage: "checkmark") } else { Text(text) }
                 }
             }
-        } label: { Label("Version \(reading.shownVersion)", systemImage: "clock.arrow.circlepath").nativeWords() }
+        } label: { Label("Version \(reading.shownVersion)", systemImage: "clock.arrow.circlepath") }
             .fixedSize().help("Earlier versions")
     }
 
     private var more: some View {
-        Menu {
+        HMenu {
             ForEach(ArtifactsStore.formats(for: artifact.kind), id: \.self) { format in
                 Button(Self.exportTitle(format)) { Task { await export(format) } }
             }
@@ -192,7 +192,7 @@ private struct ArtifactReader: View {
             if !(artifact.sessionTitle ?? "").isEmpty { Button("Open the conversation") { Task { await model.openConversation(artifact.sessionID) } } }
             Divider()
             Button("Delete…", role: .destructive) { delete(artifact) }
-        } label: { Label("Export", systemImage: "square.and.arrow.up").nativeWords() }
+        } label: { Label("Export", systemImage: "square.and.arrow.up") }
             .fixedSize().help("Export, rename or delete")
     }
 
@@ -376,11 +376,11 @@ private struct ArtifactTableView: View {
             HCheckbox(isOn: Binding(get: { text(r, c) == "true" }, set: { store.setCell(row: r, column: c, to: $0 ? "true" : "false") }), label: "")
                 .accessibilityLabel(label).disabled(!store.canEdit)
         case "choice" where store.canEdit:
-            Menu {
+            HMenu(bare: true) {
                 Button("None") { words.wrappedValue = "" }
                 ForEach(column.options ?? [], id: \.self) { option in Button(option) { words.wrappedValue = option } }
-            } label: { Text(text(r, c).isEmpty ? "Choose" : text(r, c)).lineLimit(1).nativeWords() }
-                .menuStyle(.borderlessButton).accessibilityLabel(label).accessibilityValue(text(r, c))
+            } label: { Text(text(r, c).isEmpty ? "Choose" : text(r, c)).lineLimit(1) }
+                .accessibilityLabel(label).accessibilityValue(text(r, c))
         default:
             if store.canEdit {
                 TextField("", text: words, axis: .vertical).textFieldStyle(.plain).foregroundStyle(theme.ink).accessibilityLabel(label)
