@@ -1,0 +1,108 @@
+[
+ {
+  "name": "Amira Haddad",
+  "email": "Amira.Haddad@Example.com ",
+  "phone": "0170 555 01 01",
+  "since": "03/02/2021",
+  "updated": "11/05/2026",
+  "tags": [
+   "VIP",
+   "newsletter"
+  ],
+  "spent": "1.234,50"
+ },
+ {
+  "name": "Jonas Maria Weber",
+  "email": "jonas@weber.example",
+  "phone": "+49 (30) 555-0142",
+  "since": "12/11/2019",
+  "updated": "01/01/2026",
+  "tags": [],
+  "spent": "89,90"
+ },
+ {
+  "name": "Okoro, Ben",
+  "email": "ben.okoro@example.org",
+  "phone": "0044 20 5550 0188",
+  "since": "30/06/2022",
+  "updated": "02/03/2026",
+  "tags": [
+   "Wholesale"
+  ],
+  "spent": "12.000,00"
+ },
+ {
+  "name": "Cher",
+  "email": "cher@example.com",
+  "phone": "",
+  "since": "01/12/2025",
+  "updated": "09/12/2025",
+  "tags": [
+   "newsletter",
+   "Newsletter"
+  ],
+  "spent": ""
+ },
+ {
+  "name": "No Mail",
+  "email": "",
+  "phone": "030 5550111",
+  "since": "05/05/2020",
+  "updated": "06/05/2020",
+  "tags": [
+   "lead"
+  ],
+  "spent": "10,00"
+ },
+ {
+  "name": "A. Haddad",
+  "email": "amira.haddad@example.com",
+  "phone": "0170 5550199",
+  "since": "14/01/2021",
+  "updated": "02/04/2026",
+  "tags": [
+   "wholesale"
+  ],
+  "spent": "65,50"
+ },
+ {
+  "name": "Ben Okoro",
+  "email": " BEN.OKORO@example.org",
+  "since": "01/07/2022",
+  "updated": "10/03/2026",
+  "tags": [
+   "vip"
+  ],
+  "spent": "0,99"
+ },
+ {
+  "name": "Broken Address",
+  "email": "broken.example.com",
+  "phone": "0171 5550123",
+  "since": "01/01/2024",
+  "updated": "01/01/2024",
+  "tags": [],
+  "spent": "5,00"
+ },
+ {
+  "name": "Li Na",
+  "email": "li.na@example.net",
+  "phone": "+86 10 5550 1234",
+  "since": "28/02/2023",
+  "updated": "31/10/2025",
+  "tags": [
+   "VIP"
+  ]
+ },
+ {
+  "name": "Amira Haddad-Klein",
+  "email": "AMIRA.HADDAD@example.com",
+  "phone": "0170 555 01 01",
+  "since": "20/08/2022",
+  "updated": "10/05/2026",
+  "tags": [
+   "Gold"
+  ],
+  "spent": "100,00"
+ }
+]

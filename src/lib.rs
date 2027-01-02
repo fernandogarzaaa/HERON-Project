@@ -66,6 +66,7 @@ pub mod kokoro;
 mod pronounce;
 pub mod focus;
 pub mod lake;
+pub mod lessons;
 pub mod levels;
 pub mod link;
 mod library;

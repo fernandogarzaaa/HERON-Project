@@ -1512,7 +1512,7 @@ impl Agent {
         result
     }
 
-    fn tally(&self, usage: &Usage) -> Usage {
+    pub(crate) fn tally(&self, usage: &Usage) -> Usage {
         let mut u = self.usage.lock().unwrap();
         u.prompt_tokens += usage.prompt_tokens;
         u.completion_tokens += usage.completion_tokens;
@@ -1654,6 +1654,10 @@ impl Agent {
             harness_auto: crate::harness::auto_for(&self.store, &session.id, self.doing(&session.id).ok().flatten().as_ref()),
         });
         let route = crate::router::as_route(&decision);
+        let effort = crate::llm::effort::for_turn(&self.cfg, &decision, budget.level);
+        if std::env::var_os("HERON_EFFORT_LOG").is_some() {
+            eprintln!("effort: {effort:?} ({:?}, {:?}, typed {})", decision.complexity, decision.risk, session.owner_typed);
+        }
         let max_steps = budget.max_steps(self.cfg.agent.max_steps);
         let (pin, pin_why) = self.turn_pin(&session.id);
         let select_model = |escalate: bool| {
@@ -1737,7 +1741,7 @@ impl Agent {
                     live.add(t);
                 }
             };
-            let (answered, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &on_delta)).await;
+            let (answered, cut) = crate::llm::cut::watch(crate::llm::effort::with(effort, self.traced_chat(session, request, reason, &on_delta))).await;
             let (resp, cut) = match answered {
                 Ok(resp) => (resp, cut),
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
@@ -1752,7 +1756,7 @@ impl Agent {
                     let messages = self.prepared_messages(session, system.clone(), cache_prefix, &supplied)?;
                     let (model, _) = select_model(route.escalate_after.is_some_and(|n| step >= n));
                     let request = ChatRequest { messages, tools: offered.tools, model, max_tokens: budget.reply_tokens(self.cfg.llm.max_tokens) };
-                    let (retry, cut) = crate::llm::cut::watch(self.traced_chat(session, request, reason, &on_delta)).await;
+                    let (retry, cut) = crate::llm::cut::watch(crate::llm::effort::with(effort, self.traced_chat(session, request, reason, &on_delta))).await;
                     (retry.inspect_err(|_| live.end())?, cut)
                 }
                 Err(e) => {
@@ -2775,7 +2779,9 @@ impl Agent {
         // message cannot become a confirmed core memory even if the model extracts a fact from it.
         let tainted = session.tainted.load(std::sync::atomic::Ordering::SeqCst);
         let (assistant, source) = if tainted { ("(not shown)", "outside") } else { (assistant, "auto") };
-        self.memory.learn_from_exchange_as(self.llm.as_ref(), self.cfg.fast_model(), user, assistant, source).await.unwrap_or_default()
+        let mut learned = self.memory.learn_from_exchange_as(self.llm.as_ref(), self.cfg.fast_model(), user, assistant, source).await.unwrap_or_default();
+        learned.extend(crate::lessons::after_job(self, session, user, assistant).await);
+        learned
     }
 }
 
@@ -4216,6 +4222,40 @@ pub(crate) mod tests {
                 crate::llm::cut::mark();
             }
             self.0.chat(req, on_delta).await
+        }
+    }
+
+    /// A scripted model that notes the effort each of its calls was made at.
+    struct NotesEffort(Arc<ScriptedLlm>, Mutex<Vec<Option<crate::llm::effort::Effort>>>);
+
+    #[async_trait::async_trait]
+    impl crate::llm::Llm for NotesEffort {
+        async fn chat(&self, req: ChatRequest, on_delta: crate::llm::DeltaFn<'_>) -> Result<crate::llm::ChatResponse> {
+            self.1.lock().unwrap().push(crate::llm::effort::current());
+            self.0.chat(req, on_delta).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hard_typed_question_is_thought_about_harder_in_every_step_and_outside_content_is_not() {
+        use crate::llm::effort::Effort;
+        const HARD: &str = "Debug why the importer deadlocks and refactor it so that it cannot";
+        for (typed, expected) in [(true, Some(Effort::High)), (false, None)] {
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("a.txt"), "hello").unwrap();
+            let script = vec![ScriptedLlm::tool_call("read_file", json!({"path": "a.txt"})), Message::assistant("It waits on itself.")];
+            let (mut agent, llm) = agent_with(ScriptedLlm::new(script), Mode::Auto, Arc::new(AllowAll), ws.path());
+            let mut cfg = (*agent.cfg).clone();
+            cfg.agent.thinking_effort = "auto".into();
+            agent.cfg = Arc::new(cfg);
+            let notes = Arc::new(NotesEffort(llm, Mutex::new(Vec::new())));
+            agent.llm = notes.clone();
+            let mut s = Session::create(&agent.store, "").unwrap();
+            s.owner_typed = typed;
+            agent.run_turn(&mut s, HARD, &null_sink()).await.unwrap();
+            let seen = notes.1.lock().unwrap().clone();
+            assert!(seen.len() >= 2, "{seen:?}");
+            assert!(seen[..2].iter().all(|e| *e == expected), "typed {typed}: {seen:?}");
         }
     }
 
