@@ -19,25 +19,12 @@ struct Maybe: View {
     @ObservedObject var box: Box
     var body: some View { HPicker("Title here", selection: $box.maybe) { Text("Nobody").tag(Int?.none); Text("Plain tag").tag(3); Text("Optional tag").tag(Optional(4)) } }
 }
-@available(macOS 15, *) struct Plain: View {
-    @ObservedObject var box: Box
-    @ViewBuilder var choices: some View { Text(verbatim: words).tag(1); Text(verbatim: "Second choice, a little longer").tag(2) }
-    var body: some View {
-        LabeledContent {
-            Menu { Picker("Title here", selection: $box.value) { choices }.pickerStyle(.inline).labelsHidden() } label: {
-                Group(subviews: Group { choices }) { all in ForEach(all) { c in if let tag = c.containerValues.tag(for: Int.self), tag == box.value { c } } }
-            }.menuStyle(.button).buttonStyle(MenuFace(symbol: "chevron.down")).menuIndicator(.hidden)
-            .accessibilityLabel { existing in Text("Title here"); existing }
-        } label: { Text("Title here") }
-    }
-}
 @MainActor func cases() -> [Case] {
     guard #available(macOS 15, *) else { return [] }
     return [
         Case(name: "HPicker") { b in AnyView(PopupOf(box: b)) },
-        Case(name: "HPicker hidden outer") { b in AnyView(PopupOf(box: b).labelsHidden().accessibilityLabel("Outer")) },
-        Case(name: "Plain") { b in AnyView(Plain(box: b)) },
-        Case(name: "Plain hidden outer") { b in AnyView(Plain(box: b).labelsHidden().accessibilityLabel("Outer")) },
+        Case(name: "HPicker hidden") { b in AnyView(PopupOf(box: b).labelsHidden()) },
+        Case(name: "HPicker none") { b in AnyView(Maybe(box: b).labelsHidden()) },
         Case(name: "HMenu") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }) },
         Case(name: "HMenu outer") { b in AnyView(HMenu("More") { Button("One") { b.pressed += 1 } }.accessibilityLabel("Outer")) },
     ]
@@ -96,13 +83,17 @@ func onBackground(_ work: @escaping () -> Void) {
                 onBackground {
                     for w in (ax(app, "AXWindows") as? [AXUIElement]) ?? [] { var f: [AXUIElement] = []; walk(w, 0, &f); found = f }
                 }
-                for e in found {
-                    opened = "no"
-                    var r = AXError.success
-                    onBackground { r = AXUIElementPerformAction(e, "AXPress" as CFString) }
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-                    print("CASE    pressed by VoiceOver (\(r.rawValue)): opened [\(opened)] value \(box.value) pressed \(box.pressed)")
-                }
+                _ = found
+                opened = "no"
+                NSApp.activate(ignoringOtherApps: true)
+                let press = Process()
+                press.executableURL = URL(fileURLWithPath: "./ax")
+                press.arguments = ["press", "\(getpid())", c.name.hasPrefix("HPicker") ? "Title here" : "More", scale > 1 ? "AXMenuButton" : "AXPopUpButton"]
+                try? press.run()
+                let end = Date().addingTimeInterval(4)
+                while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
+                print("CASE    pressed from outside (\(press.isRunning ? -1 : press.terminationStatus)): opened [\(opened)] value \(box.value) maybe \(String(describing: box.maybe)) pressed \(box.pressed)")
+                if press.isRunning { press.terminate() }
             }
             if false {
                 opened = ""

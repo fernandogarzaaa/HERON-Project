@@ -69,7 +69,7 @@ public extension HMenu where Words == NativeTitle {
 }
 
 /// A `Picker` whose choices follow the text size. For choices side by side use `HSegments`, for a list of them `HRadios`.
-/// Every choice needs a `tag` of exactly `Value`.
+/// Every choice needs a `tag`. The title is what VoiceOver says, also with `labelsHidden()`, so don't add an `accessibilityLabel`.
 public struct HPicker<Value: Hashable, Choices: View>: View {
     private let title: String
     @Binding private var selection: Value
@@ -86,8 +86,6 @@ public struct HPicker<Value: Hashable, Choices: View>: View {
         // macOS 14 can't tell which choice has which tag, so there the pop-up keeps macOS's size.
         if #available(macOS 15, *), MenuFace.isNeeded {
             PopUp(title: title, selection: $selection, choices: choices)
-                // VoiceOver meets the same pop-up at every size.
-                .accessibilityRepresentation { native }
         } else { native }
         #else
         native
@@ -169,6 +167,11 @@ private struct PopUp<Value: Hashable, Choices: View>: View {
             .menuStyle(.button)
             .buttonStyle(MenuFace(symbol: "chevron.up.chevron.down"))
             .menuIndicator(.hidden)
+            // VoiceOver says what it is for and what is chosen. A label set from outside would replace the choice.
+            .accessibilityLabel { choice in
+                Text(verbatim: title)
+                choice
+            }
         } label: { Text(verbatim: title).nativeWords() }
     }
 }
