@@ -1148,7 +1148,7 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let mut cfg = Config::default();
         cfg.llm.provider = "claude-cli".into();
-        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false };
+        let ctx = ToolCtx { workspace: ".".into(), memory: Memory::new(store.clone(), None), store: store.clone(), session_id: "s".into(), cfg: Arc::new(cfg), tainted: Default::default(), seen_urls: Default::default(), from_phone: false, handed: None };
         let tool = tools().into_iter().find(|t| t.name == "schedule_add").unwrap();
         let args = json!({"when": "tomorrow 9:00", "message": "Call mum"});
         assert!(tool.detail(&args, &ctx).contains("It will remind you") && tool.summary(&args).ends_with("Call mum"));
