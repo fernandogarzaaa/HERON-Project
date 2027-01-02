@@ -860,24 +860,7 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p class="st due" id="cr-stopped" role="status" hidden>All trading is stopped.</p>
     <div class="fail" id="cr-err" role="alert" hidden></div>
     <div id="cr-accounts"></div>
-    <details id="cr-add"><summary>Connect an account</summary><form class="src" id="cr-connect">
-      <label class="field"><span>Where</span><select id="cr-where"></select></label>
-      <p class="st" id="cr-standing"></p>
-      <div id="cr-by-key">
-        <p class="st">Make an API key in your account there. Switch on reading, and spot trading only if you want to trade from Heron. Never switch on withdrawals: Heron refuses such a key. The key stays in this computer’s password store.</p>
-        <label class="field"><span>API key</span><input id="cr-key" autocomplete="off" spellcheck="false"></label>
-        <label class="field"><span>Secret</span><input id="cr-secret" type="password" autocomplete="off"></label>
-        <label class="field" id="cr-pass-row"><span>Passphrase of this key</span><input id="cr-pass" type="password" autocomplete="off"></label>
-      </div>
-      <div id="cr-by-address">
-        <p class="st">Paste the public address, the one you give to people who send you coins. Heron can look at it and can’t spend from it. Never type your recovery phrase or private key anywhere, here included.</p>
-        <label class="field"><span>Public address</span><input id="cr-address" autocomplete="off" spellcheck="false"></label>
-        <label class="field"><span>Network</span><select id="cr-chain"></select></label>
-        <label class="field"><span>Name</span><input id="cr-name" maxlength="40" placeholder="Phantom" autocomplete="off"></label>
-      </div>
-      <button class="btn">Connect</button>
-      <div class="fail" id="cr-add-err" role="alert" hidden></div>
-    </form></details>
+    <button type="button" class="btn quiet" id="cr-open">Connect an account</button>
     <h4>Trade</h4>
     <form class="src" id="cr-trade">
       <div class="grid2">
@@ -1103,6 +1086,28 @@ td,.meta,.note,#hint,.usage{font-variant-numeric:tabular-nums}
     <p>Connect the apps you use, and add ready-made ways of working. Every agent and team in Heron can then use them, and still asks you before it sends or changes anything.</p>
     <p class="note" id="p-vault" hidden></p>
     <div id="p-mine"></div>
+    <h3 id="cr-place" style="scroll-margin-top:70px">Crypto accounts and wallets</h3>
+    <p class="note">Binance, Coins.ph, Phantom and others, by a key that can’t withdraw or a public address. What is in them is under Crypto on the Bills page.</p>
+    <div class="src" id="cr-mine" hidden></div>
+    <div class="fail" id="cr-mine-err" role="alert" hidden></div>
+    <details id="cr-add"><summary>Connect an account</summary><form class="src" id="cr-connect">
+      <label class="field"><span>Where</span><select id="cr-where"></select></label>
+      <p class="st" id="cr-standing"></p>
+      <div id="cr-by-key">
+        <p class="st">Make an API key in your account there. Switch on reading, and spot trading only if you want to trade from Heron. Never switch on withdrawals: Heron refuses such a key. The key stays in this computer’s password store.</p>
+        <label class="field"><span>API key</span><input id="cr-key" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Secret</span><input id="cr-secret" type="password" autocomplete="off"></label>
+        <label class="field" id="cr-pass-row"><span>Passphrase of this key</span><input id="cr-pass" type="password" autocomplete="off"></label>
+      </div>
+      <div id="cr-by-address">
+        <p class="st">Paste the public address, the one you give to people who send you coins. Heron can look at it and can’t spend from it. Never type your recovery phrase or private key anywhere, here included.</p>
+        <label class="field"><span>Public address</span><input id="cr-address" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>Network</span><select id="cr-chain"></select></label>
+        <label class="field"><span>Name</span><input id="cr-name" maxlength="40" placeholder="Phantom" autocomplete="off"></label>
+      </div>
+      <button class="btn">Connect</button>
+      <div class="fail" id="cr-add-err" role="alert" hidden></div>
+    </form></details>
     <h3>Ways of working</h3>
     <div class="cards" id="p-offered"></div>
     <form class="inline" id="p-from"><input id="p-source" aria-label="Where the plugin is" placeholder="GitHub address, folder or zip file" autocomplete="off" spellcheck="false"><button class="btn quiet">Look at it</button></form>
@@ -2360,7 +2365,7 @@ $('#modes').onclick = e => {
 };
 
 // ----- views -----
-const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: loadPlugins, usage: loadUsage };
+const loaders = { jobs: loadJobs, agents: loadAgents, office: loadOffice, calls: loadCalls, followups: loadFollowUps, bills: loadBills, onboarding: loadOnboarding, awareness: loadAwareness, memory: openMemory, tasks: loadTasks, reminders: loadReminders, activity: loadActivity, settings: loadSettings, plugins: openConnections, usage: loadUsage };
 function show(name) {
   if (name !== 'office') closeOffice();
   if (name !== 'memory') closeMemory();
@@ -3148,7 +3153,7 @@ $('#bl-forget').onclick = () => { if (confirm('Remove all bills and subscription
 let cr = null;
 const crNum = s => s.replace(/[,\s]/g, '');
 const crUsd = s => s == null ? '' : blMoney({ cents: Math.round(Number(s) * 100), currency: 'USD' });
-async function loadCrypto() { try { drawCrypto(await api('/crypto')); say($('#cr-err'), ''); } catch (e) { say($('#cr-err'), e.message); } }
+async function loadCrypto() { try { drawCrypto(await api('/crypto')); say($('#cr-err'), ''); say($('#cr-mine-err'), ''); } catch (e) { say($('#cr-err'), e.message); say($('#cr-mine-err'), e.message); } }
 // One change at a time. The form stays as it was when the change is refused.
 async function crDo(button, err, fn) {
   if (button) button.disabled = true;
@@ -3161,6 +3166,7 @@ function drawCrypto(d) {
   $('#cr-look').hidden = !d.accounts.length; $('#cr-stopped').hidden = !d.stopped;
   $('#cr-stop').textContent = d.stopped ? 'Allow trading again' : 'Stop all trading';
   $('#cr-accounts').replaceChildren(...d.accounts.map(cryptoCard));
+  $('#cr-mine').hidden = !d.accounts.length; $('#cr-mine').replaceChildren(...d.accounts.map(cryptoMine));
   const keep = (sel, rows) => { const was = sel.value; sel.replaceChildren(...rows.map(([v, t]) => option(v, t, was || rows[0]?.[0]))); };
   keep($('#cr-where'), [['wallet', 'A wallet, such as Phantom'], ...d.platforms.map(p => [p.id, p.name])]);
   keep($('#cr-chain'), [['', 'Find out from the address'], ...d.chains.map(c => [c.id, c.name])]);
@@ -3207,9 +3213,22 @@ function cryptoCard(a) {
     past.onclick = () => crDo(past, err, async () => { const h = (await api(at + '/history')).history; rows.replaceChildren(...(h.length ? h.map(t => el('p', 'st', `${fmtTime(t.at)}: ${t.buy ? 'bought' : 'sold'} ${t.amount} ${t.pair} at ${t.price}${t.fee ? `, fee ${t.fee}` : ''}`)) : [el('p', 'blank', 'No past trades found.')])); });
     box.append(rows); row.append(past);
   }
-  const gone = el('button', 'btn quiet', 'Remove'); gone.type = 'button'; gone.setAttribute('aria-label', `Remove ${a.name}`);
-  gone.onclick = () => confirm(`Remove ${a.name} from Heron?${a.wallet ? '' : ' Its key is deleted here. Delete it at the exchange too.'}`) && crDo(gone, err, async () => drawCrypto(await api(at, { method: 'DELETE' })));
-  row.append(gone); box.append(row, err); return box;
+  box.append(row, err); return box;
+}
+// Connecting and removing accounts is on the Plugins page, with the other connections.
+function cryptoMine(a) {
+  const row = el('div', 'row'), gone = el('button', 'btn quiet', 'Remove'); gone.type = 'button'; gone.setAttribute('aria-label', `Remove ${a.name}`);
+  gone.onclick = () => confirm(`Remove ${a.name} from Heron?${a.wallet ? '' : ' Its key is deleted here. Delete it at the exchange too.'}`) && crDo(gone, $('#cr-mine-err'), async () => drawCrypto(await api('/crypto/accounts/' + a.id, { method: 'DELETE' })));
+  row.append(el('span', '', a.name === a.kind ? a.name : `${a.name}, ${a.wallet ? `wallet on ${a.kind}` : a.kind}`), gone); return row;
+}
+let toCrypto = false;
+$('#cr-open').onclick = () => { toCrypto = true; show('plugins'); };
+// Read when the page is opened, not on coming back to the window.
+async function openConnections() {
+  const crypto = loadCrypto();
+  await loadPlugins(); await crypto;
+  // Connected apps above it may have pushed it out of sight.
+  if (toCrypto) { toCrypto = false; $('#cr-add').open = true; $('#cr-place').scrollIntoView?.({ block: 'start' }); }
 }
 $('#cr-where').onchange = crWhere; $('#cr-with').onchange = $('#cr-side').onchange = () => { $('#cr-card').replaceChildren(); crWith(); };
 $('#cr-look').onclick = e => crDo(e.target, $('#cr-err'), async () => drawCrypto(await api('/crypto/refresh', { method: 'POST', body: {} })));

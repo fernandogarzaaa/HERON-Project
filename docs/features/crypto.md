@@ -8,6 +8,8 @@ app does not have it: Apple asks such apps for a license in each country.
 
 ## Connecting an account
 
+In the browser, connect and remove accounts on the **Plugins** page, under **Crypto accounts and wallets**. On the Mac, that part is at the end of **Crypto**.
+
 **An exchange.** Make an API key in your account there and paste it with its secret. Switch on reading.
 Switch on spot trading only if you want to trade from Heron. Heron asks the exchange what the key may do and
 refuses one that can withdraw, move coins, borrow or trade futures. The key stays in your computer's password store.

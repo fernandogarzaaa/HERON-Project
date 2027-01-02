@@ -3479,7 +3479,7 @@ test('reopening the tour during a source load keeps the new topic in front until
   assert.equal(get('sheet').open, true);
   assert.equal(get('sheet-in').button('Close').focused, true);
   assert.equal(popups, 0);
-  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /plugins', 'GET /sources']);
+  assert.deepEqual(requests().slice(before).sort(), ['GET /apps', 'GET /crypto', 'GET /plugins', 'GET /sources']);
 });
 
 test('Retry in Plugins keeps a keyboard destination after both failure and success', async () => {
@@ -4365,9 +4365,12 @@ test('a crypto trade shows its total and is placed only by the button under it, 
 });
 
 test('a crypto key leaves the page once it is connected and stays when it is refused', async () => {
-  const routes = { 'GET /bills': { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }, 'GET /crypto': crypto_page({ accounts: [] }), 'POST /crypto/accounts': { error: 'This key can move coins out of your account.' } };
+  const routes = { 'GET /apps': { apps: [], vault: true }, 'GET /plugins': { installed: [], offered: [], suggested: [] }, 'DELETE /crypto/accounts/a': crypto_page({ accounts: [] }), 'GET /bills': { bills: [], a_month: [], days: 3, on: false, can_read_mail: false }, 'GET /crypto': crypto_page({ accounts: [] }), 'POST /crypto/accounts': { error: 'This key can move coins out of your account.' } };
   const { get, show, sent } = await openApp(routes);
   await show('bills');
+  await get('cr-open').onclick();
+  await settle();
+  assert.ok(!get('v-plugins').hidden && get('cr-add').open);
   get('cr-where').value = 'okx'; get('cr-where').onchange();
   assert.ok(get('cr-by-address').hidden && !get('cr-pass-row').hidden);
   get('cr-key').value = 'k'; get('cr-secret').value = 's'; get('cr-pass').value = 'p';
@@ -4378,4 +4381,7 @@ test('a crypto key leaves the page once it is connected and stays when it is ref
   await get('cr-connect').onsubmit(submit);
   assert.equal(get('cr-secret').value, '');
   assert.deepEqual(sent('POST /crypto/accounts')[1], { exchange: { platform: 'okx', key: 'k', secret: 's', passphrase: 'p' } });
+  await get('cr-mine').button('Remove').onclick();
+  assert.equal(sent('DELETE /crypto/accounts/a').length, 1);
+  assert.equal(get('cr-mine').hidden, true);
 });
