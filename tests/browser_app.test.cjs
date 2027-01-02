@@ -4448,7 +4448,7 @@ test('a profile saves an agent\'s provider and model, and shows the old one when
   const { get, routes, sent, choose, open } = await profileApp({ 'POST /agents/bolt': { error: 'Disk full' }, 'POST /accounts/c/check': { ready: true, models: ['opus', 'sonnet'] } });
   const { sheet, provider, model, name } = open(1);
   assert.deepEqual(offers(provider), ['Same as Pip', 'Claude', 'Gemini', 'Connect another…']);
-  assert.deepEqual(offers(model), ['The provider’s usual model', 'Another model…']);
+  assert.deepEqual(offers(model), ['Same as Pip', 'Another model…']);
   await choose(provider, 'c');
   assert.equal(provider.value, '');
   assert.match(sheet.textContent, /Not saved\. Disk full/);
@@ -4456,7 +4456,7 @@ test('a profile saves an agent\'s provider and model, and shows the old one when
   await choose(provider, 'c');
   assert.equal(provider.value, 'c');
   model.onpointerdown(); await settle();
-  assert.deepEqual(offers(model), ['The provider’s usual model', 'opus', 'sonnet', 'Another model…']);
+  assert.deepEqual(offers(model), ['Its usual model', 'opus', 'sonnet', 'Another model…']);
   routes['POST /agents/bolt'] = { error: 'Disk full' };
   await choose(model, 'sonnet');
   assert.equal(model.value, '');
@@ -4467,7 +4467,7 @@ test('a profile saves an agent\'s provider and model, and shows the old one when
   name.value = ' my-own '; name.onkeydown({ key: 'Enter', preventDefault() {} }); name.onblur(); await settle();
   assert.equal(typed.hidden, true);
   assert.equal(model.value, 'my-own');
-  assert.deepEqual(offers(model), ['The provider’s usual model', 'my-own', 'opus', 'sonnet', 'Another model…']);
+  assert.deepEqual(offers(model), ['Its usual model', 'my-own', 'opus', 'sonnet', 'Another model…']);
   assert.deepEqual(sent('POST /agents/bolt'), [{ account: 'c', model: '' }, { account: 'c', model: '' }, { account: 'c', model: 'sonnet' }, { account: 'c', model: 'my-own' }]);
   await choose(provider, '+');
   assert.equal(get('acc').open, true);

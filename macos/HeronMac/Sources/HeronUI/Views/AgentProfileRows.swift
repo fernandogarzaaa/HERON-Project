@@ -56,7 +56,7 @@ struct AgentProfileRows: View {
     // MARK: Values
 
     private var characterValue: String {
-        if agent.isDefault { return "Changed in Settings" }
+        if agent.isDefault { return "You change this in Settings" }
         return agent.identity.personality.isEmpty ? "Not described yet" : agent.identity.personality
     }
 
@@ -64,8 +64,9 @@ struct AgentProfileRows: View {
         let saved = model.looks.look(of: agent.id)
         let voice = agent.isDefault ? model.settings.voice : agent.voice
         let name = VoiceOptions(listing: model.settings.voiceListing).voices(for: VoiceEngine(rawValue: voice.engine) ?? .kokoro)
-            .first { $0.id == voice.voiceID }?.name ?? voice.voiceID
-        return "\(saved.map { "Drawn as a \($0.body)" } ?? "Its own look"), voice \(name)"
+            .first { $0.id == voice.voiceID && $0.name != $0.id }?.name
+        let look = saved.map { "Drawn as a \($0.body)" } ?? "Its own look"
+        return name.map { "\(look), voice \($0)" } ?? look
     }
 
     private var workValue: String {
