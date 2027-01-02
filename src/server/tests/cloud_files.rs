@@ -11,7 +11,11 @@ const DRIVE_SCOPE: &str = "openid email https://www.googleapis.com/auth/drive.me
 
 fn registration(provider: Provider) -> Value {
     let id = if provider == Provider::Microsoft { MICROSOFT } else { GOOGLE };
-    json!({"action":"begin", "provider":provider.name(), "client_id":id, "consent":true})
+    let mut begin = json!({"action":"begin", "provider":provider.name(), "client_id":id, "consent":true});
+    if provider == Provider::Google {
+        begin["client_secret"] = json!("made-up-secret");
+    }
+    begin
 }
 
 fn grant(provider: Provider) -> Value {
@@ -88,6 +92,11 @@ async fn only_the_native_owner_may_start_and_client_ids_must_be_separate() {
         unregistered["client_id"] = json!(invalid);
         assert_eq!(h.json("POST", API, unregistered).await, failed("registration"));
     }
+    for secret in ["", "two words"] {
+        let mut without = registration(Provider::Google);
+        without["client_secret"] = json!(secret);
+        assert_eq!(h.json("POST", API, without).await, failed("registration"), "Google would refuse it after the consent page");
+    }
     let mut extra = begin.clone();
     extra["scope"] = json!("private-argument");
     let response = h.send("POST", API, extra).await;
@@ -131,7 +140,8 @@ async fn consent_is_one_time_pkce_only_and_never_installs_or_syncs_a_mail_accoun
         let sent = fake.token_requests.lock().unwrap().last().unwrap().clone();
         assert_eq!(sent["grant_type"], "authorization_code");
         assert_eq!(sent["redirect_uri"], args["redirect_uri"]);
-        assert!(!sent.contains_key("client_secret") && !sent.contains_key("refresh_token"));
+        assert_eq!(sent.get("client_secret").map(String::as_str), (provider == Provider::Google).then_some("made-up-secret"));
+        assert!(!sent.contains_key("refresh_token") && !args.values().any(|v| v.contains("made-up-secret")));
         assert!(!sent["code_verifier"].is_empty());
         assert!(crate::oauth::read_registry(&h.app.cfg(), provider).unwrap().is_empty());
         assert_eq!(h.app.store.knowledge_count(provider.mail_base()), 0);

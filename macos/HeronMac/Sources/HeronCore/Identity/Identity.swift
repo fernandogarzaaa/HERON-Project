@@ -236,6 +236,16 @@ public final class VoiceRing: @unchecked Sendable {
         }
     }
 
+    /// Nobody can have spoken: even the loudest tenth of a second is under -60 dB. A microphone that is switched off, such
+    /// as a MacBook's own with its lid shut, still delivers samples.
+    public static func isSilent(_ samples: [Float]) -> Bool {
+        let piece = Int(KaldiFbank.sampleRate / 10)
+        return !stride(from: 0, to: samples.count, by: piece).contains { start in
+            let part = samples[start..<min(start + piece, samples.count)]
+            return part.reduce(0) { $0 + $1 * $1 } / Float(part.count) >= 1e-6
+        }
+    }
+
     /// Linear interpolation to 16 kHz.
     static func resample(_ input: [Float], from rate: Double) -> [Float] {
         if abs(rate - KaldiFbank.sampleRate) < 0.5 { return input }

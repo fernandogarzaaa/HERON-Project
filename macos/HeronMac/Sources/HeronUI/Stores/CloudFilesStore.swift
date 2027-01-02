@@ -27,6 +27,8 @@ final class CloudFilesStore {
     private(set) var message: String?
     var consent = false
     var clientID = "" { didSet { if oldValue != clientID { consent = false } } }
+    /// Google only. Sent once with the sign-in, then cleared.
+    var clientSecret = ""
     var query = "" {
         didSet {
             if oldValue != query {
@@ -51,13 +53,15 @@ final class CloudFilesStore {
         guard provider != self.provider else { return }
         disconnect()
         clientID = ""
+        clientSecret = ""
         self.provider = provider
     }
 
     func connect(_ opener: URLOpener) {
         guard phase == .setup, consent else { return }
-        let begin = CloudFilesRequest.begin(provider: provider, clientID: clientID, consent: consent)
+        let begin = CloudFilesRequest.begin(provider: provider, clientID: clientID, clientSecret: clientSecret, consent: consent)
         consent = false
+        clientSecret = ""
         phase = .signingIn
         message = nil
         revision += 1
@@ -204,7 +208,7 @@ final class CloudFilesStore {
             disconnect()
         }
         switch issue {
-        case .registration: message = "Use a separate desktop client ID for file search. Check its registration and make sure your Mac can verify the existing account settings."
+        case .registration: message = "Use a separate desktop client ID for file search, and for Google its client secret too. Check its registration and make sure your Mac can verify the existing account settings."
         case .unfinishedAccount: message = "One of your \(provider.displayName) accounts in Connections was not saved completely. Sign in to it again or remove it, then try again."
         case .consent: message = "Allow file search for this session to continue."
         case .expired: message = "This file session ended. Sign in again to search."

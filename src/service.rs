@@ -1,7 +1,7 @@
 //! The macOS login item that keeps Heron's scheduler running after the app quits.
 //!
 //! It is a LaunchAgent whose only job is `heron daemon`. That process already waits its turn for
-//! the background lock, parks anything that needs approval, and holds subscription-login jobs until
+//! the background lock, stays out of the way while Heron is open (see [`crate::handover`]), parks anything that needs approval, and holds subscription-login jobs until
 //! the owner allows them. The plist names the binary and a log file. It holds no token and no key.
 
 use anyhow::{bail, Context, Result};
@@ -214,9 +214,41 @@ pub fn bootout(plist: &Path) -> Result<()> {
     }
 }
 
+/// The process launchd runs as the login item of this `home`. None when it runs none, or when the login
+/// item belongs to another data folder.
+pub fn running_login_item(home: &Path) -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        if is_separate_home(home, &dirs::home_dir()?) || !login_item_installed() {
+            return None;
+        }
+        let job = format!("gui/{}/{LABEL}", unsafe { libc::getuid() });
+        let out = std::process::Command::new("/bin/launchctl").args(["print", &job]).output().ok()?;
+        pid_in(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = home;
+        None
+    }
+}
+
+/// The process number in what `launchctl print` says about a job.
+#[cfg(any(target_os = "macos", test))]
+fn pid_in(printed: &str) -> Option<i32> {
+    printed.lines().find_map(|line| line.trim().strip_prefix("pid = ")).and_then(|pid| pid.trim().parse().ok()).filter(|pid| *pid > 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_login_items_process_is_read_from_launchctl() {
+        let printed = "gui/501/app.heron.desktop.agent = {\n\tstate = running\n\n\tprogram = /x/heron-cli\n\truns = 1\n\tpid = 51064\n\tlast exit code = (never exited)\n}\n";
+        assert_eq!(pid_in(printed), Some(51064));
+        assert_eq!(pid_in("gui/501/app.heron.desktop.agent = {\n\tstate = spawn scheduled\n}\n"), None);
+    }
 
     #[test]
     fn a_log_that_grew_too_large_is_emptied() {

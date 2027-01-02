@@ -119,6 +119,58 @@ impl Stop {
     }
 }
 
+/// What speech recognition writes when someone says "Heron": Karen most of all. Measured with Apple's
+/// on-device recognizer and synthetic voices, plus the other spellings of the same sounds.
+const HEARD_FOR_HERON: [&str; 15] = ["karen", "karin", "caren", "aaron", "aron", "arron", "erin", "helen", "halen", "herron", "harron", "heren", "haron", "faron", "hairon"];
+
+/// The shortest name that may be one letter off. Shorter ones are too close to ordinary words.
+const NEAR_NAME_CHARS: usize = 5;
+
+/// Whether a recognizer could have written `word` for `name`. Both are single lowercase words.
+fn sounds_like(word: &str, name: &str) -> bool {
+    if name == "heron" {
+        return HEARD_FOR_HERON.contains(&word);
+    }
+    let (word, name): (Vec<char>, Vec<char>) = (word.chars().collect(), name.chars().collect());
+    word.len() >= NEAR_NAME_CHARS && name.len() >= NEAR_NAME_CHARS && word != name && word[0] == name[0] && one_letter_apart(&word, &name)
+}
+
+/// One letter is changed, added or left out.
+fn one_letter_apart(a: &[char], b: &[char]) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if long.len() - short.len() > 1 {
+        return false;
+    }
+    let same = short.iter().zip(long).take_while(|(x, y)| x == y).count();
+    let after = if short.len() == long.len() { same + 1 } else { same };
+    short.get(after..) == long.get(same + 1..)
+}
+
+/// `text` with the name it most likely began with, when the recognizer misheard it: "Karen, what
+/// time is it?" is "Heron, what time is it?". `None` when it does not start the way one calls
+/// someone (a greeting before the name, or a pause after it) or could mean two of `names`.
+///
+/// A real Karen is called just the same way, so the caller asks only when nobody else is in view.
+pub fn misheard_name(text: &str, names: &[String]) -> Option<String> {
+    let greeted = ["hey", "hi", "ok", "okay"].iter().find_map(|w| wake::strip_prefix(w, text));
+    let call = greeted.as_deref().unwrap_or(text);
+    let (word, end) = wake::words(call).into_iter().next()?;
+    let after = call[end..].trim_start();
+    if greeted.is_none() && !after.is_empty() && !after.starts_with([',', ':', '?', '!', '.']) {
+        return None;
+    }
+    let mut meant = names.iter().filter(|name| match wake::words(name).as_slice() {
+        [(name, _)] => sounds_like(&word, name),
+        _ => false,
+    });
+    let name = meant.next()?;
+    if meant.any(|other| !other.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    let rest = after.trim_start_matches(|c: char| !c.is_alphanumeric());
+    Some(if rest.is_empty() { name.clone() } else { format!("{name}, {rest}") })
+}
+
 /// Why a hands-free transcript was dropped. Neither is stored, logged or sent to a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dropped {
@@ -267,6 +319,39 @@ mod tests {
         // While the turn of `passing` is spoken.
         let during = passing(Source::Desk).utterance;
         Played { text: text.into(), start_ms: during.start - 300, end_ms: during.end }
+    }
+
+    #[test]
+    fn a_misheard_name_is_read_only_where_one_calls_someone() {
+        let names: Vec<String> = ["Heron", "Heron", "Mango", "Atlas", "Ada"].map(String::from).into();
+        for (text, meant) in [
+            ("Karen, what time is it?", "Heron, what time is it?"),
+            ("Aaron, stop.", "Heron, stop."),
+            ("Hey Karen what's up", "Heron, what's up"),
+            ("Helen?", "Heron"),
+            ("Karen", "Heron"),
+            ("Mengo, what's new?", "Mango, what's new?"),
+            ("Atlass: open the notes", "Atlas, open the notes"),
+        ] {
+            assert_eq!(misheard_name(text, &names).as_deref(), Some(meant), "{text}");
+        }
+        for text in [
+            "Karen said she would be late.",
+            "Karen's car is outside.",
+            "I told Karen, what time is it?",
+            "Sharon, what time is it?",
+            "Parents, what time is it?",
+            "Tango, what's new?",
+            "Eda, hello",
+            "Heron, what time is it?",
+            "Hey, what time is it?",
+            "",
+            "...",
+        ] {
+            assert_eq!(misheard_name(text, &names), None, "{text}");
+        }
+        // Two agents it could mean: neither is guessed.
+        assert_eq!(misheard_name("Marra, hello", &["Marla".into(), "Marta".into()]), None);
     }
 
     #[test]

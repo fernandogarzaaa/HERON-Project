@@ -519,7 +519,7 @@ use super::voice::MAX_SPEAK_CHARS;
         let cfg = h.app.cfg();
         let epochs: Vec<String> = [&a, &b].iter().map(|x| crate::oauth::read_record(&cfg, x).unwrap().unwrap().epoch).collect();
         let status = h.json("GET", "/oauth", Value::Null).await;
-        let provider_keys = vec!["accounts", "client_configured", "connected", "max_accounts", "provider", "read_only", "upgrade_pending"];
+        let provider_keys = vec!["accounts", "client_configured", "client_ready", "connected", "max_accounts", "own_client_id", "provider", "read_only", "upgrade_pending"];
         let google = &status["providers"][0];
         assert_eq!(keys(google), provider_keys);
         assert_eq!((google["provider"].as_str(), google["connected"].as_bool(), google["max_accounts"].as_u64(), google["upgrade_pending"].as_bool(), google["client_configured"].as_bool(), google["read_only"].as_bool()),
@@ -644,6 +644,80 @@ use super::voice::MAX_SPEAK_CHARS;
         }
         // An unknown handle is expired, not an error.
         assert_eq!(poll(&h, "no-such-attempt").await["status"], "expired");
+    }
+
+    #[tokio::test]
+    async fn the_owners_google_app_signs_in_with_its_secret_and_never_shows_it() {
+        const ID: &str = "123-heron.apps.googleusercontent.com";
+        let (h, fake) = oauth_harness().await;
+        // As in the public build, for someone who signed in with an older build: the ID is known, its secret is not.
+        let a = add_account(&h, Provider::Google, "1-old.apps.googleusercontent.com", "user-1", "refresh-a", Some("you@gmail.com"));
+        let google = || async { h.json("GET", "/oauth", Value::Null).await["providers"][0].clone() };
+        let before = google().await;
+        assert_eq!((&before["client_configured"], &before["client_ready"], &before["own_client_id"]), (&json!(true), &json!(false), &Value::Null));
+        // Google's answer to that is named, in the browser and in the app.
+        let missing = json!({"error": "invalid_request", "error_description": "client_secret is missing."});
+        fake.token("code-1", 400, missing.clone());
+        let (attempt, state, _) = start_sign_in(&h, "google", json!({})).await;
+        let page = callback(&h, "google", &[("state", &state), ("code", "code-1")]).await.1;
+        assert!(page.contains("client secret") && page.contains("Set up Google sign-in"), "{page}");
+        assert!(poll(&h, &attempt).await["message"].as_str().unwrap().contains("client secret"));
+
+        // Only the owner, in the app's window, may set the app, and only with values that can work.
+        let good = json!({"client_id": format!(" {ID} "), "client_secret": " made-up-secret "});
+        let web = h.request("PUT", "/api/oauth/google/client", good.clone(), "x-heron-token: test-token\r\nSec-Fetch-Site: same-origin\r\n").await;
+        assert_eq!(web.status, 403);
+        for bad in [json!({}), json!({"client_id": "me@gmail.com", "client_secret": "s"}), json!({"client_id": ID, "client_secret": " "}), json!({"client_id": ID, "client_secret": "two words"})] {
+            assert_eq!(h.send("PUT", "/oauth/google/client", bad).await.status, 400);
+        }
+        let saved = h.json("PUT", "/oauth/google/client", good).await;
+        let after = google().await;
+        assert_eq!((&after["client_ready"], &after["own_client_id"]), (&json!(true), &json!(ID)));
+        assert!(!format!("{saved}{after}").contains("made-up-secret"));
+
+        // An account from the other app needs a new sign-in, which uses the owner's app.
+        fake.token("refresh-a", 400, missing);
+        assert_eq!(h.send("POST", &format!("/oauth/google/accounts/{}/sync", a.id), json!({})).await.status, 400);
+        assert_eq!(google().await["accounts"][0]["needs_sign_in"], true);
+        let (attempt, state, query) = start_sign_in(&h, "google", json!({"account_id": a.id})).await;
+        assert_eq!(query["client_id"], ID);
+        assert!(!query.values().any(|v| v.contains("made-up-secret")), "the browser never gets the secret");
+        fake.token("code-2", 401, json!({"error": "invalid_client", "error_description": "PROVIDER-TEXT"}));
+        let page = callback(&h, "google", &[("state", &state), ("code", "code-2")]).await.1;
+        assert!(page.contains("Check it in Settings") && !page.contains("PROVIDER-TEXT") && !page.contains("made-up-secret"), "{page}");
+        assert_eq!(poll(&h, &attempt).await["status"], "failed");
+        {
+            let sent = fake.token_requests.lock().unwrap();
+            assert_eq!(sent.last().unwrap()["client_secret"], "made-up-secret");
+            assert!(sent[..sent.len() - 1].iter().all(|r| !r.contains_key("client_secret")), "never sent with another client ID");
+        }
+        h.json("DELETE", "/oauth/google/client", Value::Null).await;
+        assert_eq!(google().await["client_ready"], false);
+    }
+
+    #[tokio::test]
+    async fn the_owners_microsoft_app_turns_the_sign_in_on_without_a_secret() {
+        const ID: &str = "11111111-2222-4333-8444-555555555555";
+        let (h, fake) = oauth_harness().await;
+        let microsoft = || async { h.json("GET", "/oauth", Value::Null).await["providers"][1].clone() };
+        assert_eq!(microsoft().await["client_ready"], false);
+        for bad in [json!({"client_id": "me@outlook.com"}), json!({"client_id": "00000000-0000-0000-0000-000000000000"}), json!({"client_id": ID, "client_secret": "made-up-secret"})] {
+            assert_eq!(h.send("PUT", "/oauth/microsoft/client", bad).await.status, 400);
+        }
+        h.json("PUT", "/oauth/microsoft/client", json!({"client_id": ID})).await;
+        let now = microsoft().await;
+        assert_eq!((&now["client_ready"], &now["own_client_id"]), (&json!(true), &json!(ID)));
+        assert_eq!(h.json("GET", "/oauth", Value::Null).await["providers"][0]["client_ready"], false, "Google's stays off");
+        let mut token = provider_token(Provider::Microsoft, ID, "ms-access", "user-1", Some("you@outlook.com"));
+        token["refresh_token"] = json!("ms-refresh");
+        fake.token("code-1", 200, token);
+        let (attempt, state, query) = start_sign_in(&h, "microsoft", json!({})).await;
+        assert_eq!(query["client_id"], ID);
+        assert_eq!(callback(&h, "microsoft", &[("state", &state), ("code", "code-1")]).await.0, 200);
+        assert_eq!(poll(&h, &attempt).await["status"], "added");
+        assert!(fake.token_requests.lock().unwrap().iter().all(|r| !r.contains_key("client_secret")));
+        h.json("DELETE", "/oauth/microsoft/client", Value::Null).await;
+        assert_eq!(microsoft().await["own_client_id"], Value::Null);
     }
 
     #[tokio::test]
@@ -1621,6 +1695,40 @@ use super::voice::MAX_SPEAK_CHARS;
     }
 
     #[tokio::test]
+    async fn an_order_to_an_agent_stays_in_the_main_chat_and_its_question_names_it() {
+        let script = scripted(vec![
+            Message::assistant("Hello."),
+            ScriptedLlm::tool_call("delegate", json!({"agent": "Mango", "task": "write a.txt"})),
+            write("a.txt", "a"),
+            Message::assistant("I wrote it."),
+            Message::assistant("Mango wrote a.txt."),
+        ]);
+        let h = harness(script, true, |_| {}).await;
+        h.json("POST", "/agents", json!({"name": "Mango", "mode_ceiling": "ask"})).await;
+        let first = h.chat(json!({"message": "hi"})).await.all().await;
+        let chat = first[0]["id"].as_str().unwrap().to_string();
+        let mut answer = h.chat(json!({"session_id": chat, "message": "@Mango write a.txt"})).await;
+        let mut live = json!([]);
+        while live == json!([]) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            live = h.json("GET", "/approvals/live", Value::Null).await;
+        }
+        assert_eq!((live[0]["session_id"].as_str(), live[0]["bot"].as_str()), (Some(chat.as_str()), Some("Mango")));
+        let office = || async {
+            let agents = h.json("GET", "/office", Value::Null).await["agents"].clone();
+            let state = |id: &str| agents.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["state"].as_str().unwrap().to_string();
+            (state("heron"), state("mango"))
+        };
+        assert_eq!(office().await, ("listening".into(), "waiting".into()), "the one who does it is seen doing it");
+        h.json("POST", "/approve", json!({"id": live[0]["id"], "decision": "once"})).await;
+        answer.all().await;
+        assert!(crate::agents::at_work(&chat).is_none() && office().await.1 == "idle");
+        let texts = chat_texts(&h, &chat);
+        assert!(texts.iter().any(|t| t == "@Mango write a.txt") && texts.last().unwrap() == "Mango wrote a.txt.", "{texts:?}");
+        assert!(texts.iter().any(|t| t == "I wrote it."), "the main agent got Mango's answer: {texts:?}");
+    }
+
+    #[tokio::test]
     async fn a_follow_up_starts_only_on_the_owners_press_and_only_once() {
         use crate::followups::{self, tests::a_promise, Side};
         let h = harness(scripted(vec![Message::assistant("Here is a first draft.")]), true, |_| {}).await;
@@ -2287,6 +2395,16 @@ use super::voice::MAX_SPEAK_CHARS;
         assert_eq!((heron["agent_id"].as_str(), heron["agent_name"].as_str()), (Some("heron"), Some("Heron")));
     }
 
+    /// An app selects this agent when it opens the conversation, so a reply stays in it.
+    #[tokio::test]
+    async fn a_conversation_says_which_agent_it_belongs_to() {
+        let h = harness(scripted(vec![]), true, |_| {}).await;
+        let sid = crate::agent::Session::create(&h.app.store, "").unwrap().id;
+        assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["agent"], "heron");
+        h.app.store.kv_set(&format!("session_agent:{sid}"), "mango").unwrap();
+        assert_eq!(h.json("GET", &format!("/sessions/{sid}"), Value::Null).await["agent"], "mango");
+    }
+
     fn scripted(answers: Vec<Message>) -> Arc<dyn Llm> {
         Arc::new(ScriptedLlm::new(answers))
     }
@@ -2384,6 +2502,28 @@ use super::voice::MAX_SPEAK_CHARS;
         let shown = h.json("GET", &format!("/sessions/{sid}"), Value::Null).await.to_string();
         assert!(shown.contains("[Shared: desk.png]") && shown.contains("[Shared: plan.md]") && !shown.contains("untrusted_content"), "{shown}");
         assert!(!format!("{:?}", h.app.store.load_messages(&sid).unwrap()).contains("137, 80, 78"), "no bytes on disk");
+    }
+
+    #[tokio::test]
+    async fn an_agent_gets_the_picture_shared_with_the_order_it_was_handed() {
+        let to = |name: &str| ScriptedLlm::tool_call("delegate", json!({"agent": name, "task": "say what you see"}));
+        let llm = Arc::new(ScriptedLlm::new(vec![
+            to("Mango"), to("Lux"), Message::assistant("A lamp."), Message::assistant("Lux sees a lamp."), Message::assistant("Mango says: a lamp."),
+            to("Mango"), Message::assistant("Still a lamp."), Message::assistant("Still."),
+        ]));
+        let h = harness(llm.clone(), true, seeing).await;
+        for name in ["Mango", "Lux"] {
+            h.json("POST", "/agents", json!({"name": name, "mode_ceiling": "ask"})).await;
+        }
+        let events = h.chat(json!({"message": "@Mango and @Lux what is this?", "attachments": [shared_png("desk.png"), {"name": "plan.md", "text": "Buy a lamp."}]})).await.all().await;
+        let sid = find(&events, "session")["id"].as_str().unwrap().to_string();
+        h.chat(json!({"session_id": sid, "message": "@Mango look again"})).await.all().await;
+        let asked = llm.requests.lock().unwrap();
+        let task = |n: usize| asked[n].messages.iter().rfind(|m| m.role == "user").unwrap();
+        for n in [1, 2, 6] {
+            assert!(task(n).text().starts_with("say what you see") && task(n).images.len() == 1 && task(n).images[0].data == PNG, "{n}: {}", task(n).text());
+        }
+        assert!(task(1).text().contains("Buy a lamp.") && task(2).text().contains("Buy a lamp."), "documents go along, also one step further");
     }
 
     /// Somebody else wrote the address, so it marks the conversation like any other outside content.
@@ -4940,7 +5080,7 @@ use super::voice::MAX_SPEAK_CHARS;
     async fn an_approved_offer_runs_as_the_bot_that_made_it() {
         let h = harness(scripted(vec![Message::assistant("Done."), Message::assistant("Done.")]), true, |c| c.agent.proactive = "suggest".into()).await;
         let bot = crate::agents::create(&h.app.store, "Mango", "Keep the notes tidy.", "ask", vec![]).unwrap();
-        let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), session, title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
+        let offer = |session: &str, title: &str| crate::proactive::offer::save(&h.app.store, &h.app.cfg(), (session, &crate::agents::session_agent(&h.app.store, session)), title, "The notes are out of order.", "Sort the notes by date.", crate::util::now_ts()).unwrap();
         h.app.store.kv_set("session_agent:s1", &bot.id).unwrap();
         h.app.store.kv_set("session_agent:s2", "long-gone").unwrap();
         let (mine, orphan) = (offer("s1", "Tidy the notes"), offer("s2", "Sort the notes"));
@@ -4970,7 +5110,7 @@ use super::voice::MAX_SPEAK_CHARS;
         })
         .await;
         let mut events = h.app.events.subscribe(None);
-        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let id = crate::proactive::offer::save_own_code(&h.app.store, ("s1", "heron"), "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
         let approved = h.json("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await;
         let sid = approved["session_id"].as_str().unwrap();
         let copy = crate::project_copy::of(&h.app.store, sid).unwrap().expect("its own copy");
@@ -4986,7 +5126,7 @@ use super::voice::MAX_SPEAK_CHARS;
     #[tokio::test]
     async fn a_missing_code_folder_leaves_the_offer_open() {
         let h = harness(scripted(vec![]), true, |c| c.evolution.repo_path = "/nowhere/heron".into()).await;
-        let id = crate::proactive::offer::save_own_code(&h.app.store, "s1", "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
+        let id = crate::proactive::offer::save_own_code(&h.app.store, ("s1", "heron"), "Teach Heron to export a calendar", "No ics writer.", "Add an ics writer.", crate::util::now_ts()).unwrap();
         assert_eq!(h.send("POST", &format!("/suggestions/{id}"), json!({"action": "approve"})).await.status, 400);
         assert_eq!(h.app.store.get_card(id).unwrap().status, "new");
     }
@@ -8640,6 +8780,7 @@ use super::voice::MAX_SPEAK_CHARS;
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
+            handed: None,
         };
         let frame = crate::agent::RunFrame::new("run-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {
@@ -8672,6 +8813,7 @@ use super::voice::MAX_SPEAK_CHARS;
             tainted: Default::default(),
             seen_urls: Default::default(),
             from_phone: false,
+            handed: None,
         };
         let frame = crate::agent::RunFrame::new("run-diff-api".into(), ws.clone(), h.app.store.clone(), crate::agent::null_sink());
         crate::agent::in_run(frame, async {

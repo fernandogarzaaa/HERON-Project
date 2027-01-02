@@ -167,6 +167,13 @@ jobs:
           # Leave HERON_TEST_BROWSER unset. An empty value is still "set", and some tests
           # then treat it as a browser path and fail with "program path has no file name".
           HERON_REQUIRE_SEATBELT: ""
+      - name: Update from 0.4.2 while its login item works
+        if: runner.os == 'macOS'
+        # The released app and the real launchd, on this throwaway Mac.
+        run: |
+          curl --silent --show-error --fail --location --retry 3 -o "$RUNNER_TEMP/heron-0.4.2.zip" https://github.com/fernandogarzaaa/HERON-Project/releases/download/v0.4.2/Heron-macos-universal.zip
+          mkdir "$RUNNER_TEMP/released" && ditto -x -k "$RUNNER_TEMP/heron-0.4.2.zip" "$RUNNER_TEMP/released"
+          python3 packaging/macos/login-item-test.py "$RUNNER_TEMP/released" target/debug/heron
       - name: Real Claude Code and Codex in the lead
         if: runner.os == 'macOS'
         # The published programs inside Heron's sandbox, against a stand-in for their servers. No account is used.

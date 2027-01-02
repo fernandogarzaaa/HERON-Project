@@ -551,27 +551,45 @@ fn resolve_binary_on(path: &std::ffi::OsStr, binary: &str, command_override: &st
     if let Some(p) = find_on_path(path, binary) {
         return Some(p);
     }
-    let home = dirs::home_dir()?;
-    for prefix in [
-        ".local/bin",
-        ".claude/local",
-        "bin",
-        ".npm-global/bin",
-        ".bun/bin",
-        ".volta/bin",
-    ] {
-        let p = home.join(prefix).join(binary);
-        if is_executable(&p) {
-            return Some(p);
+    tool_dirs(&dirs::home_dir()?).into_iter().map(|d| d.join(binary)).find(|p| is_executable(p))
+}
+
+/// The folders, besides PATH, where developer tools are usually installed, in the order they are searched.
+fn tool_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [".local/bin", ".claude/local", "bin", ".npm-global/bin", ".bun/bin", ".volta/bin"].iter().map(|d| home.join(d)).collect();
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs.extend(version_manager_dirs(home));
+    dirs
+}
+
+/// `path` with each of `dirs` that exists and is not on it yet added at the end, so that nothing found
+/// on `path` before is found anywhere else now. `None` when there is nothing to add.
+#[cfg(unix)]
+fn appended_path(path: &std::ffi::OsStr, dirs: &[PathBuf]) -> Option<std::ffi::OsString> {
+    let mut all: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let before = all.len();
+    for dir in dirs {
+        // A folder with the separator in its name cannot be in a PATH.
+        if dir.is_dir() && !all.contains(dir) && !dir.to_string_lossy().contains(':') {
+            all.push(dir.clone());
         }
     }
-    for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let p = PathBuf::from(prefix).join(binary);
-        if is_executable(&p) {
-            return Some(p);
+    if all.len() == before {
+        return None;
+    }
+    std::env::join_paths(all).ok()
+}
+
+/// An app opened from Finder, or a background service, gets a PATH of system folders only. The programs
+/// Heron starts (AI tools that need `node`, MCP servers, shell commands) look there, so the usual tool
+/// folders are added. Call this before any other thread exists.
+pub fn add_tool_dirs_to_path() {
+    #[cfg(unix)]
+    if let (Some(path), Some(home)) = (std::env::var_os("PATH").filter(|p| !p.is_empty()), dirs::home_dir()) {
+        if let Some(longer) = appended_path(&path, &tool_dirs(&home)) {
+            std::env::set_var("PATH", longer);
         }
     }
-    version_manager_dirs(&home).into_iter().map(|d| d.join(binary)).find(|p| is_executable(p))
 }
 
 /// Where the Node version managers put the default version's binaries, in the order they are
@@ -2657,9 +2675,9 @@ impl CliLlm {
                 // A CLI with no login probe cannot say; the hint goes with the failure.
                 let hint = if !matches!(self.spec.id, "claude-cli" | "codex-cli") { format!(" If {logged_out}.") } else { String::new() };
                 if text_len == 0 {
-                    bail!("{} failed (exit {}): {}. Check `{}` and run `heron providers` to re-check the install.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
+                    bail!("{} failed (exit {}): {}. Check `{}` and check it again in Settings › Model.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
                 }
-                bail!("{} failed (exit {}): {}. The reply was incomplete, so it was not saved as a successful answer. Check `{}` and run `heron providers` to re-check the install.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
+                bail!("{} failed (exit {}): {}. The reply was incomplete, so it was not saved as a successful answer. Check `{}` and check it again in Settings › Model.{hint}", self.spec.display_name, status.code().unwrap_or(-1), preview, self.spec.login_command);
             }
             // Recoverable: fall through and return the answer we have.
         }

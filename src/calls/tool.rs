@@ -12,7 +12,7 @@ fn text<'a>(args: &'a Value, name: &str) -> &'a str {
 }
 
 fn who(ctx: &ToolCtx) -> (String, String) {
-    let id = crate::agents::session_agent(&ctx.store, &ctx.session_id);
+    let id = ctx.doer();
     let name = if id == "heron" { ctx.cfg.agent.name.clone() } else { crate::agents::agent_label(&ctx.store, &id) };
     (id, name)
 }

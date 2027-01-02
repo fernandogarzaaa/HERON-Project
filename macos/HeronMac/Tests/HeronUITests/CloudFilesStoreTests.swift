@@ -88,6 +88,13 @@ final class CloudFilesStoreTests: XCTestCase {
         XCTAssertEqual(store.clientID, "")
         XCTAssertEqual(store.query, "")
         XCTAssertFalse(store.consent)
+        store.clientID = "google desktop client"
+        store.clientSecret = "made-up"
+        store.consent = true
+        store.connect(opener)
+        XCTAssertEqual(store.clientSecret, "", "sent once, then cleared")
+        await store.operation?.value
+        XCTAssertTrue(requests.contains(.begin(provider: .google, clientID: "google desktop client", clientSecret: "made-up", consent: true)))
     }
 
     func testExpiredPageNeedsAnExplicitRetryAndRevocationClearsAllResults() async throws {
@@ -210,7 +217,7 @@ final class CloudFilesStoreTests: XCTestCase {
         var disconnected: [String] = []
         let store = CloudFilesStore { [authorization] request in
             switch request {
-            case .begin(.microsoft, _, true):
+            case .begin(.microsoft, _, _, true):
                 attempts += 1
                 return .authorize(session: "attempt-\(attempts)", url: authorization)
             case .status("attempt-1"): throw CloudFilesIssue.cancelled
@@ -250,9 +257,9 @@ final class CloudFilesStoreTests: XCTestCase {
         var disconnected: [String] = []
         let store = CloudFilesStore { [authorization] request in
             switch request {
-            case .begin(.microsoft, _, true): return .authorize(session: "old", url: authorization)
+            case .begin(.microsoft, _, _, true): return .authorize(session: "old", url: authorization)
             case .status("old"): return await withCheckedContinuation { pending = $0 }
-            case .begin(.google, _, true): return .authorize(session: "new", url: drive)
+            case .begin(.google, _, _, true): return .authorize(session: "new", url: drive)
             case .status("new"): return .ready(label: "New account", expiresIn: 60)
             case .disconnect(let id):
                 disconnected.append(id)
@@ -365,7 +372,7 @@ final class CloudFilesStoreTests: XCTestCase {
         let browser = URLOpener()
         let store = CloudFilesStore { request in
             switch request {
-            case .begin(.google, _, true): return .authorize(session: "drive", url: url)
+            case .begin(.google, _, _, true): return .authorize(session: "drive", url: url)
             case .status: return .ready(label: nil, expiresIn: 600)
             case .disconnect: return .closed
             default: throw CloudFilesIssue.provider
