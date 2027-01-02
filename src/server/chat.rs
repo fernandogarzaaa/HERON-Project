@@ -27,6 +27,9 @@ pub(super) async fn list_sessions(State(st): super::S, Query(q): Query<SessionsQ
         .into_iter()
         .map(|(s, pinned)| {
             let mut v = json!(s);
+            if s.title.contains('<') {
+                v["title"] = json!(crate::util::clean_title(&s.title, 60));
+            }
             v["pinned"] = json!(pinned);
             v["archived"] = json!(want_archived);
             v

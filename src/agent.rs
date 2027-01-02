@@ -1620,7 +1620,7 @@ impl Agent {
             }
         }
         if session.persist && session.messages.is_empty() && self.store.session_title(&session.id).is_empty() {
-            let _ = self.store.set_session_title(&session.id, &preview(input, 60));
+            let _ = self.store.set_session_title(&session.id, &crate::util::clean_title(input, 60));
         }
         if let Some(run) = current_run() {
             let _ = crate::runs::identify(&self.store, &run.run_id, &session.id);
