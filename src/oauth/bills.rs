@@ -38,10 +38,10 @@ fn part_text(part: &Value, kind: &str, depth: usize) -> Option<String> {
     part["parts"].as_array().into_iter().flatten().find_map(|p| part_text(p, kind, depth - 1))
 }
 
-async fn google(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
-    let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" ");
+/// Mail of the look-back time with any of these terms that `known` has not seen, the newest first.
+pub(super) async fn google_ids(http: &ProviderHttp, token: &str, terms: &str, room: usize, known: impl Fn(&str) -> bool) -> Result<Vec<String>> {
     // Braces mean "any of these". Gmail leaves out spam and trash by itself.
-    let query = format!("newer_than:{LOOK_BACK_DAYS}d -in:sent -in:drafts {{{words}}}");
+    let query = format!("newer_than:{LOOK_BACK_DAYS}d -in:sent -in:drafts {terms}");
     let (mut new, mut next): (Vec<String>, String) = (vec![], String::new());
     for _ in 0..PAGES {
         let count = FOUND.to_string();
@@ -57,6 +57,12 @@ async fn google(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&s
         }
         next = page;
     }
+    Ok(new)
+}
+
+async fn google(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
+    let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" ");
+    let new = google_ids(http, token, &format!("{{{words}}}"), room, known).await?;
     let mut out = About { more: new.len() > room, mails: vec![] };
     for id in new.into_iter().take(room) {
         reading(&id);
@@ -75,7 +81,7 @@ async fn google(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&s
     Ok(out)
 }
 
-fn headers(all: &Value, name: &str) -> Vec<String> {
+pub(super) fn headers(all: &Value, name: &str) -> Vec<String> {
     all.as_array().into_iter().flatten().filter(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).filter_map(|h| h["value"].as_str().map(str::to_string)).collect()
 }
 
@@ -98,9 +104,9 @@ fn is_next_page(link: &str, folder: &str) -> bool {
         && url.query_pairs().any(|(k, _)| matches!(k.to_ascii_lowercase().as_str(), "$skiptoken" | "$skip"))
 }
 
-async fn microsoft(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
-    let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" OR ");
-    let search = format!("\"{words}\"");
+/// As [`google_ids`], with the day of each.
+pub(super) async fn microsoft_ids(http: &ProviderHttp, token: &str, terms: &str, room: usize, known: impl Fn(&str) -> bool) -> Result<Vec<(i64, String)>> {
+    let search = format!("\"{terms}\"");
     let mut new: Vec<(i64, String)> = vec![];
     // These two only: a search over everything also looks in junk and deleted mail.
     for folder in ["inbox", "archive"] {
@@ -127,6 +133,12 @@ async fn microsoft(http: &ProviderHttp, token: &str, room: usize, known: impl Fn
         }
     }
     new.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+    Ok(new)
+}
+
+async fn microsoft(http: &ProviderHttp, token: &str, room: usize, known: impl Fn(&str) -> bool, reading: impl Fn(&str)) -> Result<About> {
+    let words = SUBJECT_WORDS.map(|w| format!("subject:{w}")).join(" OR ");
+    let new = microsoft_ids(http, token, &words, room, known).await?;
     let mut out = About { more: new.len() > room, mails: vec![] };
     for (ts, id) in new.into_iter().take(room) {
         reading(&id);

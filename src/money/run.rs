@@ -102,10 +102,16 @@ impl App {
 
     pub(crate) async fn money_tick_with(&self, http: &ProviderHttp) -> Result<()> {
         // Switched off, Heron neither reads nor reminds.
-        if self.paused() || !super::settings(&self.store).on {
+        if self.paused() {
             return Ok(());
         }
         let now = now_ts();
+        if let Err(e) = self.statement_mail_tick(http, now).await {
+            eprintln!("heron: mail could not be looked through for statements: {e:#}");
+        }
+        if !super::settings(&self.store).on {
+            return Ok(());
+        }
         let last: i64 = self.store.kv_get(LAST).and_then(|v| v.parse().ok()).unwrap_or(0);
         if now - last >= EVERY {
             self.store.kv_set(LAST, &now.to_string())?;

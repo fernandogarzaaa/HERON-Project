@@ -11,8 +11,10 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 /// Words in a subject that make Heron open a mail. Each is one word, as mail searches want it.
-pub const SUBJECT_WORDS: [&str; 16] =
-    ["receipt", "invoice", "bill", "billing", "payment", "subscription", "membership", "renewal", "renew", "renews", "trial", "statement", "price", "pricing", "due", "cancelled"];
+pub const SUBJECT_WORDS: [&str; 20] =
+    ["receipt", "invoice", "bill", "billing", "payment", "subscription", "membership", "renewal", "renew", "renews", "trial", "statement", "price", "pricing", "due", "cancelled",
+     // As Philippine banks, wallets and utilities write them.
+     "soa", "esoa", "estatement", "ebill"];
 /// How far back the first look goes: a yearly payment and a little more.
 pub const LOOK_BACK_DAYS: i64 = 400;
 /// Characters of one mail the model sees.
@@ -128,7 +130,7 @@ pub fn domain(address: &str) -> String {
 fn amounts() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     // A sign or a code beside a number, on either side.
-    R.get_or_init(|| Regex::new(r"(?i)(?:[$€£¥₱₹₩₫฿₺₴₦]|\b(?:USD|EUR|GBP|PHP|CAD|AUD|NZD|SGD|HKD|JPY|INR|CHF|SEK|NOK|DKK|PLN|BRL|MXN|ZAR|AED|MYR|IDR|THB|Php|Rs\.?|kr|zł|RM|R\$)\s?)\s?\d[\d.,' \u{a0}]*|\d[\d.,']*\s?(?:[€£₱₫₺₴]|(?:USD|EUR|GBP|PHP|CAD|AUD|NZD|SGD|HKD|JPY|INR|CHF|SEK|NOK|DKK|PLN|BRL|MXN|ZAR|AED|kr|zł)\b)").expect("valid pattern"))
+    R.get_or_init(|| Regex::new(r"(?i)(?:[$€£¥₱₹₩₫฿₺₴₦]|\b(?:USD|EUR|GBP|PHP|CAD|AUD|NZD|SGD|HKD|JPY|INR|CHF|SEK|NOK|DKK|PLN|BRL|MXN|ZAR|AED|MYR|IDR|THB|Php|P|Rs\.?|kr|zł|RM|R\$)\s?)\s?\d[\d.,' \u{a0}]*|\d[\d.,']*\s?(?:[€£₱₫₺₴]|(?:USD|EUR|GBP|PHP|CAD|AUD|NZD|SGD|HKD|JPY|INR|CHF|SEK|NOK|DKK|PLN|BRL|MXN|ZAR|AED|kr|zł)\b)").expect("valid pattern"))
 }
 
 /// The lines worth a model's time: those around an amount, a renewal or a day, and the opening.
@@ -216,7 +218,7 @@ fn signs(currency: &str) -> &'static [&'static str] {
         "BRL" => &["r$"],
         "EUR" => &["€", "euro", "euros"],
         "GBP" => &["£"],
-        "PHP" => &["₱", "peso", "pesos"],
+        "PHP" => &["₱", "p", "peso", "pesos"],
         "JPY" | "CNY" => &["¥", "円", "元"],
         "INR" => &["₹", "rs"],
         "KRW" => &["₩", "원"],
