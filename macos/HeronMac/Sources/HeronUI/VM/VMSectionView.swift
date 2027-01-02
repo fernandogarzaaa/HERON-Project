@@ -120,7 +120,7 @@ struct VMSectionView: View {
             Button("Boot") { Task { await store.boot() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .stopped && power != .error)
             Button("Pause") { Task { await store.pause() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .running)
             Button("Resume") { Task { await store.resume() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .paused)
-            Button("Stop") { Task { await store.stop() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power != .running && power != .paused)
+            Button("Stop") { Task { await store.stop() } }.buttonStyle(HButtonStyle(.secondary)).disabled(!store.booting && power != .starting && power != .running && power != .paused)
             Button("Reset") { Task { await store.reset() } }.buttonStyle(HButtonStyle(.secondary)).disabled(power == nil)
         }
     }

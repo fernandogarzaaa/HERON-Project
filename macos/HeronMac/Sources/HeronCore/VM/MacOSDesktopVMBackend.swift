@@ -227,6 +227,9 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
         slot.machine = machine
         slot.watcher = watcher
         slot.instance.power = .starting
+        slot.startStopped = false
+        slot.startCount += 1
+        let start = slot.startCount
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 machine.start { result in
@@ -237,9 +240,26 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
                 }
             }
         } catch {
+            if slot.startCount != start {
+                return slot.instance
+            }
             forget(slot)
             slot.instance.power = .stopped
+            if slot.startStopped {
+                slot.startStopped = false
+                slot.instance.message = "stopped"
+                return slot.instance
+            }
             throw error
+        }
+        if slot.startCount != start {
+            return slot.instance
+        }
+        if slot.startStopped {
+            slot.startStopped = false
+            slot.instance.power = .stopped
+            slot.instance.message = "stopped"
+            return slot.instance
         }
         slot.instance.power = .running
         slot.instance.message = "running"
@@ -253,6 +273,18 @@ public final class MacOSDesktopVMBackend: HeronVMBackend {
 
     private func power(_ id: String, to target: VMPower) async throws -> VMInstance {
         let slot = try require(id)
+        if target == .stopped, slot.instance.power == .starting {
+            // A start that hangs never answers, so let it go instead of waiting for it.
+            slot.startStopped = true
+            if let machine = slot.machine, machine.canStop {
+                machine.stop { _ in }
+            }
+            forget(slot)
+            slot.instance.power = .stopped
+            slot.instance.message = "stopped"
+            keep(slot.instance)
+            return slot.instance
+        }
         guard let machine = slot.machine else {
             guard target == .stopped else { throw VMError.unavailable("the macOS desktop VM is not running, so Heron will not run this on the host") }
             return slot.instance
@@ -403,6 +435,10 @@ private final class MacSlot {
     var instance: VMInstance
     var machine: VZVirtualMachine?
     var watcher: MacStopWatch?
+    /// Stop was chosen while this VM was starting.
+    var startStopped = false
+    /// Counts starts, so a start that was stopped and replaced cannot change the newer one.
+    var startCount = 0
     init(instance: VMInstance) { self.instance = instance }
 }
 
