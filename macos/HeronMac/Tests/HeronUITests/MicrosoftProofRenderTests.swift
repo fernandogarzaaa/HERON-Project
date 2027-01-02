@@ -55,7 +55,18 @@ final class MicrosoftProofRenderTests: XCTestCase {
         for dark in [false, true] {
             try write(section, dark ? "4-work-and-personal-dark" : "3-work-and-personal", size: CGSize(width: 680, height: 560), dark: dark, to: dir)
         }
-        try write(MicrosoftPartsSheet(store: model.microsoft, account: nil) { _ in }, "5-pick-apps-work", size: CGSize(width: 480, height: 640), to: dir)
-        try write(MicrosoftPartsSheet(store: model.microsoft, account: model.microsoft.list.accounts[1]) { _ in }, "6-pick-apps-personal", size: CGSize(width: 480, height: 440), to: dir)
+        try write(MicrosoftPartsSheet(store: model.microsoft, account: nil) { _, _ in }, "5-pick-apps-work", size: CGSize(width: 480, height: 640), to: dir)
+        try write(MicrosoftPartsSheet(store: model.microsoft, account: model.microsoft.list.accounts[1]) { _, _ in }, "6-pick-apps-personal", size: CGSize(width: 480, height: 440), to: dir)
+
+        client.interceptMicrosoft { request in
+            switch request {
+            case .signIn: return Data(#"{"attempt":"x","authorization_url":"https://login.example/a","admin_message":"Hello"}"#.utf8)
+            case .attempt: return Data(#"{"status":"failed","needs_admin":true,"message":"Your organization wants an administrator to approve Heron first. In Heron, under Settings, Connections, Microsoft apps, press \"Copy message for your administrator\" and send it to them. Connect again once they have approved it."}"#.utf8)
+            default: return Self.list(ready: true, accounts: "")
+            }
+        }
+        model.microsoft.pollInterval = .milliseconds(1)
+        await model.microsoft.signIn(parts: ["chats"]) { _ in true }.value
+        try write(section, "7-needs-an-administrator", size: CGSize(width: 680, height: 340), to: dir)
     }
 }

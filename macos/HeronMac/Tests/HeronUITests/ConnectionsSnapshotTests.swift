@@ -44,7 +44,7 @@ final class ConnectionsSnapshotTests: XCTestCase {
 
     func testTheMicrosoftAppSheetLight() async throws {
         let (model, _) = await model { $0.setOAuthConfigured(.microsoft, false) }
-        try assertScrollingSnapshot(SignInAppSheet(provider: .microsoft, store: model.settings, current: nil), name: "microsoft-app-sheet-light", size: CGSize(width: 480, height: 400))
+        try assertScrollingSnapshot(SignInAppSheet(provider: .microsoft, store: model.settings, current: nil), name: "microsoft-app-sheet-light", size: CGSize(width: 480, height: 620))
     }
 
     func testConnectionsTabWithAGoogleAccountConnectedLight() async throws {

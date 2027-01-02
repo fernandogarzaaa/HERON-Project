@@ -9061,7 +9061,18 @@ use super::voice::MAX_SPEAK_CHARS;
         let (status, page) = callback(&h, "microsoft", &[("state", &state), ("error", "access_denied"), ("error_description", "AADSTS90094: <b>SECRET</b>")]).await;
         assert!(status == 400 && !page.contains("SECRET"), "{page}");
         let done = h.json("GET", &format!("/microsoft/sign-ins/{attempt}"), Value::Null).await;
-        assert!(done["status"] == "failed" && done["message"].as_str().unwrap().contains("admin"), "{done}");
+        assert!(done["status"] == "failed" && done["needs_admin"] == true && done["message"].as_str().unwrap().contains("administrator to approve Heron first"), "{done}");
+        assert!(!done.to_string().contains("AADSTS"), "{done}");
+        // Microsoft's own page can say it, and its link back counts as a no. Other failures are not about an administrator.
+        for (personal, code, admin) in [(false, "65004", true), (false, "90095", true), (false, "50020", false), (true, "65004", false)] {
+            let begun = h.json("POST", "/microsoft/sign-in", json!({"parts": ["files"], "personal": personal})).await;
+            assert_eq!(begun["admin_message"].is_string(), !personal);
+            let url = url::Url::parse(begun["authorization_url"].as_str().unwrap()).unwrap();
+            let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+            callback(&h, "microsoft", &[("state", &state), ("error", "access_denied"), ("error_description", &format!("AADSTS{code}: x"))]).await;
+            let done = h.json("GET", &format!("/microsoft/sign-ins/{}", begun["attempt"].as_str().unwrap()), Value::Null).await;
+            assert_eq!((&done["needs_admin"], done["message"].as_str().unwrap().contains("Copy message")), (&json!(admin), admin), "{code} {done}");
+        }
         assert_eq!(h.json("GET", "/microsoft/sign-ins/nope", Value::Null).await["status"], "expired");
     }
 

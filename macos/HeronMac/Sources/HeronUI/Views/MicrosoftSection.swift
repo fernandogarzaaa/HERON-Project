@@ -11,6 +11,7 @@ struct MicrosoftSection: View {
     @State private var picking: Picking?
     @State private var leaving: MicrosoftAccount?
     @State private var showsSetUp = false
+    @State private var copied = false
 
     /// What the sheet is open for: a new account, or other apps for a known one.
     struct Picking: Identifiable {
@@ -42,8 +43,8 @@ struct MicrosoftSection: View {
         }
         .task { await store.load() }
         .sheet(item: $picking) { picking in
-            MicrosoftPartsSheet(store: store, account: picking.account) { parts in
-                store.signIn(parts: parts, account: picking.account?.id) { opener.open($0) }
+            MicrosoftPartsSheet(store: store, account: picking.account) { parts, personal in
+                store.signIn(parts: parts, account: picking.account?.id, personal: personal) { opener.open($0) }
             }
         }
         .sheet(isPresented: $showsSetUp, onDismiss: { Task { await store.load() } }) {
@@ -88,6 +89,22 @@ struct MicrosoftSection: View {
         .padding(.horizontal, Spacing.s4).padding(.vertical, 10)
     }
 
+    private var copyAdminMessage: some View {
+        Button {
+            guard let message = store.adminMessage else { return }
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(message, forType: .string)
+        } label: {
+            Label(copied ? "Copied" : "Copy message for your administrator", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(HButtonStyle(.secondary))
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            copied = false
+        }
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: Spacing.s1) {
             if store.waiting {
@@ -97,8 +114,11 @@ struct MicrosoftSection: View {
                     Spacer(minLength: Spacing.s3)
                     Button("Cancel") { store.cancel() }.buttonStyle(HButtonStyle(.secondary))
                 }
-                Text("If Microsoft asks for an administrator, close that page and connect again without the app it names.")
-                    .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                if store.adminMessage != nil {
+                    Text("Does Microsoft say that an administrator has to approve Heron? Send them the message below. Connect again once they have approved it.")
+                        .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
+                    copyAdminMessage
+                }
             } else if store.list.clientReady {
                 Button(store.list.accounts.isEmpty ? "Connect a Microsoft account…" : "Add another Microsoft account…") { picking = Picking() }
                     .buttonStyle(HButtonStyle(store.list.accounts.isEmpty ? .primary : .secondary)).disabled(store.isFull)
@@ -117,6 +137,7 @@ struct MicrosoftSection: View {
             if let problem = store.problem {
                 Text(problem).font(HeronFont.callout).foregroundStyle(theme.danger).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Microsoft apps: \(problem)")
+                if !store.waiting, store.adminMessage != nil { copyAdminMessage }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,13 +149,13 @@ struct MicrosoftSection: View {
 struct MicrosoftPartsSheet: View {
     let store: MicrosoftStore
     let account: MicrosoftAccount?
-    let onContinue: ([String]) -> Void
+    let onContinue: ([String], _ personal: Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.heronTheme) private var theme
     @State private var personal: Bool
     @State private var picked: Set<String>
 
-    init(store: MicrosoftStore, account: MicrosoftAccount?, onContinue: @escaping ([String]) -> Void) {
+    init(store: MicrosoftStore, account: MicrosoftAccount?, onContinue: @escaping ([String], _ personal: Bool) -> Void) {
         self.store = store
         self.account = account
         self.onContinue = onContinue
@@ -158,7 +179,7 @@ struct MicrosoftPartsSheet: View {
             }
             Text(personal
                  ? "Microsoft offers Teams and SharePoint to apps for work and school accounts only."
-                 : "Your organization decides what you may allow. Pick one app at first if you aren't sure: one that needs an administrator holds up the others picked with it.")
+                 : "Most organizations want an administrator to approve Heron first. Heron then has a message ready that you can send them. Pick only what you need: they are asked about all of it at once.")
                 .font(HeronFont.callout).foregroundStyle(theme.ink2).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Spacing.s3) {
                 ForEach(offered) { part in
@@ -176,7 +197,7 @@ struct MicrosoftPartsSheet: View {
                 Button("Continue in browser") {
                     let parts = chosen
                     dismiss()
-                    onContinue(parts)
+                    onContinue(parts, personal)
                 }
                 .buttonStyle(HButtonStyle(.primary)).disabled(chosen.isEmpty).keyboardShortcut(.defaultAction)
             }

@@ -55,6 +55,29 @@ final class MicrosoftStoreTests: XCTestCase {
         XCTAssertEqual(store.list.accounts.count, 2)
     }
 
+    func test_theMessageForAnAdministratorStaysOnlyWhenOneMayBeNeeded() async {
+        for (needs, personal) in [(true, false), (false, false), (true, true)] {
+            let client = makeClient()
+            let text = personal ? "null" : "\"Hello\""
+            client.interceptMicrosoft { request in
+                switch request {
+                case let .signIn(_, _, sent):
+                    XCTAssertEqual(sent, personal)
+                    return Data(#"{"attempt":"x","authorization_url":"https://login.example/a","admin_message":\#(text)}"#.utf8)
+                case .attempt: return Data(#"{"status":"failed","message":"No.","needs_admin":\#(needs)}"#.utf8)
+                default: return Self.list
+                }
+            }
+            let store = MicrosoftStore(client: client)
+            store.pollInterval = .milliseconds(1)
+            await store.signIn(parts: ["files"], personal: personal) { _ in true }.value
+            XCTAssertEqual(store.problem, "No.")
+            XCTAssertEqual(store.adminMessage, needs && !personal ? "Hello" : nil)
+            store.cancel()
+            XCTAssertNil(store.adminMessage)
+        }
+    }
+
     func test_onlyASecurePageIsOpened() async {
         let client = makeClient()
         client.interceptMicrosoft { _ in Data(#"{"attempt":"x","authorization_url":"file:///etc/passwd"}"#.utf8) }

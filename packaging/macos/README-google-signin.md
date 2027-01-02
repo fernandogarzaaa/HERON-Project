@@ -121,7 +121,14 @@ In the Microsoft Entra admin center, under **App registrations › New registrat
 * **Authentication:** turn on **Allow public client flows**. Don't create a client secret. Heron doesn't need one for Microsoft.
 * **API permissions** (delegated, Microsoft Graph): `openid`, `offline_access`, `User.Read`, `Mail.Read` and `Calendars.Read` for Outlook mail. For Teams and the other apps, add those in the table of [Microsoft apps](../../docs/features/microsoft.md#what-you-can-connect) that you want to connect. Heron asks for the ones it needs at each sign-in, so this list mainly tells an administrator what to approve.
 
-Then copy the **Application (client) ID** and enter it in Heron, as above. Or, to build it in, when you build Heron on your own Mac, put it in the `HERON_MICROSOFT_OAUTH_CLIENT_ID` environment variable before running `packaging/macos/build-local-with-oauth.sh`. Never commit it to the repository or add it to CI.
+Then copy the **Application (client) ID** and enter it in Heron, as above. Or, to build it in, when you build Heron on your own Mac, put it in the `HERON_MICROSOFT_OAUTH_CLIENT_ID` environment variable before running `packaging/macos/build-local-with-oauth.sh`. Never commit it to the repository.
+
+### Building one registration into a release
+
+Releases carry none for now, so everyone enters their own. The same variable is the one switch to change that: set it when running `packaging/macos/developer-id.sh build`. An ID entered in Settings always comes before the built-in one. Before doing this for other people:
+
+* Get the app [publisher verified](https://learn.microsoft.com/en-us/entra/identity-platform/publisher-verification-overview). Without it, most organizations make an administrator approve Heron first. It is free, but needs a verified Microsoft AI Cloud Partner Program account, a domain of your own set as the app's publisher domain (not `*.onmicrosoft.com`), and a registration made with a work or school account.
+* Everyone then signs in through that one registration. Its owner answers for it, and if Microsoft blocks it, nobody can connect.
 
 ### If the registration is for one organisation only
 

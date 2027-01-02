@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Connect Microsoft Teams, OneDrive, SharePoint, the Outlook calendar, To Do and OneNote under Settings › Connections › **Microsoft apps** on the Mac. Work and personal accounts stand side by side, up to five, and every answer and permission card says which account it is about. Ask about your chats, files, events, tasks and notes, and have Heron send a Teams message or add an event, a task or a note after your yes. Teams and SharePoint need a work or school account, and your organization may have to approve Heron. It needs your own Microsoft app registration and has not been tried with a real account yet. See [Microsoft apps](docs/features/microsoft.md).
+- Connect Microsoft Teams, OneDrive, SharePoint, the Outlook calendar, To Do and OneNote under Settings › Connections › **Microsoft apps** on the Mac. Work and personal accounts stand side by side, up to five, and every answer and permission card says which account it is about. Ask about your chats, files, events, tasks and notes, and have Heron send a Teams message or add an event, a task or a note after your yes. Teams and SharePoint need a work or school account, and most organizations want an administrator to approve Heron first: Heron has a message with the right link ready to send them. It needs your own Microsoft app registration and has not been tried with a real account yet. See [Microsoft apps](docs/features/microsoft.md).
 
 ## 0.4.3 — 2027-01-02
 

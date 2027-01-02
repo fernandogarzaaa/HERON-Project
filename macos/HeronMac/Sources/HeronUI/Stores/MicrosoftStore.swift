@@ -16,6 +16,8 @@ public final class MicrosoftStore {
     public private(set) var note: String?
     /// The browser is open and Heron waits for it.
     public private(set) var waiting = false
+    /// What the owner can send their administrator: while the browser is open, and when that may be what stopped it.
+    public private(set) var adminMessage: String?
     public private(set) var busy: Set<String> = []
     @ObservationIgnored private var signInTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -68,9 +70,9 @@ public final class MicrosoftStore {
 
     /// Opens Microsoft's page for these parts and waits until the core says how it ended.
     @discardableResult
-    public func signIn(parts: [String], account: String? = nil, open: @escaping @MainActor (URL) -> Bool) -> Task<Void, Never> {
+    public func signIn(parts: [String], account: String? = nil, personal: Bool = false, open: @escaping @MainActor (URL) -> Bool) -> Task<Void, Never> {
         cancel()
-        let task = Task { await run(parts: parts, account: account, open: open) }
+        let task = Task { await run(parts: parts, account: account, personal: personal, open: open) }
         signInTask = task
         return task
     }
@@ -80,16 +82,17 @@ public final class MicrosoftStore {
         signInTask?.cancel()
         signInTask = nil
         waiting = false
+        adminMessage = nil
     }
 
-    private func run(parts: [String], account: String?, open: @MainActor (URL) -> Bool) async {
+    private func run(parts: [String], account: String?, personal: Bool, open: @MainActor (URL) -> Bool) async {
         guard !Task.isCancelled else { return }
         problem = nil
         note = nil
         waiting = true
         defer { if !Task.isCancelled { waiting = false } }
         let start: MicrosoftStart
-        do { start = try await client.microsoftSignIn(parts: parts, account: account) } catch {
+        do { start = try await client.microsoftSignIn(parts: parts, account: account, personal: personal) } catch {
             if !Task.isCancelled { problem = describe(error) }
             return
         }
@@ -98,12 +101,14 @@ public final class MicrosoftStore {
             problem = SourceCopy.browserWouldNotOpen
             return
         }
+        adminMessage = start.adminMessage
         var waited = Duration.zero
         while waited < signInTimeout {
             do { try await Task.sleep(for: pollInterval) } catch { return }
             waited += pollInterval
             guard let now = try? await client.microsoftAttempt(start.attempt), now.status != "waiting" else { continue }
             guard !Task.isCancelled else { return }
+            if now.needsAdmin != true { adminMessage = nil }
             if now.status == "done" {
                 note = now.message.flatMap { $0.isEmpty ? nil : $0 }
             } else {

@@ -24,12 +24,40 @@ pub struct Pending {
     redirect_uri: String,
     verifier: String,
     started: Instant,
+    /// What to send an organization's administrator. None for an account known to be personal.
+    pub admin_message: Option<String>,
 }
 
 impl Pending {
     pub fn expired(&self) -> bool {
         self.started.elapsed() > LASTS
     }
+}
+
+/// What the owner can send their administrator: what Heron asks for, and the link that approves exactly that.
+fn admin_message(cfg: &Config, client_id: &str, parts: &[Part]) -> Result<String> {
+    let mut scopes: Vec<String> = ["openid", "profile", "offline_access"].map(String::from).into();
+    scopes.extend(parts.iter().flat_map(|p| p.scopes()).map(|s| format!("https://graph.microsoft.com/{s}")));
+    // `organizations` is the directory of whoever opens the link.
+    let mut link = Url::parse(&format!("{}/organizations/v2.0/adminconsent", graph::hosts(cfg).login))?;
+    link.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("scope", &scopes.join(" "))
+        .append_pair("redirect_uri", "http://localhost/oauth/callback/microsoft");
+    // Some mail programs end a link at a plus sign.
+    let link = link.as_str().replace('+', "%20");
+    let asks = parts.iter().map(|p| format!("- {}: {}", p.title(), p.scopes().join(", "))).collect::<Vec<_>>().join("\n");
+    Ok(format!("Hello,\n\n\
+        I would like to use Heron, an assistant that runs on my own computer, with my work or school account. \
+        Microsoft says that an administrator has to approve it first.\n\n\
+        Application (client) ID: {client_id}\n\
+        Delegated Microsoft Graph permissions, which reach only what the signed-in person can already reach:\n{asks}\n\n\
+        To approve them, open this link and sign in as an administrator of our organization:\n{link}\n\n\
+        Good to know:\n\
+        - Microsoft may warn that the publisher isn't verified.\n\
+        - The approval counts for everyone in our organization who signs in to this app. You can limit or remove it in the Microsoft Entra admin center, under Enterprise applications.\n\
+        - After you accept, the browser goes to an address on your own computer (localhost) and may say that the page can't be opened. The approval is saved by then.\n\n\
+        Thank you."))
 }
 
 /// The app Heron signs in with: the owner's own, or the one this build came with.
@@ -77,7 +105,8 @@ pub fn begin(cfg: &Config, store: &Store, parts: &[Part], account: Option<&str>,
         Some(a) => url.query_pairs_mut().append_pair("login_hint", &a.label),
         None => url.query_pairs_mut().append_pair("prompt", "select_account"),
     };
-    let pending = Pending { state, parts, account: account.map(str::to_string), client_id, authority, redirect_uri, verifier, started: Instant::now() };
+    let admin_message = if known.is_some_and(|a| a.personal) { None } else { Some(admin_message(cfg, &client_id, &parts)?) };
+    let pending = Pending { admin_message, state, parts, account: account.map(str::to_string), client_id, authority, redirect_uri, verifier, started: Instant::now() };
     Ok((pending, url))
 }
 

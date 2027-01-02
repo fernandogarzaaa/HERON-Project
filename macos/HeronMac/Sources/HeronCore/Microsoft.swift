@@ -4,7 +4,7 @@ import Foundation
 public enum MicrosoftRequest: Sendable, Equatable {
     case list
     /// Opens a sign-in for exactly `parts`. `account` is one that is already listed.
-    case signIn(parts: [String], account: String?)
+    case signIn(parts: [String], account: String?, personal: Bool = false)
     case attempt(String)
     case switches(account: String, look: Bool?, notice: Bool?)
     case disconnect(String)
@@ -13,9 +13,10 @@ public enum MicrosoftRequest: Sendable, Equatable {
         func safe(_ id: String) -> String { id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
         switch self {
         case .list: return ("GET", "/microsoft", nil)
-        case let .signIn(parts, account):
+        case let .signIn(parts, account, personal):
             var body: [String: IntelligenceJSON] = ["parts": .array(parts.map { .string($0) })]
             if let account { body["account"] = .string(account) }
+            if personal { body["personal"] = .bool(true) }
             return ("POST", "/microsoft/sign-in", .object(body))
         case .attempt(let id): return ("GET", "/microsoft/sign-ins/" + safe(id), nil)
         case let .switches(account, look, notice):
@@ -45,7 +46,7 @@ public struct MicrosoftPart: Sendable, Equatable, Decodable, Identifiable {
         switch approval {
         case "always": "Always needs your administrator's approval."
         case "usually": "Most organizations need an administrator's approval."
-        default: "You can usually allow this yourself."
+        default: "Some organizations let you allow this yourself."
         }
     }
 }
@@ -77,6 +78,8 @@ public struct MicrosoftList: Sendable, Equatable, Decodable {
 public struct MicrosoftStart: Sendable, Equatable, Decodable {
     public var attempt: String
     public var authorizationUrl: String
+    /// What to send an organization's administrator. None for a personal account.
+    public var adminMessage: String?
 }
 
 public struct MicrosoftAttempt: Sendable, Equatable, Decodable {
@@ -84,6 +87,8 @@ public struct MicrosoftAttempt: Sendable, Equatable, Decodable {
     public var status: String
     public var account: String?
     public var message: String?
+    /// An administrator has to approve Heron, or may have to.
+    public var needsAdmin: Bool?
 }
 
 public extension CoreClientProtocol {
@@ -91,8 +96,8 @@ public extension CoreClientProtocol {
     func microsoftList(_ request: MicrosoftRequest = .list) async throws -> MicrosoftList {
         try CoreWire.decoder().decode(MicrosoftList.self, from: try await microsoft(request))
     }
-    func microsoftSignIn(parts: [String], account: String?) async throws -> MicrosoftStart {
-        try CoreWire.decoder().decode(MicrosoftStart.self, from: try await microsoft(.signIn(parts: parts, account: account)))
+    func microsoftSignIn(parts: [String], account: String?, personal: Bool = false) async throws -> MicrosoftStart {
+        try CoreWire.decoder().decode(MicrosoftStart.self, from: try await microsoft(.signIn(parts: parts, account: account, personal: personal)))
     }
     func microsoftAttempt(_ id: String) async throws -> MicrosoftAttempt {
         try CoreWire.decoder().decode(MicrosoftAttempt.self, from: try await microsoft(.attempt(id)))

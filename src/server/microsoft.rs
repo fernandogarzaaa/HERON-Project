@@ -4,6 +4,7 @@
 use super::oauth::{callback_page, vault_aware, MAX_SIGN_INS, SIGN_IN_TTL};
 use super::*;
 use crate::microsoft::{self, sign_in, Part};
+use crate::oauth::NotApproved;
 use std::time::Instant;
 
 type Peer = Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>;
@@ -11,7 +12,7 @@ type Peer = Option<axum::Extension<ConnectInfo<std::net::SocketAddr>>>;
 enum Phase {
     /// `None` while the browser's code is being used.
     Waiting(Option<Box<sign_in::Pending>>),
-    Done { ok: bool, account: Option<String>, message: String, at: Instant },
+    Done { ok: bool, account: Option<String>, message: String, needs_admin: bool, at: Instant },
 }
 
 /// The sign-ins under way, by the handle the app asks about. In memory only.
@@ -36,9 +37,9 @@ impl SignIns {
         })
     }
 
-    fn done(&self, attempt: &str, ok: bool, account: Option<String>, message: String) {
+    fn done(&self, attempt: &str, ok: bool, account: Option<String>, message: String, needs_admin: bool) {
         if let Some(phase) = self.held().get_mut(attempt) {
-            *phase = Phase::Done { ok, account, message, at: Instant::now() };
+            *phase = Phase::Done { ok, account, message, needs_admin, at: Instant::now() };
         }
     }
 }
@@ -59,6 +60,9 @@ async fn list(State(st): super::S) -> super::ApiResult {
 struct Start {
     parts: Vec<Part>,
     account: Option<String>,
+    /// The owner said that it is a personal account, which has no administrator.
+    #[serde(default)]
+    personal: bool,
 }
 
 async fn start(State(st): super::S, peer: Peer, headers: HeaderMap, Json(b): Json<Start>) -> super::ApiResult {
@@ -72,23 +76,30 @@ async fn start(State(st): super::S, peer: Peer, headers: HeaderMap, Json(b): Jso
     }
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let port = host.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).ok_or_else(|| super::bad("Cannot find this local server's port."))?;
-    let (pending, url) = sign_in::begin(&cfg, &st.app.store, &b.parts, b.account.as_deref(), port).map_err(vault_aware)?;
+    let (mut pending, url) = sign_in::begin(&cfg, &st.app.store, &b.parts, b.account.as_deref(), port).map_err(vault_aware)?;
+    if b.personal {
+        pending.admin_message = None;
+    }
+    let admin_message = pending.admin_message.clone();
     let attempt = super::new_token();
     let mut all = st.microsoft.held();
     if all.len() >= MAX_SIGN_INS {
         return Err(super::ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many unfinished sign-ins. Try again later.".into()));
     }
     all.insert(attempt.clone(), Phase::Waiting(Some(Box::new(pending))));
-    Ok(Json(json!({"attempt": attempt, "authorization_url": url.as_str(), "expires_in_seconds": SIGN_IN_TTL.as_secs()})))
+    Ok(Json(json!({"attempt": attempt, "authorization_url": url.as_str(), "expires_in_seconds": SIGN_IN_TTL.as_secs(), "admin_message": admin_message})))
 }
 
 async fn attempt(State(st): super::S, Path(attempt): Path<String>) -> super::ApiResult {
     Ok(Json(match st.microsoft.held().get(&attempt) {
-        None => json!({"status": "expired", "account": null, "message": null}),
-        Some(Phase::Waiting(_)) => json!({"status": "waiting", "account": null, "message": null}),
-        Some(Phase::Done { ok, account, message, .. }) => json!({"status": if *ok { "done" } else { "failed" }, "account": account, "message": message}),
+        None => json!({"status": "expired", "account": null, "message": null, "needs_admin": false}),
+        Some(Phase::Waiting(_)) => json!({"status": "waiting", "account": null, "message": null, "needs_admin": false}),
+        Some(Phase::Done { ok, account, message, needs_admin, .. }) => json!({"status": if *ok { "done" } else { "failed" }, "account": account, "message": message, "needs_admin": needs_admin}),
     }))
 }
+
+/// Shown in Heron and on the page in the browser.
+const SEND_IT: &str = "In Heron, under Settings, Connections, Microsoft apps, press \"Copy message for your administrator\" and send it to them. Connect again once they have approved it.";
 
 /// The browser came back with a `state` the mail sign-in doesn't know. None when it isn't one of these
 /// either. The caller has checked that the request is local.
@@ -100,12 +111,16 @@ pub(super) async fn callback(st: &super::ServerState, state: &str, query: &HashM
         fn drop(&mut self) {
             let waiting = matches!(self.0.held().get(self.1), Some(Phase::Waiting(_)));
             if waiting {
-                self.0.done(self.1, false, None, crate::oauth::GENERIC_FAILURE.into());
+                self.0.done(self.1, false, None, crate::oauth::GENERIC_FAILURE.into(), false);
             }
         }
     }
     let _using = Using(&st.microsoft, &attempt);
+    let stopped = query.get("error").filter(|_| pending.admin_message.is_some())
+        .and_then(|error| crate::oauth::not_approved(error, query.get("error_description").map(String::as_str)));
     let result = match (query.get("error"), query.get("code")) {
+        _ if stopped == Some(NotApproved::NeedsAdmin) => Err(format!("Your organization wants an administrator to approve Heron first. {SEND_IT}")),
+        _ if stopped == Some(NotApproved::Declined) => Err(format!("You didn't allow access. If Microsoft said that an administrator has to approve Heron: {SEND_IT}")),
         (Some(error), _) => Err(crate::oauth::describe_failure(crate::oauth::Provider::Microsoft, Some(error), query.get("error_description").map(String::as_str))),
         (None, Some(code)) => sign_in::finish(&st.app.cfg(), &st.app.store, pending, code).await
             .map_err(|e| e.downcast_ref::<crate::oauth::SignInError>().map(crate::oauth::SignInError::message).unwrap_or_else(|| e.to_string())),
@@ -115,11 +130,11 @@ pub(super) async fn callback(st: &super::ServerState, state: &str, query: &HashM
         Ok((account, missing)) => {
             st.app.store.audit("microsoft", "microsoft.connect", &account.parts.iter().map(|p| p.title()).collect::<Vec<_>>().join(", "), "user-local", "");
             let note = if missing.is_empty() { String::new() } else { format!("Microsoft did not allow: {}.", missing.iter().map(|p| p.title()).collect::<Vec<_>>().join(", ")) };
-            st.microsoft.done(&attempt, true, Some(account.id), note.clone());
+            st.microsoft.done(&attempt, true, Some(account.id), note.clone(), false);
             callback_page(StatusCode::OK, "Microsoft connected", format!("{note} You can close this tab and return to Heron.").trim_start())
         }
         Err(message) => {
-            st.microsoft.done(&attempt, false, None, message.clone());
+            st.microsoft.done(&attempt, false, None, message.clone(), stopped.is_some());
             callback_page(StatusCode::BAD_REQUEST, "Sign-in not completed", &message)
         }
     })

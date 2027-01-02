@@ -22,15 +22,26 @@ same page.
 |---|---|---|---|
 | Teams chats | No | Most organizations need an administrator | `Chat.Read`, `ChatMessage.Send` |
 | Teams channels | No | Always needs an administrator | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send` |
-| OneDrive | Yes | You can usually allow it | `Files.Read` |
+| OneDrive | Yes | Some organizations let you allow it | `Files.Read` |
 | SharePoint and shared files | No | Most organizations need an administrator | `Files.Read.All`, `Sites.Read.All` |
 | Outlook calendar | Yes | Most organizations need an administrator | `Calendars.ReadWrite` |
 | To Do | Yes | Most organizations need an administrator | `Tasks.ReadWrite` |
-| OneNote | Yes | You can usually allow it | `Notes.Read`, `Notes.Create` |
+| OneNote | Yes | Some organizations let you allow it | `Notes.Read`, `Notes.Create` |
 
 "Most organizations" follows Microsoft's own default rules as read on 2027-01-02. Yours can be stricter or
 looser. Microsoft refuses the whole sign-in when one of the picked apps needs an administrator, so connect
 the others without it first. **Change apps…** adds it later.
+
+## When an administrator has to approve Heron
+
+Microsoft's default rules let people approve hardly anything for an app from another organization whose
+publisher isn't verified, and your own registration isn't. So expect "Need admin approval" on Microsoft's page
+with most work and school accounts. Personal accounts have no administrator.
+
+Press **Copy message for your administrator** in Heron, which shows while the browser is open and after a
+refused sign-in, and send it to them. It has your application ID, the permissions of the apps you picked and a
+link that approves exactly those. The approval counts for everyone in the organization who signs in with that
+registration. Connect again once they have approved it.
 
 ## Several accounts
 
@@ -81,8 +92,8 @@ Those that change something answer only Heron's own window on the same computer.
 | Route | What it does |
 |---|---|
 | `GET /api/microsoft` | The parts, the accounts and their switches. |
-| `POST /api/microsoft/sign-in` | `{"parts", "account"?}` starts a sign-in and gives its address and `attempt`. |
-| `GET /api/microsoft/sign-ins/{attempt}` | `waiting`, `done`, `failed` or `expired`. |
+| `POST /api/microsoft/sign-in` | `{"parts", "account"?, "personal"?}` starts a sign-in and gives its address, `attempt` and the message for an administrator. |
+| `GET /api/microsoft/sign-ins/{attempt}` | `waiting`, `done`, `failed` or `expired`, and whether an administrator may have to approve Heron. |
 | `POST /api/microsoft/accounts/{id}` | `{"look"?, "notice"?}` sets the switches. |
 | `DELETE /api/microsoft/accounts/{id}` | Disconnects. |
 

@@ -339,6 +339,41 @@ async fn tasks_events_and_notes_are_added_as_the_card_says() {
 }
 
 #[tokio::test]
+async fn the_owners_own_app_comes_before_one_the_build_brings() {
+    use crate::oauth::{own_client, set_test_bundled_client_id, Provider::Microsoft};
+    const BUILT_IN: &str = "0a1b2c3d-0000-4000-8000-000000000002";
+    let h = Home::new().await;
+    let cfg = &h.ctx.cfg;
+    let asked = || {
+        let (pending, url) = sign_in::begin(cfg, &h.ctx.store, &[Part::Files], None, 7878).unwrap();
+        let id = url.query_pairs().find(|(k, _)| k == "client_id").unwrap().1.into_owned();
+        assert!(pending.admin_message.unwrap().contains(&id), "the administrator approves the same app");
+        id
+    };
+    set_test_bundled_client_id(cfg, Microsoft, Some(BUILT_IN));
+    assert_eq!(asked(), APP_ID);
+    own_client::remove(cfg, Microsoft).unwrap();
+    assert_eq!(asked(), BUILT_IN);
+    set_test_bundled_client_id(cfg, Microsoft, None);
+    assert!(sign_in::client_id(cfg).unwrap().is_none(), "a build without one has nothing to sign in with");
+}
+
+#[tokio::test]
+async fn the_message_for_an_administrator_asks_for_the_picked_parts_only() {
+    let h = Home::new().await;
+    let (pending, _) = sign_in::begin(&h.ctx.cfg, &h.ctx.store, &[Part::Chats], None, 7878).unwrap();
+    let text = pending.admin_message.unwrap();
+    assert!(text.contains("Teams chats: Chat.Read, ChatMessage.Send") && !text.contains("Files."), "{text}");
+    let link = text.lines().find(|l| l.contains("/adminconsent?")).unwrap();
+    assert!(!link.contains(['+', ' ']), "{link}");
+    let link = url::Url::parse(link).unwrap();
+    assert_eq!(link.path(), "/organizations/v2.0/adminconsent");
+    let q: std::collections::HashMap<_, _> = link.query_pairs().into_owned().collect();
+    assert_eq!(q["scope"], "openid profile offline_access https://graph.microsoft.com/Chat.Read https://graph.microsoft.com/ChatMessage.Send");
+    assert_eq!((q["client_id"].as_str(), q["redirect_uri"].as_str()), (APP_ID, "http://localhost/oauth/callback/microsoft"));
+}
+
+#[tokio::test]
 async fn what_an_administrator_left_out_is_said_and_stays_off() {
     let h = Home::new().await;
     h.fake.is("s1", WORK, crate::oauth::TEST_TENANT, &["Chat.Read"]);
