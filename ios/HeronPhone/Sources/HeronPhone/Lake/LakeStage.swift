@@ -26,7 +26,9 @@ struct LakeStage: View {
     }
 
     private var lake: some View {
-        ZStack {
+        // What is painted changes together with what stands in 3D, which can be a moment after it was asked for.
+        let place = world?.pace.place ?? self.place, sky = world?.pace.sky ?? self.sky
+        return ZStack {
             Group {
                 // A place that stands in 3D fills the whole picture itself.
                 if LakeScenery.fits(place), visit == .lake { Color.black } else if place.isPlainLake { LakeBackdrop(sky: sky, still: still, pan: { world?.pan ?? 0 }, moves: { world?.pace.isMoving ?? false }) } else {

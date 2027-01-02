@@ -88,6 +88,9 @@ characters are lit by the place they stand in, so their edges take its sky and g
 there are built as real things: planks lashed over logs, canvas tents, crates, woven rugs, lily pads and paper
 boats of folded paper.
 
+A 3D place takes a moment to build. The last one stays until it is there, and everything keeps moving and answers to
+taps meanwhile.
+
 A place whose floor is not water stands on a dry floor. Heron is no longer kept on a circular pool.
 
 ## Take it somewhere

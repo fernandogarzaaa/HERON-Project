@@ -8,13 +8,20 @@ enum LakeScenery {
     /// A place with colours or things of the owner's own keeps its painted backdrop, which shows them.
     static func fits(_ place: HeronPlace) -> Bool { PlaceScenery.has(place.scene) && place.land == nil && place.water == nil && place.things.isEmpty }
 
-    static func build(_ place: HeronPlace, hour: String) -> PlaceScenery.Built? {
-        PlaceScenery.build(place.scene, hour: hour, colors: colors(place, hour))
+    /// Names a place at an hour. Empty for a place that is painted.
+    static func key(_ place: HeronPlace, hour: String) -> String { fits(place) ? place.scene + "/" + hour : "" }
+
+    /// The place, and how it lights whoever stands in it.
+    static func build(_ place: HeronPlace, hour: String) -> PlaceScenery.Made? {
+        let colors = self.colors(place, hour)
+        guard let built = PlaceScenery.build(place.scene, hour: hour, colors: colors) else { return nil }
+        return PlaceScenery.Made(built: built, light: PlaceScenery.light(place.scene, hour: hour, colors: colors))
     }
 
-    /// How that scenery lights whoever stands in it.
-    static func light(_ place: HeronPlace, hour: String) -> PlaceScenery.Light? {
-        PlaceScenery.light(place.scene, hour: hour, colors: colors(place, hour))
+    /// The same, built away from the main thread. nil for a place that is painted.
+    static func made(_ place: HeronPlace, hour: String) async -> PlaceScenery.Made? {
+        guard fits(place) else { return nil }
+        return await PlaceScenery.made(place.scene, hour: hour, colors: colors(place, hour))
     }
 
     private static func colors(_ place: HeronPlace, _ hour: String) -> [String] {

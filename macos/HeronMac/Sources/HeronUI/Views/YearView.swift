@@ -49,9 +49,8 @@ struct YearView: View {
         .background(theme.surface)
         .task { await store.loadYear() }
         .task {
-            // The painted lake gets onto the screen first.
-            await Task.yield()
-            lake = RecapLake.behindYear
+            // The painted lake is on the screen until then.
+            lake = await RecapLake.behindYearSoon()
             lakeReady = true
         }
         .task(id: store.year?.agents.map(\.id)) { await loadFaces() }
