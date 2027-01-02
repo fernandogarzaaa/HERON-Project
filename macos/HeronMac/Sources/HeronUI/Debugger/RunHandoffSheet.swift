@@ -2,6 +2,7 @@ import AppKit
 import HeronCore
 import HeronInspector
 import SwiftUI
+import HeronText
 import UniformTypeIdentifiers
 
 struct RunHandoffSheet: View {

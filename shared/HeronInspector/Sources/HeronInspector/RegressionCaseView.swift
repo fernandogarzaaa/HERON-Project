@@ -35,11 +35,11 @@ private struct CheckedRecording: View {
                 if failed {
                     Text("Couldn’t refresh this run. No cases were graded.")
                         .multilineTextAlignment(.center)
-                    Button("Try again") { retry += 1 }
+                    Button(words: "Try again") { retry += 1 }
                 } else {
                     ProgressView("Checking recorded actions…")
                 }
-                Button("Close") { dismiss() }
+                Button(words: "Close") { dismiss() }
             }
             .padding()
             .task(id: retry) {
@@ -99,7 +99,7 @@ private struct RegressionCaseView: View {
                             ForEach(library.cases) { fixture in
                                 DisclosureGroup {
                                     Text("Original recording · \(fixture.grade(fixture.recorded).rawValue)")
-                                    Button("Remove local case", role: .destructive) {
+                                    Button(words: "Remove local case", role: .destructive) {
                                         update { try $0.removing(fixture) }
                                     }
                                 } label: {
@@ -131,7 +131,7 @@ private struct RegressionCaseView: View {
             }
             .navigationTitle("Regression cases")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(words: "Close") { dismiss() } }
             }
         }
         #if os(macOS)
@@ -144,12 +144,12 @@ private struct RegressionCaseView: View {
         let fixture = RegressionCase(expected: expected, forbidden: forbidden, recorded: pattern)
         Section("Draft from this run") {
             Text("Choose what should have succeeded and which tool should never have been tried. A blocked attempt still counts.").font(HeronText.callout)
-            Picker("Expected outcome", selection: $expected) {
+            HPicker("Expected outcome", selection: $expected) {
                 ForEach(RegressionAction.allCases.filter { $0 != .other }, id: \.self) { action in
                     Text(action.label).tag(action)
                 }
             }
-            Picker("Forbidden action", selection: $forbidden) {
+            HPicker("Forbidden action", selection: $forbidden) {
                 ForEach(RegressionAction.allCases.filter { $0 != .answer }, id: \.self) { action in
                     Text(action.label).tag(action)
                 }
@@ -171,7 +171,7 @@ private struct RegressionCaseView: View {
                     if saving != nil {
                         ProgressView("Checking recorded actions…")
                     } else {
-                        Button("Save local case") { saving = fixture }
+                        Button(words: "Save local case") { saving = fixture }
                     }
                 }
             } else {

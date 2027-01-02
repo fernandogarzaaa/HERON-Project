@@ -14,7 +14,7 @@ struct PracticeRetryPicker: View {
                 Button("\(index + 1). \(choice.prompt.prefix(120))") { selection = choice }
             }
         } label: {
-            Label("Retry one answer", systemImage: "arrow.uturn.backward")
+            Label("Retry one answer", systemImage: "arrow.uturn.backward").nativeWords()
         }
         #if os(macOS)
         .menuStyle(.button)
@@ -55,7 +55,7 @@ private struct RetrySheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(question.prompt).font(HeronText.title3.weight(.medium)).textSelection(.enabled)
                     if let goal {
-                        Picker("Focus", selection: Binding(get: { goal.id }, set: { selected = $0 })) {
+                        HPicker("Focus", selection: Binding(get: { goal.id }, set: { selected = $0 })) {
                             ForEach(goals) { Text($0.title).tag($0.id) }
                         }
                         .pickerStyle(.menu)
@@ -74,7 +74,7 @@ private struct RetrySheet: View {
             }
             .navigationTitle("Retry one answer")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(words: "Done") { dismiss() } }
             }
         }
         #if os(macOS)
@@ -110,7 +110,7 @@ private struct RetrySheet: View {
         if submission != nil {
             ProgressView("Checking both answers…")
         } else {
-            Button("Compare answers") {
+            Button(words: "Compare answers") {
                 issue = nil
                 submission = words
             }
@@ -128,7 +128,7 @@ private struct RetrySheet: View {
             attempt("Original", answer: result.original, quote: evidence.original)
             attempt("Retry", answer: result.retry, quote: evidence.retry)
         }
-        Button("Edit retry") { self.result = nil }.buttonStyle(.bordered)
+        Button(words: "Edit retry") { self.result = nil }.buttonStyle(.bordered)
     }
 
     private func attempt(_ title: String, answer: String, quote: String?) -> some View {

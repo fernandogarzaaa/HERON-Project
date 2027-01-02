@@ -34,11 +34,11 @@ public struct PracticeDrillsButton: View {
 
     @ViewBuilder private var buttons: some View {
         Button { destination = .drills } label: {
-            Label("Offline drills", systemImage: "text.bubble")
+            Label("Offline drills", systemImage: "text.bubble").nativeWords()
         }
         .accessibilityHint("Practice an interview or pitch in English or Spanish on this device.")
         Button { destination = .cards } label: {
-            Label("Objection cards", systemImage: "rectangle.stack")
+            Label("Objection cards", systemImage: "rectangle.stack").nativeWords()
         }
     }
 }
@@ -55,7 +55,7 @@ private struct DrillShelf: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Three questions. No microphone or account needed. Your answers disappear when you leave the drill.")
                         .foregroundStyle(.secondary)
-                    Picker("Answer in", selection: $language) {
+                    HPicker("Answer in", selection: $language) {
                         ForEach(PracticeDrill.Language.allCases, id: \.self) { Text($0.name).tag($0) }
                     }
                     if language == .other {
@@ -75,7 +75,7 @@ private struct DrillShelf: View {
             }
             .navigationTitle("Offline drills")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(words: "Done") { dismiss() } }
             }
         }
         #if os(macOS)
@@ -107,7 +107,7 @@ private struct DrillShelf: View {
 }
 
 @MainActor private func languagePicker(_ feedback: Binding<PracticeDrill.Language>) -> some View {
-    Picker("Feedback", selection: feedback) {
+    HPicker("Feedback", selection: feedback) {
         Text("English").tag(PracticeDrill.Language.english)
         Text("Español").tag(PracticeDrill.Language.spanish)
     }
@@ -159,10 +159,10 @@ private struct PracticeDrillView: View {
         }
         Text(prompt).font(HeronText.title2.weight(.medium)).accessibilityAddTraits(.isHeader)
         if drill.alternate != nil {
-            Button(language.text("Restore original question", "Volver a la pregunta original")) { drill.restoreQuestion() }
+            Button(words: language.text("Restore original question", "Volver a la pregunta original")) { drill.restoreQuestion() }
         } else if rewriting != nil {
             ProgressView(language.text("Rephrasing on this device…", "Reformulando en este dispositivo…"))
-            Button(language.text("Use original question", "Usar la pregunta original")) {
+            Button(words: language.text("Use original question", "Usar la pregunta original")) {
                 rewriting = nil
                 typing = true
             }
@@ -173,7 +173,7 @@ private struct PracticeDrillView: View {
                                "No se pudo reformular. Sigue con la pregunta original."))
                 .font(HeronText.callout).foregroundStyle(.secondary)
         } else if DrillQuestionWriter.available(for: language) {
-            Button(language.text("Rephrase on this device", "Reformular en este dispositivo")) { rewriting = UUID() }
+            Button(words: language.text("Rephrase on this device", "Reformular en este dispositivo")) { rewriting = UUID() }
                 .disabled(!draft.isEmpty)
         }
         DisclosureGroup(language.text("Example answer", "Ejemplo de respuesta"), isExpanded: $example) {
@@ -187,7 +187,7 @@ private struct PracticeDrillView: View {
             Text(language.text("Use up to 6,000 characters.", "Usa hasta 6.000 caracteres.")).foregroundStyle(.red)
         }
         let last = step + 1 == drill.questions.count
-        Button(last ? language.text("Finish drill", "Terminar") : language.text("Next question", "Siguiente pregunta")) {
+        Button(words: last ? language.text("Finish drill", "Terminar") : language.text("Next question", "Siguiente pregunta")) {
             guard drill.answer(text) else { return }
             typing = false
             example = false

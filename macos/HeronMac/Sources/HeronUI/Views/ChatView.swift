@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import AppKit
 import HeronCore
 import HeronInspector
@@ -373,7 +374,7 @@ struct ChatView: View {
                 } else {
                     Image(systemName: Self.symbol(for: model.agents.voices[chat.selectedAgentID]))
                 }
-                Text(chat.selectedAgentName).lineLimit(1).frame(maxWidth: 150, alignment: .leading)
+                Text(chat.selectedAgentName).font(HeronFont.callout).lineLimit(1).frame(maxWidth: 150, alignment: .leading)
             }
             .font(HeronFont.callout)
             .foregroundStyle(theme.ink)

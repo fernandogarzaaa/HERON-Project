@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronText
 import HeronAvatar
 import HeronCore
 import HeronLake

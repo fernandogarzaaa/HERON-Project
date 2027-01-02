@@ -63,7 +63,7 @@ struct ObjectionDeckView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let problem = book.problem {
                         Text(problem).foregroundStyle(.red)
-                        Button("Reload deck") {
+                        Button(words: "Reload deck") {
                             training = false
                             round = UUID()
                             Task { await book.load() }
@@ -72,7 +72,7 @@ struct ObjectionDeckView: View {
                     if let deck = book.deck {
                         if training, let card = deck.active.first {
                             Button { training = false } label: {
-                                Label("All cards", systemImage: "chevron.left")
+                                Label("All cards", systemImage: "chevron.left").nativeWords()
                             }
                             ObjectionRound(card: card, remaining: deck.active.count, store: store) { status in
                                 if await book.apply(.mark(card.id, status)) {
@@ -94,7 +94,7 @@ struct ObjectionDeckView: View {
             }
             .navigationTitle("Objection cards")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(words: "Done") { dismiss() } }
             }
             .sheet(isPresented: $writing) {
                 CardEditor(book: book, card: editing)
@@ -120,7 +120,7 @@ struct ObjectionDeckView: View {
             .font(HeronText.callout).foregroundStyle(.secondary)
         if !deck.active.isEmpty {
             let count = deck.active.count
-            Button(count == 1 ? "Practice one card" : "Practice \(count) cards") {
+            Button(words: count == 1 ? "Practice one card" : "Practice \(count) cards") {
                 round = UUID()
                 training = true
             }
@@ -133,7 +133,7 @@ struct ObjectionDeckView: View {
             editing = nil
             writing = true
         } label: {
-            Label("New objection", systemImage: "plus")
+            Label("New objection", systemImage: "plus").nativeWords()
         }
         .buttonStyle(.bordered)
         if deck.cards.isEmpty {
@@ -155,7 +155,7 @@ struct ObjectionDeckView: View {
                     }
                     Button("Delete card…", role: .destructive) { removing = card }
                 } label: {
-                    Label("Card actions", systemImage: "ellipsis.circle")
+                    Label("Card actions", systemImage: "ellipsis.circle").nativeWords()
                 }
                 .accessibilityLabel("Actions for \(card.objection)")
                 .fixedSize()
@@ -201,7 +201,7 @@ private struct CardEditor: View {
                 }
                 if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
                 if tooLong { Text("Shorten the text to 400 characters per field.").foregroundStyle(.red) }
-                Button("Save on this device") {
+                Button(words: "Save on this device") {
                     Task {
                         do {
                             let entry = try ObjectionCard(id: card?.id ?? UUID(), objection: words, context: detail)
@@ -217,7 +217,7 @@ private struct CardEditor: View {
             .formStyle(.grouped)
             .navigationTitle(card == nil ? "New objection" : "Edit card")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(words: "Cancel") { dismiss() } }
             }
         }
         #if os(macOS)

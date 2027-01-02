@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Who leads the work, and the command that has to pass before it counts as done.

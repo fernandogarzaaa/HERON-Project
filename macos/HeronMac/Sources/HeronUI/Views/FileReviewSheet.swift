@@ -1,6 +1,7 @@
 import CryptoKit
 import HeronCore
 import SwiftUI
+import HeronText
 
 struct FileReview {
     let snapshot: PullEvidence

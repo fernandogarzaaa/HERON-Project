@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Show Heron: do a task once, check what Heron made of it, and let it repeat the task.

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Who owes the owner an answer, what the owner promised, and whether Heron looks in the mail for it.

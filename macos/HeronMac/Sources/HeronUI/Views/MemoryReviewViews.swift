@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// The review sheet opened from the Memory screen: one memory at a time, with Confirm, Edit, Forget and Skip, its

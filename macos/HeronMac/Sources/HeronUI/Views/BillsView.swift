@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Subscriptions and bills: what renews, what got dearer, what is due, and the cancellation to send.

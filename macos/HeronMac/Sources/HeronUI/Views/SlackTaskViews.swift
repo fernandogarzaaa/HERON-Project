@@ -1,5 +1,6 @@
 import HeronCore
 import SwiftUI
+import HeronText
 
 struct SlackTaskComposer: View {
     let tasks: TasksStore

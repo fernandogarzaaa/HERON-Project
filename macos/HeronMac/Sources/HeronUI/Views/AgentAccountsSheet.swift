@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// "AI accounts": the connected ones, the apps found on this Mac, a key to paste and, closed, every other choice.

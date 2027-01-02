@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// "Who do you need?": describe it, or start from a ready-made helper, or start empty. All three fill the same

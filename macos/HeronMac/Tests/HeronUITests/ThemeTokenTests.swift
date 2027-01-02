@@ -279,13 +279,16 @@ final class ThemeTokenTests: XCTestCase {
 
     /// A plain `Picker` keeps its small words at every text size.
     func testScreensUseThePickersThatGrow() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
-            .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "NativeControls.swift" }
-        XCTAssertFalse(files.isEmpty)
-        let picker = try Regex(#"(?<![\w.])Picker\("#)
-        for file in files where try String(contentsOf: file, encoding: .utf8).contains(picker) {
-            XCTFail("\(file.lastPathComponent) has a plain Picker. Use HPicker, or HSegments for choices side by side.")
+        let mac = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shared = mac.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("shared")
+        let picker = try Regex(#"(?:^|[^\w.])Picker\("#)
+        for folder in [mac] + ["HeronAvatar", "HeronInspector", "HeronPractice", "HeronVisit"].map({ shared.appendingPathComponent($0) }) {
+            let sources = folder.appendingPathComponent("Sources")
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+            XCTAssertFalse(files.isEmpty, sources.path)
+            for file in files where try String(contentsOf: file, encoding: .utf8).contains(picker) {
+                XCTFail("\(file.lastPathComponent) has a plain Picker. Use HPicker, or HSegments for choices side by side.")
+            }
         }
     }
 

@@ -91,9 +91,9 @@ public struct CitationReader: View {
                     .frame(maxHeight: 260)
                 }
                 HStack {
-                    Button("Check again") { self.result = nil; revision += 1 }
+                    Button(words: "Check again") { self.result = nil; revision += 1 }
                     if let reveal, result.quote != nil {
-                        Button("Show in Finder") {
+                        Button(words: "Show in Finder") {
                             revealing = true
                             Task {
                                 defer { revealing = false }

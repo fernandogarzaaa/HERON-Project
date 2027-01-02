@@ -29,14 +29,14 @@ public struct DebuggerComparisonView: View {
                     Text("Record another run to compare routing, tool calls and verification.")
                         .foregroundStyle(.secondary)
                 } else {
-                    Picker("Baseline", selection: $store.baselineRunId) {
+                    HPicker("Baseline", selection: $store.baselineRunId) {
                         Text("Choose a run").tag("")
                         ForEach(options) { run in
                             Text(run.title.isEmpty ? run.id : "\(run.title) · \(run.id)").tag(run.id)
                         }
                     }
                     .pickerStyle(.menu)
-                    Button("Compare with this run") { Task { await store.loadRunDiff() } }
+                    Button(words: "Compare with this run") { Task { await store.loadRunDiff() } }
                         .disabled(store.baselineRunId.isEmpty || store.runDiffState == .loading)
                     if store.runDiffState == .loading {
                         ProgressView("Comparing runs…")
@@ -139,7 +139,7 @@ public struct DebuggerEvalReplayView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button("Replay saved scores") {
+            Button(words: "Replay saved scores") {
                 position = 0
                 Task { await store.loadEvalReplay() }
             }
@@ -163,8 +163,8 @@ public struct DebuggerEvalReplayView: View {
                         Text(verbatim: score.reason).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Button("Previous") { position -= 1 }.disabled(position == 0)
-                        Button("Next") { position += 1 }.disabled(position + 1 == replay.results.count)
+                        Button(words: "Previous") { position -= 1 }.disabled(position == 0)
+                        Button(words: "Next") { position += 1 }.disabled(position + 1 == replay.results.count)
                     }
                 }
             }

@@ -1,4 +1,5 @@
 import SwiftUI
+import HeronText
 import HeronCore
 
 /// Gives a sheet its own store, created once when the sheet opens.

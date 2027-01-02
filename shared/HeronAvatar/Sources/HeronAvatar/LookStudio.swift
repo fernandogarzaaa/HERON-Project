@@ -123,12 +123,12 @@ public struct LookStudio: View {
                 .accessibilityValue(parts.map { "\($0.rawValue) \(label(look[keyPath: $0.field]))" }.joined(separator: ", "))
             HStack(spacing: 8) {
                 Button { angle = 0 } label: {
-                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
+                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }.accessibilityLabel("Face forward")
                 Slider(value: $angle, in: -180...180, step: 5)
                     .accessibilityLabel("Rotate \(name)").accessibilityValue("\(Int(angle)) degrees")
                 Button { detail.toggle() } label: {
-                    Image(systemName: detail ? "minus.magnifyingglass" : "plus.magnifyingglass").frame(width: 44, height: 44)
+                    Image(systemName: detail ? "minus.magnifyingglass" : "plus.magnifyingglass").frame(width: 44, height: 44).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }.accessibilityLabel(detail ? "Show full character" : "Show face close up")
             }.buttonStyle(.plain)
         }
@@ -139,15 +139,15 @@ public struct LookStudio: View {
         if draft.conflict {
             Text(conflictMessage)
                 .accessibilityAddTraits(.isHeader)
-            Button("Load new look") { draft.resolve(keepDraft: false); message = "" }.buttonStyle(.bordered)
-            Button("Keep my draft") { draft.resolve(keepDraft: true); message = "" }.buttonStyle(.bordered)
+            Button(words: "Load new look") { draft.resolve(keepDraft: false); message = "" }.buttonStyle(.bordered)
+            Button(words: "Keep my draft") { draft.resolve(keepDraft: true); message = "" }.buttonStyle(.bordered)
         } else {
             let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
             row {
-                Button("Revert") { draft.resolve(keepDraft: false); message = "" }
+                Button(words: "Revert") { draft.resolve(keepDraft: false); message = "" }
                     .buttonStyle(.bordered).disabled(!draft.dirty && draft.question == nil)
                 if !type.isAccessibilitySize { Spacer(minLength: 4) }
-                Button(saving ? "Saving…" : "Save look") { commit(look, expected: draft.saved) }
+                Button(words: saving ? "Saving…" : "Save look") { commit(look, expected: draft.saved) }
                     .buttonStyle(.borderedProminent).disabled(!draft.dirty || draft.question != nil)
             }.controlSize(.large)
         }
@@ -161,7 +161,7 @@ public struct LookStudio: View {
 
     private var browser: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Edit", selection: $part) {
+            HPicker("Edit", selection: $part) {
                 ForEach(parts, id: \.self) { item in
                     Text(item == .color && look.body == "person" ? "Hair colour" : item.rawValue).tag(item)
                 }
@@ -182,7 +182,7 @@ public struct LookStudio: View {
             if part == .outfit {
                 Text("Clothes and accessories share this colour.").font(HeronText.footnote)
                 if look.wear == "none" {
-                    Button("Add a scarf to see the colour") {
+                    Button(words: "Add a scarf to see the colour") {
                         var next = look
                         next.wear = "scarf"
                         draft.edit(next)
@@ -296,13 +296,13 @@ public struct LookStudio: View {
 
     @ViewBuilder
     private var otherLooks: some View {
-        Button("Surprise me") {
+        Button(words: "Surprise me") {
             var next = AgentLook.random()
             next.hat = hats.filter { $0.requirement == nil }.randomElement()?.id ?? "none"
             draft.edit(next)
             message = ""
         }
-        if canReset { Button("Restore original…") { draft.confirmingRestore = true }.disabled(draft.conflict || draft.question != nil) }
+        if canReset { Button(words: "Restore original…") { draft.confirmingRestore = true }.disabled(draft.conflict || draft.question != nil) }
     }
 
     private var suggestions: some View {
@@ -324,9 +324,9 @@ public struct LookStudio: View {
                 #endif
             if query.unicodeScalars.count > 600 { Text("Use up to 600 characters.") }
             if draft.question != nil {
-                Button("Cancel suggestion") { draft.cancel() }
+                Button(words: "Cancel suggestion") { draft.cancel() }
             } else {
-                Button("Try description", action: ask).disabled(query.isEmpty || query.unicodeScalars.count > 600)
+                Button(words: "Try description", action: ask).disabled(query.isEmpty || query.unicodeScalars.count > 600)
             }
             #if !os(iOS)
             otherLooks
