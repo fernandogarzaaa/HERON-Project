@@ -68,7 +68,7 @@ fn changes(version: &str, date: &str, read: &dyn Fn(&str) -> Result<String>) -> 
         ("Cargo.lock", replace_once(&read("Cargo.lock")?, &format!("\nname = \"heron\"\nversion = \"{old}\"\n"), &format!("\nname = \"heron\"\nversion = \"{version}\"\n"), "Cargo.lock")?),
         ("CHANGELOG.md", replace_once(&log, "\n## Unreleased\n", &format!("\n## {version} — {date}\n"), "CHANGELOG.md")?),
     ];
-    for path in ["scripts/install.sh", "scripts/install.ps1"] {
+    for path in ["scripts/install.sh", "scripts/install.ps1", "README.md"] {
         let text = read(path)?;
         let was = format!("v{old}");
         if !text.contains(&was) {
@@ -171,9 +171,11 @@ mod tests {
         assert!(text("CHANGELOG.md").contains("\n## 99.0.1 — 2027-02-03\n") && !text("CHANGELOG.md").contains("## Unreleased"));
         // The same things the release workflow and tests/release_versions.rs look for.
         assert!(text("scripts/install.sh").contains("HERON_VERSION:-v99.0.1}") && text("scripts/install.ps1").contains("else { \"v99.0.1\" }"));
+        assert!(text("README.md").contains("/releases/download/v99.0.1/") && !text("README.md").contains(concat!("v", env!("CARGO_PKG_VERSION"))));
         for (path, now) in &files {
             let changed = repo(path).unwrap().lines().zip(now.lines()).filter(|(a, b)| a != b).count();
-            assert!((1..=2).contains(&changed), "{path}: {changed}");
+            // The guide for installing names the version in each of its links.
+            assert!(if *path == "README.md" { changed > 2 } else { (1..=2).contains(&changed) }, "{path}: {changed}");
         }
     }
 

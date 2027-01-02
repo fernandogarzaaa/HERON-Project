@@ -205,6 +205,7 @@ pub(crate) mod tests {
             ("CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n- Something new.\n\n## 0.4.2 — 2027-01-01\n\n- Old.\n"),
             ("scripts/install.sh", "V=\"${HERON_VERSION:-v0.4.2}\"\n"),
             ("scripts/install.ps1", "$v = if ($env:V) { $env:V } else { \"v0.4.2\" }\n"),
+            ("README.md", "Download https://example.com/v0.4.2/Heron.dmg\n"),
             ("src/lib.rs", "pub mod permissions;\n"),
             ("src/permissions.rs", "pub fn asks() -> bool {\n    true\n}\n"),
             ("tests/security_invariants.rs", "#[test]\nfn it_asks() {\n    assert!(heron::permissions::asks());\n}\n"),
