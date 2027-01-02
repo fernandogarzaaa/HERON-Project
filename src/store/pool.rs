@@ -5,7 +5,7 @@ use super::*;
 /// Never change the data format under a Heron that is still running on the old one: it would go on writing
 /// rows in the old shape into the new tables. The Heron that runs background work holds `background.lock` for as
 /// long as it lives (the operating system lets go of it when it dies), so a lock that cannot be taken means
-/// another one is still there. Wait for it to exit, then give up and leave the database untouched.
+/// another one is still there. The login item leaves before this runs (see `handover.rs`). Wait for it to exit, then give up and leave the database untouched.
 pub(super) fn wait_for_older_heron(db: &Path, wait: std::time::Duration) -> Result<()> {
     let Some(home) = db.parent() else { return Ok(()) };
     let lock = home.join("background.lock");
@@ -26,12 +26,34 @@ pub(super) fn wait_for_older_heron(db: &Path, wait: std::time::Duration) -> Resu
         }
         if std::time::Instant::now() >= deadline {
             bail!(
-                "{} was not upgraded: an older Heron is still using it. Quit that Heron (the Heron app, or a terminal `heron serve` or `heron daemon`) and open this one again. Nothing was changed.",
+                "{} was not upgraded: an older Heron is still using it. Quit that Heron (the Heron app, or a terminal `heron serve` or `heron daemon`) and open this one again. If none is open, restart this computer. Nothing was changed.",
                 db.display()
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// Whether the database at `db` is in an older format than this build's.
+pub(crate) fn needs_upgrade(db: &Path) -> bool {
+    db.is_file() && peek_connection(db).and_then(|conn| user_version(&conn)).is_ok_and(|found| found < SCHEMA_VERSION)
+}
+
+/// The processes that are in the middle of a job, a task or a step, from a database that may be in an
+/// older format. None stands for one that left no name.
+pub(crate) fn working_processes(db: &Path) -> Result<Vec<Option<String>>> {
+    let conn = peek_connection(db)?;
+    let mut found = vec![];
+    for (table, sql) in [
+        ("job_runs", "SELECT kv.v FROM job_runs j LEFT JOIN kv ON kv.k='job_proc:' || j.id WHERE j.status='running'"),
+        ("executions", "SELECT owner_proc FROM executions WHERE phase='running'"),
+        ("effects", "SELECT proc FROM effects WHERE state='intent'"),
+    ] {
+        if conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", [table], |r| r.get::<_, i64>(0))? == 1 {
+            found.extend(conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+    }
+    Ok(found)
 }
 
 /// The folder beside the database where copies of it are kept.

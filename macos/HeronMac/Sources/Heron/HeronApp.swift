@@ -95,6 +95,7 @@ struct HeronApp: App {
         callPanel = IncomingCallPanel(model: model)
         _model = State(initialValue: model)
         updates = AppUpdates.startIfConfigured()
+        if let updates { model.updates.connect(updates) }
         showPill = ShowPillPanel(store: model.show)
         quickPanel = QuickPanel(model: model)
         ShortcutBridge.panel = quickPanel

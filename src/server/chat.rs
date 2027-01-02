@@ -110,6 +110,9 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
             if let Some(said) = Some(m).filter(|m| m.role == "user").and_then(|m| m.text().strip_prefix(crate::link::SPOKEN_MARK)) {
                 shown["content"] = json!(said.trim_start());
             }
+            if let Some(said) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::app::shown_approved_later(m.text())) {
+                shown["content"] = json!(said);
+            }
             // The model's marks become the sources the owner can open.
             if let Some((text, sources)) = Some(m).filter(|m| m.role == "assistant").and_then(|m| crate::my_files::cite::saved(&cfg, &id, m.text())) {
                 shown["content"] = json!(text);
@@ -118,7 +121,7 @@ pub(super) async fn get_session(State(st): super::S, Path(id): Path<String>) -> 
             shown
         })
         .collect();
-    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "borrowed": crate::show::borrowed(&st.app.store, &id), "team": crate::team::is_team(&st.app.store, &id)})))
+    Ok(Json(json!({"id": id, "title": st.app.store.session_title(&id), "messages": messages, "busy": busy, "waiting": st.app.store.waiting(&id)?, "interrupted": interrupted, "origin": origin, "agent": crate::agents::session_agent(&st.app.store, &id), "borrowed": crate::show::borrowed(&st.app.store, &id), "team": crate::team::is_team(&st.app.store, &id)})))
 }
 
 pub(super) async fn delete_session(State(st): super::S, Path(id): Path<String>) -> super::ApiResult {
@@ -195,6 +198,9 @@ impl WebApprover {
 impl Approver for WebApprover {
     fn live(&self) -> bool {
         true
+    }
+    fn for_bot(&self, name: &str) -> Option<Arc<dyn Approver>> {
+        Some(Arc::new(WebApprover { state: self.state.clone(), session_id: self.session_id.clone(), run_id: self.run_id.clone(), bot: Some(name.into()), allowed_at: Default::default(), own_work: self.own_work }))
     }
     fn approval_surface(&self) -> Option<&'static str> {
         // What was allowed for the conversation was allowed at the Mac.
@@ -712,7 +718,7 @@ pub(super) async fn ask(State(st): super::S, peer: Option<axum::Extension<Connec
     let run_id = crate::events::new_run_id();
     st.app.publish_run_start(&sid, &run_id);
     let origin = if remote { "Phone" } else { "Shortcuts" };
-    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover { store: st.app.store.clone(), origin: origin.into() }));
+    let mut agent = st.app.agent(Arc::new(crate::permissions::ParkingApprover::new(st.app.store.clone(), origin, Some(st.app.events.clone()))));
     // A turn asked from another device runs under that channel's ceiling (ask by default), as a
     // Telegram turn does, not at the desktop mode.
     if remote {

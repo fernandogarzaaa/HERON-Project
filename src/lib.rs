@@ -44,6 +44,7 @@ pub mod grant_usage;
 pub mod eval;
 pub mod eval_suite;
 pub mod evolution;
+pub mod handover;
 pub mod harness;
 pub mod hermes;
 pub mod hidden_text;

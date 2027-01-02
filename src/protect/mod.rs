@@ -575,8 +575,8 @@ fn repo_findings(repo: &Repo) -> Vec<PathBuf> {
 
 impl Snapshot {
     /// Digest every protected entry: the working folder's names and repositories, the user's protected
-    /// home paths, and Heron's settings. `heron.db*`, the journal's lease files and `background.lock`
-    /// are left out: Heron writes them on every call.
+    /// home paths, and Heron's settings. `heron.db*`, the journal's lease files and the locks
+    /// (`background.lock` and the two of `handover.rs`) are left out: Heron writes them on every call.
     pub fn take(workspace: &Path, user_home: &Path, heron_homes: &[PathBuf]) -> Snapshot {
         Snapshot::take_limited(workspace, user_home, heron_homes, SCAN_LIMIT)
     }
@@ -1139,11 +1139,11 @@ mod tests {
     #[test]
     fn snapshot_leaves_out_heron_db_and_leases() {
         let ws = tree(&["a.txt"]);
-        let home = tree(&["config.toml", "secrets.json", "heron.db", "heron.db-wal", "heron.db-shm", "background.lock", "journal/1.lease"]);
+        let home = tree(&["config.toml", "secrets.json", "heron.db", "heron.db-wal", "heron.db-shm", "background.lock", "window.lock", "helper.lock", "journal/1.lease"]);
         let homes = [home.path().to_path_buf()];
         let take = || Snapshot::take(ws.path(), Path::new("/nonexistent-home"), &homes);
         let before = take();
-        for f in ["heron.db", "heron.db-wal", "heron.db-shm", "background.lock", "journal/1.lease"] {
+        for f in ["heron.db", "heron.db-wal", "heron.db-shm", "background.lock", "window.lock", "helper.lock", "journal/1.lease"] {
             std::fs::write(home.path().join(f), "changed by Heron").unwrap();
         }
         assert!(before.diff(&take()).is_empty());

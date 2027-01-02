@@ -34,5 +34,6 @@
     }
   ],
   "title": "Save a plan as plan.md",
-  "waiting": []
+  "waiting": [],
+  "agent": "heron"
 }
