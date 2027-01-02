@@ -76,7 +76,7 @@ public struct ChatErrorCard: Equatable, Sendable {
             // Claude Code and Codex: Settings has a Sign in button for them.
             if ["claude auth login", "codex login"].contains(login) {
                 return ChatErrorCard(title: "\(cli) is logged out",
-                                     text: "Press Sign in next to it in Settings › Model, then send your message again.",
+                                     text: "Press Sign in next to it in Settings › AI accounts, then send your message again.",
                                      actions: [.modelSettings, .tryAgain])
             }
             return ChatErrorCard(title: "\(cli) is logged out",

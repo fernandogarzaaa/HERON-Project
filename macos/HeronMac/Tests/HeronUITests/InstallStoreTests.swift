@@ -2,7 +2,7 @@ import XCTest
 import HeronCore
 @testable import HeronUI
 
-/// Settings › Model › Install on a missing CLI, against the `PreviewCoreClient` stub.
+/// Settings › AI accounts › Install on a missing CLI, against the `PreviewCoreClient` stub.
 @MainActor
 final class InstallStoreTests: XCTestCase {
     static let cursor = ProviderStatus(id: "cursor-cli", displayName: "Cursor", installed: false, version: nil, testedRange: nil,

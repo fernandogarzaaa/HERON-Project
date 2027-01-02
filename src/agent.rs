@@ -1767,7 +1767,7 @@ impl Agent {
             let (resp, cut) = match answered {
                 Ok(resp) => (resp, cut),
                 // The provider cannot take the camera frame: drop it, say so, and ask again once
-                // without it. Settings › Model shows the note.
+                // without it. Settings › AI accounts shows the note.
                 Err(e) if has_images
                     && !streamed.load(std::sync::atomic::Ordering::Relaxed)
                     && crate::link::look::is_vision_rejection(&format!("{e:#}")) => {
@@ -3340,7 +3340,7 @@ pub(crate) mod tests {
         assert_eq!(agent.run_turn(&mut s, "look at this", &sink).await.unwrap(), "I can't see it, sorry.");
         assert!(s.messages.iter().all(|m| m.images.is_empty()));
         assert!(s.messages.iter().any(|m| m.text().contains(crate::link::look::VISION_REJECTED)), "the model is told the frame was dropped");
-        assert_eq!(agent.store.kv_get(crate::link::look::VISION_NOTE_KEY).as_deref(), Some("openrouter"), "Settings › Model shows the note");
+        assert_eq!(agent.store.kv_get(crate::link::look::VISION_NOTE_KEY).as_deref(), Some("openrouter"), "Settings › AI accounts shows the note");
         assert_eq!(seen.lock().unwrap().as_slice(), [crate::link::look::VISION_REJECTED.to_string()]);
     }
 

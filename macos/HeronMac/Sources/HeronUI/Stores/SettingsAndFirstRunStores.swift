@@ -269,7 +269,7 @@ public final class SettingsStore {
     /// Settings › AI accounts: installing a CLI that is not on this Mac.
     @ObservationIgnored public private(set) var installer: InstallStore!
 
-    /// Settings › Model and the first-run guide: signing in to Claude Code or Codex.
+    /// Settings › AI accounts and the first-run guide: signing in to Claude Code or Codex.
     @ObservationIgnored public private(set) var signIn: ProviderSignInStore!
 
     /// Settings › Voice: the voices that can be downloaded.

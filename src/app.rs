@@ -6289,7 +6289,7 @@ mod tests {
         }
         let inbox = app.store.inbox(true, 10).unwrap();
         for name in ["stretch", "digest"] {
-            assert!(inbox.iter().any(|m| m.title == name && m.body == format!("Waiting for you: {name} needs the model. Use \"Run now\", or turn on Settings › Model, \"Let schedules use a subscription login\".")), "{inbox:?}");
+            assert!(inbox.iter().any(|m| m.title == name && m.body == format!("Waiting for you: {name} needs the model. Use \"Run now\", or turn on Settings › AI accounts, \"Let schedules use a subscription login\".")), "{inbox:?}");
         }
         // The step before the held one ran, and stays done; the one after it did not.
         assert_eq!(app.store.list_tasks(Some("open")).unwrap().len(), 1);

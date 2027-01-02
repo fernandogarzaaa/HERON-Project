@@ -5,7 +5,7 @@ already logged in to, on your own Mac, with your own subscription. Heron can
 also use an API key against an OpenAI-compatible endpoint (`[llm] base_url`).
 Heron never reads, copies, or prints a CLI token. You log in inside the CLI
 itself, or press Sign in: in the Mac app next to Claude Code or Codex in
-Settings › Model and in the first-run guide, or next to a model account on the
+Settings › AI accounts and in the first-run guide, or next to a model account on the
 Agents screen. Heron then starts the CLI's own login command, shows you its sign-in page, and passes
 on the code you paste. The CLI keeps the login. See
 [Agents, model accounts and teams](features/agent-teams.md).

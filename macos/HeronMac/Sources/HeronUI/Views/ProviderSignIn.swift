@@ -30,6 +30,7 @@ struct ProviderSignInSteps: View {
     var body: some View {
         if store.providerID == provider.id {
             VStack(alignment: .leading, spacing: Spacing.s2) { steps }
+                .font(HeronFont.body)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Spacing.s3)
                 .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(theme.raised))
@@ -57,7 +58,7 @@ struct ProviderSignInSteps: View {
             if let problem = store.problems[provider.id] { trouble(problem) }
             HStack(spacing: Spacing.s3) {
                 if let page = store.progress?.url.flatMap(URL.init(string:)) {
-                    Link("Open the page again", destination: page)
+                    Link("Open the page again", destination: page).font(HeronFont.body)
                 }
                 cancel
             }

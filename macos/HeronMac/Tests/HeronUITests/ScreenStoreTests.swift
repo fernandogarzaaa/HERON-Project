@@ -334,6 +334,7 @@ final class ScreenStoreTests: XCTestCase {
         let loggedOut = ChatErrorCard.from(message: "x", code: "cli_logged_out", provider: "Claude Code", version: nil, login: "claude auth login")
         XCTAssertEqual(loggedOut.actions, [.modelSettings, .tryAgain], "Settings has the Sign in button")
         XCTAssertFalse(loggedOut.text.contains("Terminal"))
+        XCTAssertTrue(loggedOut.text.contains("Settings › \(SettingsTab.model.title)"), "the card names the tab as Settings does")
         let other = ChatErrorCard.from(message: "The model timed out", code: nil, provider: nil, version: nil)
         XCTAssertEqual(other.title, "The model timed out", "never a generic 'Something went wrong'")
     }
@@ -344,7 +345,7 @@ final class ScreenStoreTests: XCTestCase {
         XCTAssertEqual(card.title, "OpenCode (router) is logged out")
         XCTAssertEqual(card.text, "Run `opencode auth login` in Terminal, then send your message again.")
         XCTAssertEqual(card.actions, [.copyCommand("opencode auth login"), .tryAgain])
-        // Without a login command, no command is made up: the card sends the owner to Settings › Model.
+        // Without a login command, no command is made up: the card sends the owner to Settings › AI accounts.
         let bare = ChatErrorCard.from(message: "x", code: "cli_logged_out", provider: "OpenCode (router)", version: nil)
         XCTAssertEqual(bare.actions, [.modelSettings, .tryAgain])
         XCTAssertFalse(bare.text.contains("claude"))

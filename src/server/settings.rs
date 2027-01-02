@@ -122,7 +122,7 @@ pub(crate) fn save_settings(app: &App, body: &Value) -> std::result::Result<bool
     // Read before the key is touched, so a bad value here changes nothing.
     let ceilings = channel_ceilings_from(body)?;
     let mode = text("mode").map(|v| Mode::parse(&v)).transpose()?;
-    // `"remove_api_key": true` deletes the saved key (the Mac's Settings › Model › Remove). An empty
+    // `"remove_api_key": true` deletes the saved key (the Mac's Settings › AI accounts › Remove). An empty
     // `api_key` still keeps it, so a form that never touched the field cannot clear it by accident.
     // The key as it was, so that a save that fails leaves it with the address it was entered for.
     let new_key = text("api_key").filter(|k| !k.is_empty());

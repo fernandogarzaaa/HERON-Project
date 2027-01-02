@@ -2,7 +2,7 @@ import XCTest
 import HeronCore
 @testable import HeronUI
 
-/// Settings › Model › API key against the `PreviewCoreClient` stub.
+/// Settings › AI accounts › API key against the `PreviewCoreClient` stub.
 @MainActor
 final class APIKeyModelStoreTests: XCTestCase {
     private func makeStore() async throws -> (PreviewCoreClient, SettingsStore, APIKeyModelStore) {
