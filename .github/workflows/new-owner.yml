@@ -11,6 +11,10 @@ on:
       before:
         description: "An older release to install and use first, then update (optional)"
         default: ""
+      button:
+        description: "With before: update with Heron's own button. The newest release must be public"
+        type: boolean
+        default: false
       ref:
         description: "A commit to build and try in place of a release (unsigned, 40 minutes more)"
         default: ""
@@ -20,14 +24,14 @@ on:
       only:
         description: "Only these steps, with commas between (optional)"
         default: ""
-  push:
-    # The try-out itself changed: it must still find what is known to be wrong with 0.4.2.
+  pull_request:
+    # Only a pull request that changes the try-out itself. A push would also count each branch that takes main in.
     paths: [eval/new-owner/**, .github/workflows/new-owner.yml]
 permissions:
   contents: read
 concurrency:
-  # One Mac at a time: the tests of pull requests need them too.
-  group: new-owner
+  # One Mac at a time, and one more for a commit that is built first: the tests of pull requests need them too.
+  group: new-owner-${{ inputs.ref && 'build' || 'release' }}
   cancel-in-progress: false
 env:
   REF: ${{ inputs.ref }}
@@ -45,7 +49,7 @@ jobs:
       - id: what
         name: What is tried
         run: |
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" = pull_request ]; then
             # A change of the try-out must still find every fault of 0.4.2, and none in the release after it.
             tries='[{"tag":"v0.4.2"},{"tag":"v0.4.3"}]'
           else
@@ -107,6 +111,7 @@ jobs:
       BEFORE: ${{ matrix.try.before }}
       BUILT: ${{ matrix.try.built }}
       ONLY: ${{ inputs.only }}
+      BUTTON: ${{ inputs.button }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -138,6 +143,7 @@ jobs:
           args=("files/$TAG.dmg" out --only "$ONLY")
           if [ -d built ]; then args=(built/Heron-macos-universal.dmg out --only "$ONLY" --unsigned); fi
           if [ -n "$BEFORE" ]; then args+=(--before "files/$BEFORE.dmg"); fi
+          if [ "$BUTTON" = true ]; then args+=(--button); fi
           if [ "$TAG" = v0.4.2 ] && [ -z "$BEFORE$ONLY" ] && [ ! -d built ]; then args+=(--known eval/new-owner/known-v0.4.2.txt); fi
           python3 -u eval/new-owner/owner.py "${args[@]}"
       - name: The report
