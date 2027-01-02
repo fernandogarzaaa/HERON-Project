@@ -46,8 +46,8 @@ jobs:
         name: What is tried
         run: |
           if [ "$EVENT" = push ]; then
-            # A change of the try-out is tried on 0.4.2, whose faults are known, and on the newest release.
-            tries='[{"tag":"v0.4.2","only":"agents"},{"tag":"v0.4.3","only":"agents"}]'
+            # A change of the try-out must still find every fault of 0.4.2, and none in the release after it.
+            tries='[{"tag":"v0.4.2"},{"tag":"v0.4.3"}]'
           else
             tries=$(jq -cn --arg tag "$TAG" --arg before "$BEFORE" --arg built "$BUILT" '[{$tag, $before, $built}]')
           fi
@@ -106,7 +106,7 @@ jobs:
       TAG: ${{ matrix.try.tag }}
       BEFORE: ${{ matrix.try.before }}
       BUILT: ${{ matrix.try.built }}
-      ONLY: ${{ inputs.only || matrix.try.only }}
+      ONLY: ${{ inputs.only }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -138,6 +138,7 @@ jobs:
           args=("files/$TAG.dmg" out --only "$ONLY")
           if [ -d built ]; then args=(built/Heron-macos-universal.dmg out --only "$ONLY" --unsigned); fi
           if [ -n "$BEFORE" ]; then args+=(--before "files/$BEFORE.dmg"); fi
+          if [ "$TAG" = v0.4.2 ] && [ -z "$BEFORE$ONLY" ] && [ ! -d built ]; then args+=(--known eval/new-owner/known-v0.4.2.txt); fi
           python3 -u eval/new-owner/owner.py "${args[@]}"
       - name: The report
         if: always()

@@ -9,10 +9,12 @@ in 0.4.2.
 
 On GitHub: Actions, **New owner**, Run workflow. `tag` may be a draft release, so the signed file can be tried before it is
 public. With `before` set to an older release, that one is installed and used first, then replaced. One run takes one Mac
-for about 15 minutes.
+for about 10 minutes, and an hour more with `ref`, which builds that commit first.
 
 The run's page shows the report. Its download holds `report.md`, a picture of every screen (`pictures/`) and the words on
-it (`words/`). The run is red when there is a fault. Before this workflow is on `main` it runs only when its own files change.
+it (`words/`). The run is red when there is a fault. 
+When the try-out itself changes, it runs on 0.4.2 and 0.4.3: it must still find every fault in `known-v0.4.2.txt`, and none
+in 0.4.3.
 
 **Never run it on a Mac somebody uses.** It replaces `/Applications/Heron.app`, `~/.heron`, the login item, the sound
 devices and the address of `api.openai.com`. The scripts refuse without `CI=true`.
@@ -24,7 +26,8 @@ devices and the address of `api.openai.com`. The scripts refuse without `CI=true
 | `owner.py` | The walk and its checks. Each look ends as ok, FAULT, or "not tried" with the reason. |
 | `ax.swift` | Reads and presses the screen through macOS accessibility, as VoiceOver does. |
 | `ai.py`, `cert.sh`, `setup.sh` | A stand-in for OpenAI's server on that Mac, so the key page works without an account or money. |
-| `voice.sh`, `hear.swift` | A made-up microphone with a computer voice in it, and a check without Heron that it can be understood. |
+| `known-v0.4.2.txt` | The nine faults 0.4.2 is known to have. |
+| `voice.sh`, `hear.swift` | A made-up microphone with a computer voice in it, and a check without Heron that it can be understood. GitHub's Macs don't pass that check (Apple's speech recognition isn't available there), so Talk stays a job for a person. |
 
 A new fault found by hand gets a check in `owner.py` that fails on the version that has it. That is how this stays useful.
 

@@ -580,6 +580,7 @@ def main():
     parser.add_argument("--before", help="an older Heron to install and use first, then replace")
     parser.add_argument("--unsigned", action="store_true", help="the file is an unsigned build, which macOS can't trust")
     parser.add_argument("--only", default="", help="steps to walk, with commas between; setup always runs")
+    parser.add_argument("--known", type=pathlib.Path, help="faults this version is known to have, one a line: finding them all is the good end")
     args = parser.parse_args()
     if os.environ.get("CI") != "true" or sys.platform != "darwin" or DATA.exists() or APP.exists():
         sys.exit("This takes over Heron's place on the Mac. It runs only on a throwaway Mac (CI=true) without Heron.")
@@ -628,6 +629,10 @@ def main():
     faults = report(o, args.image)
     o.quit()
     print((o.out / "report.md").read_text())
+    if args.known and not broken:
+        known, found = set(args.known.read_text().splitlines()) - {""}, {r["what"] for r in faults}
+        print("\n".join([f"MISSED: {k}" for k in sorted(known - found)] + [f"NEW: {n}" for n in sorted(found - known)]) or f"All {len(known)} known faults were found again, and no other.")
+        sys.exit(1 if known != found else 0)
     sys.exit(2 if broken else 1 if faults else 0)
 
 
