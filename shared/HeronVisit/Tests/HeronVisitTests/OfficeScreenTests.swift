@@ -76,6 +76,25 @@ final class OfficeScreenTests: XCTestCase {
         for id in ["heron", "a1", "a2", "a3"] { XCTAssertTrue(desks.contains(stage.whereabouts(of: id)?.spot?.key ?? ""), id) }
     }
 
+    /// Building the place outside takes seconds on a slow Mac, and holds up everything else that loads.
+    func testRoomsShareOnePictureOfWhatIsOutside() async throws {
+        OfficeOutside.forget()
+        async let first = OfficeOutside.take("lake", night: false)
+        async let second = OfficeOutside.take("lake", night: false)
+        let (a, b) = await (first, second)
+        guard let a, let b else { throw XCTSkip("no graphics chip to draw with") }
+        XCTAssertTrue(a === b, "the place was built twice")
+        XCTAssertTrue(OfficeOutside.underway.isEmpty)
+    }
+
+    func testARoomThatIsGoneTakesNoPicture() async {
+        OfficeOutside.forget()
+        autoreleasepool { _ = office(team(1)) }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(OfficeOutside.underway.isEmpty)
+        XCTAssertNil(OfficeOutside.known("lake", night: false))
+    }
+
     func testATripKeepsTheFurnitureTheOwnerPlaced() throws {
         let planner = OfficePlanner.shared, mine = planner.style(planner.first, "cabin", furniture: true)
         XCTAssertEqual(planner.office(mine, in: "cabin"), mine)
