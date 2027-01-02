@@ -114,7 +114,7 @@ final class PhoneFocus {
                 let now = try await link.share(mine)
                 guard isCurrent() else { return }
                 timer.sent(mine, now)
-            } catch LinkError.tooOld {
+            } catch let error as LinkError where error == .tooOld {
                 guard isCurrent() else { return }
                 timer.sent(mine, nil)
             } catch { return }

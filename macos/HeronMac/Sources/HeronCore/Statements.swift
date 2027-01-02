@@ -146,15 +146,16 @@ public struct StatementAdded: Sendable, Equatable, Decodable {
     }
 }
 
+private struct AddedAnswer: Decodable { var added: StatementAdded }
+private struct OpenedAnswer: Decodable { var opened: StatementsOpened }
+
 public extension CoreClientProtocol {
     func addStatement(_ file: StatementFile) async throws -> StatementAdded {
-        struct Answer: Decodable { var added: StatementAdded }
-        return try CoreWire.decoder().decode(Answer.self, from: try await bills(.addStatement(file))).added
+        try CoreWire.decoder().decode(AddedAnswer.self, from: try await bills(.addStatement(file))).added
     }
 
     func openStatements(_ bank: String, password: String) async throws -> StatementsOpened {
-        struct Answer: Decodable { var opened: StatementsOpened }
-        return try CoreWire.decoder().decode(Answer.self, from: try await bills(.openStatements(bank: bank, password: StatementPassword(password)))).opened
+        try CoreWire.decoder().decode(OpenedAnswer.self, from: try await bills(.openStatements(bank: bank, password: StatementPassword(password)))).opened
     }
 
     func statementRows(_ account: String, month: String) async throws -> [StatementRow] {

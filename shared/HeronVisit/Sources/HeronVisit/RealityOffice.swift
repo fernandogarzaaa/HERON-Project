@@ -250,12 +250,12 @@ public enum RealityOffice {
         paper.orientation = simd_quatf(angle: 0.22, axis: SIMD3(0, 1, 0))
         let sheet = OfficeColor(0xEFE8D8), ink = OfficeColor(0x8B857A), dark = OfficeColor(0x4A463F)
         for (index, shift) in [Float(0), 0.004].enumerated() {
-            let layer = box(SIMD3(0.20 - shift, 0.005, 0.15 - shift), color: sheet, finish: .matte)
+            let layer = RealityParts.box(SIMD3(0.20 - shift, 0.005, 0.15 - shift), color: sheet, finish: .matte)
             layer.position = SIMD3(0, 0.003 + Float(index) * 0.0055, 0)
             paper.addChild(layer)
         }
         func print(_ x: Float, _ z: Float, _ width: Float, _ depth: Float, _ color: OfficeColor) {
-            let mark = box(SIMD3(width, 0.0008, depth), color: color, finish: .matte)
+            let mark = RealityParts.box(SIMD3(width, 0.0008, depth), color: color, finish: .matte)
             mark.position = SIMD3(x, 0.0114, z)
             paper.addChild(mark)
         }
