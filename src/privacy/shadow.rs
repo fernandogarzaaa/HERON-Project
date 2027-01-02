@@ -1,24 +1,54 @@
-//! Shadow-mode wrapper around every outgoing `Llm` client.
+//! Model-egress privacy wrapper around every outgoing Llm client.
 //!
-//! In `PrivacyMode::Shadow`:
-//! - Scans every text field of outgoing `ChatRequest` and `embed` calls.
-//! - Logs counts, PII kinds, scanned byte size, provider identity, and latency in microseconds
-//!   to Heron's append-only audit log (`tool = "privacy.shadow"`).
-//! - NEVER logs raw PII values.
-//! - Passes requests byte-identically to the wrapped provider client.
-//! - Records detector errors without crashing or altering the outgoing call.
+//! - PrivacyMode::Off: direct passthrough.
+//! - PrivacyMode::Shadow (default): scans outgoing ChatRequest and embed calls, logs counts,
+//!   PII kinds, scanned bytes, provider, and latency to Heron's append-only audit log
+//!   (tool = "privacy.shadow"), never logs raw PII, and passes requests byte-identically.
+//! - PrivacyMode::Enforce: masks detected PII in outgoing provider requests with run-scoped
+//!   tokens (⟦EMAIL_1⟧, etc.), fails closed on detector errors (routing to LocalOnly or
+//!   refusing the cloud call), restores tokens safely in streaming deltas, final replies, and
+//!   tool-call arguments (so local tools and owner approval cards see real values), and marks
+//!   any run that handles restored real values as T2-tainted.
 
 use crate::llm::{ChatRequest, ChatResponse, DeltaFn, Llm};
 use crate::privacy::detector::{count_by_kind, detect_with_limit, DetectorError, PiiKind};
-use crate::privacy::{PrivacyConfig, PrivacyMode};
+use crate::privacy::tokenizer::{StreamingDetokenizer, TokenMap};
+use crate::privacy::{evaluate_phase2_policy, Phase2Action, PrivacyConfig, PrivacyMode};
 use crate::store::{AuditRow, Store};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+tokio::task_local! {
+    /// Active run's T2 taint flag, scoped around Llm::chat calls by Agent::traced_chat.
+    static ACTIVE_RUN_TAINT: Arc<AtomicBool>;
+}
+
+/// Scope a session's taint flag across an async model call so PrivacyLlm can mark the run
+/// T2-tainted whenever restored real values enter the run.
+pub async fn scope_taint<F: std::future::Future>(flag: Arc<AtomicBool>, fut: F) -> F::Output {
+    ACTIVE_RUN_TAINT.scope(flag, fut).await
+}
+
+/// Mark the currently scoped run (if any) as T2-tainted.
+pub fn mark_active_run_tainted() {
+    let _ = ACTIVE_RUN_TAINT.try_with(|flag| {
+        flag.store(true, Ordering::SeqCst);
+    });
+}
+
+/// Mark a session T2-tainted both in memory and persistently in Store kv ("tainted:<session_id>").
+pub fn mark_t2_tainted(store: &Store, session_id: &str, tainted_flag: &AtomicBool) {
+    tainted_flag.store(true, Ordering::SeqCst);
+    if !session_id.is_empty() {
+        let _ = store.kv_set(&format!("tainted:{session_id}"), "1");
+    }
+}
 
 /// Counts-and-types-only telemetry for one outgoing model call.
 /// Never stores raw matched strings.
@@ -74,7 +104,45 @@ fn scan_json_strings(
     }
 }
 
-/// Scan every text surface in a `ChatRequest` without mutating it.
+fn tokenize_json_strings(
+    v: &mut Value,
+    map: &mut TokenMap,
+    max_bytes: usize,
+    counts: &mut BTreeMap<PiiKind, usize>,
+    scanned_fields: &mut usize,
+    scanned_bytes: &mut usize,
+) -> std::result::Result<(), DetectorError> {
+    match v {
+        Value::String(s) => {
+            if s.is_empty() {
+                return Ok(());
+            }
+            *scanned_fields += 1;
+            *scanned_bytes += s.len();
+            let (masked, spans) = map.tokenize_with_limit(s, max_bytes)?;
+            for (k, n) in count_by_kind(&spans) {
+                *counts.entry(k).or_insert(0) += n;
+            }
+            *s = masked;
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                tokenize_json_strings(item, map, max_bytes, counts, scanned_fields, scanned_bytes)?;
+            }
+            Ok(())
+        }
+        Value::Object(obj) => {
+            for val in obj.values_mut() {
+                tokenize_json_strings(val, map, max_bytes, counts, scanned_fields, scanned_bytes)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Scan every text surface in a ChatRequest without mutating it.
 pub fn scan_chat_request(req: &ChatRequest, provider: &str, max_bytes: usize) -> ShadowSummary {
     let start = Instant::now();
     let mut counts: BTreeMap<PiiKind, usize> = BTreeMap::new();
@@ -143,7 +211,135 @@ pub fn scan_chat_request(req: &ChatRequest, provider: &str, max_bytes: usize) ->
     }
 }
 
-/// Scan every string in an `embed` call without mutating it.
+/// Tokenize every text surface in a ChatRequest in place using a run-scoped TokenMap.
+fn tokenize_chat_request(
+    req: &mut ChatRequest,
+    map: &mut TokenMap,
+    provider: &str,
+    max_bytes: usize,
+) -> std::result::Result<ShadowSummary, (ShadowSummary, DetectorError)> {
+    let start = Instant::now();
+    let mut counts: BTreeMap<PiiKind, usize> = BTreeMap::new();
+    let mut scanned_fields = 0usize;
+    let mut scanned_bytes = 0usize;
+
+    let fail = |err: DetectorError,
+                counts: BTreeMap<PiiKind, usize>,
+                scanned_fields: usize,
+                scanned_bytes: usize| {
+        let total_spans: usize = counts.values().sum();
+        let summary = ShadowSummary {
+            call_kind: "chat".to_string(),
+            provider: provider.to_string(),
+            total_spans,
+            counts,
+            scanned_fields,
+            scanned_bytes,
+            latency_us: start.elapsed().as_micros() as u64,
+            detector_error: Some(err.to_string()),
+        };
+        (summary, err)
+    };
+
+    for msg in &mut req.messages {
+        if let Some(content) = msg.content.as_mut() {
+            if !content.is_empty() {
+                scanned_fields += 1;
+                scanned_bytes += content.len();
+                match map.tokenize_with_limit(content, max_bytes) {
+                    Ok((masked, spans)) => {
+                        for (k, n) in count_by_kind(&spans) {
+                            *counts.entry(k).or_insert(0) += n;
+                        }
+                        *content = masked;
+                    }
+                    Err(err) => return Err(fail(err, counts, scanned_fields, scanned_bytes)),
+                }
+            }
+        }
+        for tc in &mut msg.tool_calls {
+            if !tc.function.arguments.is_empty() {
+                scanned_fields += 1;
+                scanned_bytes += tc.function.arguments.len();
+                match map.tokenize_with_limit(&tc.function.arguments, max_bytes) {
+                    Ok((masked, spans)) => {
+                        for (k, n) in count_by_kind(&spans) {
+                            *counts.entry(k).or_insert(0) += n;
+                        }
+                        tc.function.arguments = masked;
+                    }
+                    Err(err) => return Err(fail(err, counts, scanned_fields, scanned_bytes)),
+                }
+            }
+        }
+        for tb in &mut msg.thinking {
+            if !tb.thinking.is_empty() {
+                scanned_fields += 1;
+                scanned_bytes += tb.thinking.len();
+                match map.tokenize_with_limit(&tb.thinking, max_bytes) {
+                    Ok((masked, spans)) => {
+                        for (k, n) in count_by_kind(&spans) {
+                            *counts.entry(k).or_insert(0) += n;
+                        }
+                        tb.thinking = masked;
+                    }
+                    Err(err) => return Err(fail(err, counts, scanned_fields, scanned_bytes)),
+                }
+            }
+        }
+    }
+    for tool_def in &mut req.tools {
+        if let Err(err) = tokenize_json_strings(
+            tool_def,
+            map,
+            max_bytes,
+            &mut counts,
+            &mut scanned_fields,
+            &mut scanned_bytes,
+        ) {
+            return Err(fail(err, counts, scanned_fields, scanned_bytes));
+        }
+    }
+
+    let total_spans: usize = counts.values().sum();
+    Ok(ShadowSummary {
+        call_kind: "chat".to_string(),
+        provider: provider.to_string(),
+        total_spans,
+        counts,
+        scanned_fields,
+        scanned_bytes,
+        latency_us: start.elapsed().as_micros() as u64,
+        detector_error: None,
+    })
+}
+
+/// Restore run-scoped tokens in a ChatResponse (content, tool_calls arguments, thinking)
+/// before any local tool or approval card sees it. Returns total number of restored placeholders.
+fn restore_chat_response(resp: &mut ChatResponse, map: &TokenMap) -> usize {
+    if map.is_empty() {
+        return 0;
+    }
+    let mut restored = 0usize;
+    if let Some(content) = resp.message.content.as_mut() {
+        let (plain, n) = map.detokenize_strict(content);
+        *content = plain;
+        restored += n;
+    }
+    for tc in &mut resp.message.tool_calls {
+        let (plain, n) = map.detokenize_strict(&tc.function.arguments);
+        tc.function.arguments = plain;
+        restored += n;
+    }
+    for tb in &mut resp.message.thinking {
+        let (plain, n) = map.detokenize_strict(&tb.thinking);
+        tb.thinking = plain;
+        restored += n;
+    }
+    restored
+}
+
+/// Scan every string in an embed call without mutating it.
 pub fn scan_texts(texts: &[String], provider: &str, max_bytes: usize) -> ShadowSummary {
     let start = Instant::now();
     let mut counts: BTreeMap<PiiKind, usize> = BTreeMap::new();
@@ -183,7 +379,15 @@ pub fn scan_texts(texts: &[String], provider: &str, max_bytes: usize) -> ShadowS
     }
 }
 
-/// Decorator around any `Llm` implementation that runs Phase 1 shadow-mode PII telemetry.
+fn provider_is_local(provider: &str) -> bool {
+    let host = provider
+        .strip_prefix("http:")
+        .or_else(|| provider.strip_prefix("anthropic:"))
+        .unwrap_or(provider);
+    crate::llm::host_is_loopback(host)
+}
+
+/// Decorator around any Llm implementation that runs Phase 1 shadow telemetry or Phase 2 enforcement.
 pub struct PrivacyLlm {
     inner: Arc<dyn Llm>,
     config: PrivacyConfig,
@@ -195,16 +399,11 @@ impl PrivacyLlm {
         Self { inner, config, store }
     }
 
-    fn record_summary(&self, summary: &ShadowSummary) {
+    fn record_audit(&self, tool: &str, decision: &str, summary: &ShadowSummary) {
         let Some(store) = self.store.as_ref() else {
             return;
         };
         let args = serde_json::to_string(summary).unwrap_or_else(|_| "{}".to_string());
-        let decision = if summary.detector_error.is_some() {
-            "shadow_error"
-        } else {
-            "shadow"
-        };
         let result = if let Some(err) = &summary.detector_error {
             format!("error: {err}")
         } else {
@@ -212,7 +411,7 @@ impl PrivacyLlm {
         };
         store.audit_row(&AuditRow {
             session_id: "",
-            tool: "privacy.shadow",
+            tool,
             args: &args,
             decision,
             result: &result,
@@ -225,23 +424,159 @@ impl PrivacyLlm {
 
 #[async_trait]
 impl Llm for PrivacyLlm {
-    async fn chat(&self, req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
-        if self.config.mode == PrivacyMode::Shadow {
-            let provider = self.inner.requested_provider();
-            let summary = scan_chat_request(&req, &provider, self.config.max_scan_bytes);
-            self.record_summary(&summary);
+    async fn chat(&self, mut req: ChatRequest, on_delta: DeltaFn<'_>) -> Result<ChatResponse> {
+        match self.config.mode {
+            PrivacyMode::Off => self.inner.chat(req, on_delta).await,
+            PrivacyMode::Shadow => {
+                let provider = self.inner.requested_provider();
+                let summary = scan_chat_request(&req, &provider, self.config.max_scan_bytes);
+                let decision = if summary.detector_error.is_some() {
+                    "shadow_error"
+                } else {
+                    "shadow"
+                };
+                self.record_audit("privacy.shadow", decision, &summary);
+                // Shadow mode: pass req through byte-identically without mutation.
+                self.inner.chat(req, on_delta).await
+            }
+            PrivacyMode::Enforce => {
+                let provider = self.inner.requested_provider();
+                let mut map = TokenMap::new();
+                let summary = match tokenize_chat_request(&mut req, &mut map, &provider, self.config.max_scan_bytes) {
+                    Ok(summary) => summary,
+                    Err((summary, err)) => {
+                        self.record_audit("privacy.enforce", "enforce_error", &summary);
+                        let action = evaluate_phase2_policy::<()>(&Err(err), provider_is_local(&provider));
+                        match action {
+                            Phase2Action::Proceed => unreachable!(),
+                            Phase2Action::FallbackLocalOnly { reason } => {
+                                bail!("privacy detector failed closed (requires LocalOnly fallback): {reason}");
+                            }
+                            Phase2Action::FailClosedBlock { reason } => {
+                                bail!("privacy detector failed closed (cloud call blocked): {reason}");
+                            }
+                        }
+                    }
+                };
+
+                // Seal the run-scoped token map at rest with fieldcrypt if the store has a database key.
+                if !map.is_empty() {
+                    if let Some(store) = self.store.as_ref() {
+                        let scope = map.scope_id().to_string();
+                        let _ = map.seal_to_store_auto(store, &scope);
+                    }
+                }
+                self.record_audit("privacy.enforce", "enforce", &summary);
+
+                // Wrap streaming delta callback with StreamingDetokenizer so split tokens restore cleanly.
+                let stream_detok = Mutex::new(StreamingDetokenizer::new(&map));
+                let forward = |chunk: &str| {
+                    let emitted = stream_detok.lock().unwrap().push(chunk);
+                    if !emitted.is_empty() {
+                        on_delta(&emitted);
+                    }
+                };
+
+                let mut resp = self.inner.chat(req, &forward).await?;
+
+                let (tail, stream_restored) = {
+                    let mut detok = stream_detok.lock().unwrap();
+                    let tail = detok.finish();
+                    (tail, detok.restored_count())
+                };
+                if !tail.is_empty() {
+                    on_delta(&tail);
+                }
+
+                // Restore tokens in final response content & tool-call arguments before local tools or approvals see them.
+                let resp_restored = restore_chat_response(&mut resp, &map);
+
+                // Phase 3 T2 taint: any run that handles restored real values is marked T2-tainted.
+                if stream_restored > 0 || resp_restored > 0 {
+                    mark_active_run_tainted();
+                }
+
+                Ok(resp)
+            }
         }
-        // Phase 1 shadow mode: pass `req` through byte-identically without mutation.
-        self.inner.chat(req, on_delta).await
     }
 
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        if self.config.mode == PrivacyMode::Shadow {
-            let provider = self.inner.requested_provider();
-            let summary = scan_texts(texts, &provider, self.config.max_scan_bytes);
-            self.record_summary(&summary);
+        match self.config.mode {
+            PrivacyMode::Off => self.inner.embed(texts).await,
+            PrivacyMode::Shadow => {
+                let provider = self.inner.requested_provider();
+                let summary = scan_texts(texts, &provider, self.config.max_scan_bytes);
+                let decision = if summary.detector_error.is_some() {
+                    "shadow_error"
+                } else {
+                    "shadow"
+                };
+                self.record_audit("privacy.shadow", decision, &summary);
+                self.inner.embed(texts).await
+            }
+            PrivacyMode::Enforce => {
+                let provider = self.inner.requested_provider();
+                let start = Instant::now();
+                let mut map = TokenMap::new();
+                let mut counts: BTreeMap<PiiKind, usize> = BTreeMap::new();
+                let mut scanned_fields = 0usize;
+                let mut scanned_bytes = 0usize;
+                let mut masked_texts = Vec::with_capacity(texts.len());
+
+                for s in texts {
+                    if s.is_empty() {
+                        masked_texts.push(String::new());
+                        continue;
+                    }
+                    scanned_fields += 1;
+                    scanned_bytes += s.len();
+                    match map.tokenize_with_limit(s, self.config.max_scan_bytes) {
+                        Ok((masked, spans)) => {
+                            for (k, n) in count_by_kind(&spans) {
+                                *counts.entry(k).or_insert(0) += n;
+                            }
+                            masked_texts.push(masked);
+                        }
+                        Err(err) => {
+                            let summary = ShadowSummary {
+                                call_kind: "embed".to_string(),
+                                provider: provider.clone(),
+                                total_spans: counts.values().sum(),
+                                counts,
+                                scanned_fields,
+                                scanned_bytes,
+                                latency_us: start.elapsed().as_micros() as u64,
+                                detector_error: Some(err.to_string()),
+                            };
+                            self.record_audit("privacy.enforce", "enforce_error", &summary);
+                            let action = evaluate_phase2_policy::<()>(&Err(err), provider_is_local(&provider));
+                            match action {
+                                Phase2Action::Proceed => unreachable!(),
+                                Phase2Action::FallbackLocalOnly { reason } => {
+                                    bail!("privacy detector failed closed on embed (requires LocalOnly): {reason}");
+                                }
+                                Phase2Action::FailClosedBlock { reason } => {
+                                    bail!("privacy detector failed closed on embed (cloud call blocked): {reason}");
+                                }
+                            }
+                        }
+                    }
+                }
+                let summary = ShadowSummary {
+                    call_kind: "embed".to_string(),
+                    provider,
+                    total_spans: counts.values().sum(),
+                    counts,
+                    scanned_fields,
+                    scanned_bytes,
+                    latency_us: start.elapsed().as_micros() as u64,
+                    detector_error: None,
+                };
+                self.record_audit("privacy.enforce", "enforce", &summary);
+                self.inner.embed(&masked_texts).await
+            }
         }
-        self.inner.embed(texts).await
     }
 
     fn requested_provider(&self) -> String {

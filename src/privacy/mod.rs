@@ -1,46 +1,72 @@
-//! Native Rust privacy layer for Heron (Phase 1: shadow mode).
+//! Native Rust privacy layer for Heron (Phase 1 shadow, Phase 2 enforce, Phase 3 at-rest encryption & in-memory FTS5).
 //!
-//! Sits in front of every outgoing model provider call (`OpenAI`, `Anthropic`, `Gemini`,
-//! `OpenRouter`, and CLI providers) via [`PrivacyLlm`]. In Phase 1 (`PrivacyMode::Shadow`),
-//! outgoing requests remain byte-identical while the deterministic PII detector logs
-//! counts, types, and latency (never raw values) to Heron's append-only audit log.
+//! Sits in front of every outgoing model provider call (OpenAI, Anthropic, Gemini,
+//! OpenRouter, and CLI providers) via PrivacyLlm.
+//! - Off: bypass scanning.
+//! - Shadow (default): outgoing requests remain byte-identical; counts, types, and latency are logged.
+//! - Enforce: replaces detected PII in outgoing provider requests with typed reversible tokens
+//!   (⟦EMAIL_1⟧, etc.), fails closed on detector errors, restores tokens safely in streaming deltas,
+//!   responses, and tool-call arguments (so local tools and owner approval cards see real values),
+//!   and marks any run that handles restored real values as T2-tainted.
 //!
-//! Tokenization and detokenization are owner-only primitives sealed at rest with
-//! [`crate::fieldcrypt`]; they are never exposed through MCP, agent tools, or the phone router.
+//! Tokenization, detokenization, sealed persistence, and policy edits are owner-only primitives
+//! never exposed through MCP, agent tools, or the phone router.
 
 pub mod detector;
+pub mod search;
 pub mod shadow;
 pub mod tokenizer;
 
 pub use detector::{detect, detect_with_limit, DetectorError, PiiKind, Span};
-pub use shadow::{scan_chat_request, scan_texts, PrivacyLlm, ShadowSummary};
-pub use tokenizer::{TokenMap, TOKEN_CLOSE, TOKEN_OPEN};
+pub use search::{SealedFtsIndex, SearchHit};
+pub use shadow::{
+    mark_active_run_tainted, mark_t2_tainted, scan_chat_request, scan_texts, scope_taint,
+    PrivacyLlm, ShadowSummary,
+};
+pub use tokenizer::{StreamingDetokenizer, TokenMap, TOKEN_CLOSE, TOKEN_OPEN};
 
 use serde::{Deserialize, Serialize};
 
 /// Operating mode for the model-egress privacy layer.
-///
-/// Phase 1 ships `Off` and `Shadow` only. Enforcement (`Enforce`) waits for owner review
-/// of the Phase 1 shadow report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyMode {
     /// Bypass PII scanning completely.
     Off,
     /// Scan outgoing model calls and log counts/types/latency only; requests stay byte-identical.
-    /// Safe default: zero behavioral impact on prompts, zero raw values logged, detector errors
-    /// are recorded without crashing or altering the call.
     #[default]
     Shadow,
+    /// Mask detected PII in outgoing provider requests with run-scoped tokens and restore safely
+    /// in responses, streaming deltas, and tool-call arguments. Fails closed on detector errors.
+    Enforce,
 }
 
-/// Privacy layer settings under `[privacy]` in `config.toml`.
+impl PrivacyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrivacyMode::Off => "off",
+            PrivacyMode::Shadow => "shadow",
+            PrivacyMode::Enforce => "enforce",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(PrivacyMode::Off),
+            "shadow" => Some(PrivacyMode::Shadow),
+            "enforce" => Some(PrivacyMode::Enforce),
+            _ => None,
+        }
+    }
+}
+
+/// Privacy layer settings under [privacy] in config.toml.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrivacyConfig {
     pub mode: PrivacyMode,
     /// Maximum UTF-8 bytes scanned per single text field before the detector returns
-    /// [`DetectorError::InputTooLarge`]. Default: 4 MiB.
+    /// DetectorError::InputTooLarge. Default: 4 MiB.
     pub max_scan_bytes: usize,
 }
 
@@ -60,16 +86,11 @@ impl PrivacyConfig {
 }
 
 /// Fail-closed policy decision for Phase 2 enforcement.
-///
-/// In Phase 1 (`Shadow`), detector errors are logged and never block the call.
-/// In Phase 2 (`Enforce`), any detector error MUST fail closed: either fall back to
-/// `ModelPolicy::LocalOnly` (when a local model is available) or block the cloud call.
-/// A call with a detector error is NEVER sent unmasked to a cloud provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase2Action {
     /// Detector succeeded; mask spans before sending and detokenize on reply.
     Proceed,
-    /// Detector failed and a local model is available; route to `LocalOnly`.
+    /// Detector failed and a local model is available; route to LocalOnly.
     FallbackLocalOnly { reason: String },
     /// Detector failed and no local fallback is available; refuse the outgoing cloud call.
     FailClosedBlock { reason: String },

@@ -222,6 +222,7 @@ fn fresh_embed_caches() -> EmbedCaches {
 
 /// SQL that is true when `column` is in the family named by the parameter `base`: the bare base,
 /// or the base followed by `:`.
+#[allow(dead_code)]
 fn like_contains(query: &str) -> String {
     let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     format!("%{escaped}%")
@@ -640,7 +641,7 @@ impl Store {
     /// A read-only connection. Callers do not block each other while a free reader remains, and a
     /// file database in WAL mode does not make them wait on [`Store::db`]. When the pool is empty
     /// (a private `:memory:` database), this is the writer.
-    fn read(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn read(&self) -> MutexGuard<'_, Connection> {
         let n = self.pool.readers.len();
         if n == 0 {
             return self.db();
@@ -839,7 +840,7 @@ impl Store {
     }
 
     /// Seal text for storing. Fails rather than store plain text when the key cannot be read.
-    fn seal_text(&self, text: &str) -> Result<String> {
+    pub(crate) fn seal_text(&self, text: &str) -> Result<String> {
         match self.sealer()? {
             Some(sealer) => sealer.and_then(|s| s.seal(text)).map_err(|()| anyhow::anyhow!("could not encrypt text for the database: the database key is not usable")),
             None => Ok(text.to_string()),
@@ -847,7 +848,7 @@ impl Store {
     }
 
     /// Open stored text for showing. Text that cannot be opened comes back as stored.
-    fn open_text(&self, text: &str) -> String {
+    pub(crate) fn open_text(&self, text: &str) -> String {
         self.try_open_text(text).unwrap_or_else(|_| text.to_string())
     }
 

@@ -42,7 +42,8 @@ impl Store {
     /// A new conversation. `origin` says where it came from: `user`, `telegram`, `schedule`,
     /// `automation`, `proactive`, or `talk` and `desk` for words heard at the desk.
     pub fn create_session(&self, title: &str, origin: &str) -> Result<String> {
-        Self::create_session_in(&self.db(), title, origin)
+        let stored_title = self.seal_text(title)?;
+        Self::create_session_in(&self.db(), &stored_title, origin)
     }
 
     pub(super) fn create_session_in(db: &Connection, title: &str, origin: &str) -> Result<String> {
@@ -258,9 +259,12 @@ impl Store {
             "SELECT s.id, s.title, s.created_at, s.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id), s.origin
              FROM sessions s WHERE s.origin <> 'team' AND (?2 = 1 OR s.origin NOT IN ('schedule', 'automation', 'proactive', 'organism')) ORDER BY s.updated_at DESC LIMIT ?1",
         )?;
-        let v = st
+        let mut v: Vec<SessionInfo> = st
             .query_map(params![limit as i64, include_runs as i64], |r| Ok(SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }))?
             .collect::<rusqlite::Result<_>>()?;
+        for s in &mut v {
+            s.title = self.open_text(&s.title);
+        }
         Ok(v)
     }
 
@@ -280,11 +284,14 @@ impl Store {
                  ORDER BY pinned DESC, s.updated_at DESC LIMIT ?1
              ) c ORDER BY pinned DESC, updated_at DESC",
         )?;
-        let v = st
+        let mut v: Vec<(SessionInfo, bool)> = st
             .query_map(params![limit as i64, include_runs, archived, SessionFlag::Pinned.key(""), SessionFlag::Archived.key("")], |r| {
                 Ok((SessionInfo { id: r.get(0)?, title: r.get(1)?, created_at: r.get(2)?, updated_at: r.get(3)?, messages: r.get(4)?, origin: r.get(5)? }, r.get(6)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        for (s, _) in &mut v {
+            s.title = self.open_text(&s.title);
+        }
         Ok(v)
     }
 
@@ -300,13 +307,15 @@ impl Store {
 
 
     pub fn set_session_title(&self, id: &str, title: &str) -> Result<()> {
-        self.db().execute("UPDATE sessions SET title=? WHERE id=?", params![title, id])?;
+        let stored = self.seal_text(title)?;
+        self.db().execute("UPDATE sessions SET title=? WHERE id=?", params![stored, id])?;
         Ok(())
     }
 
 
     pub fn session_title(&self, id: &str) -> String {
-        self.read().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default()
+        let raw: String = self.read().query_row("SELECT title FROM sessions WHERE id=?", [id], |r| r.get(0)).unwrap_or_default();
+        self.open_text(&raw)
     }
 
 
@@ -317,7 +326,8 @@ impl Store {
 
     pub fn session_summary(&self, id: &str) -> Option<String> {
         let db = self.read();
-        let summary: String = db.query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok()?;
+        let raw: String = db.query_row("SELECT summary FROM sessions WHERE id=?", [id], |r| r.get(0)).ok()?;
+        let summary = self.open_text(&raw);
         answer_context::mask(&db, id).ok()?.summary_visible(&summary).then_some(summary)
     }
 
@@ -325,23 +335,28 @@ impl Store {
     /// Sessions whose local summary contains `query`. `%` and `_` in the query are matched literally.
     /// The taint flag is the session's own mark.
     pub fn search_session_summaries(&self, query: &str, limit: usize) -> Result<Vec<(String, String, String, bool)>> {
-        let pattern = like_contains(query);
+        let needle = query.to_lowercase();
         let db = self.read();
         let mut st = db.prepare(
             "SELECT s.id, s.title, COALESCE(s.summary,''), CASE WHEN k.v='1' THEN 1 ELSE 0 END
              FROM sessions s LEFT JOIN kv k ON k.k = 'tainted:' || s.id
-             WHERE COALESCE(s.summary,'') LIKE ?1 ESCAPE '\\'
+             WHERE COALESCE(s.summary,'') <> ''
              ORDER BY s.updated_at DESC",
         )?;
-        let rows = st.query_map([pattern], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0)))?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0)))?;
         let mut out = Vec::new();
         for row in rows {
             if out.len() >= limit {
                 break;
             }
-            let row = row?;
-            if answer_context::mask(&db, &row.0)?.summary_visible(&row.2) {
-                out.push(row);
+            let (id, raw_title, raw_summary, tainted) = row?;
+            let title = self.open_text(&raw_title);
+            let summary = self.open_text(&raw_summary);
+            if !needle.is_empty() && !summary.to_lowercase().contains(&needle) {
+                continue;
+            }
+            if answer_context::mask(&db, &id)?.summary_visible(&summary) {
+                out.push((id, title, summary, tainted));
             }
         }
         Ok(out)
